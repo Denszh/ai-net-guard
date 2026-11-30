@@ -151,7 +151,6 @@ claude mcp add ai-netguard -- /Applications/AINetGuard.app/Contents/MacOS/AINetG
 
 ---
 
-## 致谢与许可
+## 许可
 
-- 状态栏交互布局与原生 Liquid Glass 面板结构参考了开源项目 [Syrtis](https://github.com/Nanako0129/syrtis) 与 Magpie 的设计实践。
 - 本项目基于 [MIT License](LICENSE) 开源。
