@@ -157,4 +157,34 @@ enum NetworkClassifier {
 
         return nil
     }
+
+    /// Detects exact exit-IP drift (including same-country residential -> datacenter switches)
+    /// when strict per-app exit-IP locking (`freezeOnExitIPChange`) is enabled.
+    static func evaluateExitIPDrift(
+        expectedExitIP: String,
+        lastStableIP: String?,
+        actualIP: String?,
+        actualCountry: String?,
+        strictLockEnabled: Bool
+    ) -> String? {
+        guard strictLockEnabled, let ip = actualIP, !ip.isEmpty else {
+            return nil
+        }
+
+        let trimmedBaseline = expectedExitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBaseline.isEmpty {
+            if ip != trimmedBaseline {
+                return "出口 IP 偏离基准：\(ip) (\(actualCountry ?? "?")) ≠ \(trimmedBaseline)"
+            }
+            return nil
+        }
+
+        if let prev = lastStableIP?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prev.isEmpty,
+           ip != prev {
+            return "出口 IP 突变：\(prev) → \(ip) (\(actualCountry ?? "?"))"
+        }
+
+        return nil
+    }
 }

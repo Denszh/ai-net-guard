@@ -374,6 +374,18 @@ struct SettingsSectionsContent: View {
             .font(.system(size: 11))
             .foregroundStyle(palette.textPrimary)
 
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("出口 IP 变动时触发断网保护", isOn: Binding(
+                    get: { engine.settings.killSwitchOnExitIPDrift },
+                    set: { var s = engine.settings; s.killSwitchOnExitIPDrift = $0; engine.updateSettings(s) }
+                ))
+                .font(.system(size: 11))
+                .foregroundStyle(palette.textPrimary)
+                Text("同国家切节点（如住宅 IP → 机房 IP）也会拦截；在「监控应用」中勾选「锁IP」生效")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(palette.textMuted)
+            }
+
             Divider().opacity(0.2)
 
             HStack {
@@ -463,6 +475,23 @@ struct SettingsSectionsContent: View {
                     .frame(width: 64)
                 }
             }
+
+            HStack {
+                Text("出口 IP 检测间隔")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { engine.settings.exitProbeIntervalSeconds },
+                    set: { var s = engine.settings; s.exitProbeIntervalSeconds = $0; engine.updateSettings(s) }
+                )) {
+                    Text("10s").tag(10.0)
+                    Text("15s").tag(15.0)
+                    Text("30s").tag(30.0)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+            }
         }
         .padding(10)
         .liquidGlassCard(cornerRadius: 11)
@@ -470,7 +499,7 @@ struct SettingsSectionsContent: View {
 
     private var monitoredAppsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("⭐ 置顶 · 🛡️ 断网保护 · 🌍 围栏 · 严检显式代理")
+            Text("⭐ 置顶 · 🛡️ 断网保护 · 🌍 围栏 · 锁IP · 严检")
                 .font(.system(size: 10))
                 .foregroundStyle(palette.textSecondary)
 
@@ -511,6 +540,20 @@ struct SettingsSectionsContent: View {
                                 .foregroundStyle(app.protectWithKillSwitch ? palette.safe : palette.textMuted)
                         }
                         .buttonStyle(.plain)
+
+                        Button {
+                            toggleFreezeOnExitIPChange(appId: app.id)
+                        } label: {
+                            Text("锁IP")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(app.freezeOnExitIPChange ? palette.tunnel.opacity(0.22) : palette.pillBg)
+                                .foregroundStyle(app.freezeOnExitIPChange ? palette.tunnel : palette.textSecondary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("出口 IP 变动时触发断网保护（防同区切 IP 封号）")
 
                         Button {
                             toggleRequireExplicitProxy(appId: app.id)
@@ -811,6 +854,14 @@ struct SettingsSectionsContent: View {
         var s = engine.settings
         if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
             s.monitoredApps[idx].requireExplicitProxy.toggle()
+            engine.updateSettings(s)
+        }
+    }
+
+    private func toggleFreezeOnExitIPChange(appId: String) {
+        var s = engine.settings
+        if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+            s.monitoredApps[idx].freezeOnExitIPChange.toggle()
             engine.updateSettings(s)
         }
     }

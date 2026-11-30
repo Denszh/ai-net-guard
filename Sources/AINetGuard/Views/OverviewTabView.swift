@@ -99,14 +99,24 @@ struct OverviewTabView: View {
 
     private var frozenBanner: some View {
         let names = engine.frozenApps.values.map { $0.appName }.sorted().joined(separator: "、")
-        return HStack(spacing: 8) {
+        let hasIPDrift = engine.snapshots.contains(where: { $0.exitIPDriftMessage != nil })
+        return HStack(spacing: 6) {
             Image(systemName: "pause.circle.fill")
                 .font(.system(size: 14))
                 .foregroundStyle(palette.warning)
             Text("已冻结: \(names)")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
             Spacer()
+            if hasIPDrift, engine.claudeProbe?.ip != nil {
+                Button("接受新IP并恢复") {
+                    engine.acceptCurrentExitIPAndResume()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.tunnel)
+                .controlSize(.mini)
+            }
             Button("恢复") {
                 engine.resumeAllFrozenApps()
             }
@@ -126,7 +136,7 @@ struct OverviewTabView: View {
         let isMatch = probe?.matchesExpected
 
         let cardAccent: Color = {
-            if focusSnap?.hasDirectLeak == true || focusSnap?.geoViolationMessage != nil || isMatch == false {
+            if focusSnap?.hasDirectLeak == true || focusSnap?.geoViolationMessage != nil || focusSnap?.exitIPDriftMessage != nil || isMatch == false {
                 return palette.danger
             }
             if !engine.tunnelHealth.proxyPortOpen { return palette.warning }
@@ -289,6 +299,9 @@ private struct AppSnapshotCard: View {
         if snapshot.hasDirectLeak {
             return ("直连泄漏!", palette.danger)
         }
+        if snapshot.exitIPDriftMessage != nil {
+            return ("IP 漂移!", palette.danger)
+        }
         if snapshot.geoViolationMessage != nil {
             return ("围栏违规!", palette.danger)
         }
@@ -307,7 +320,7 @@ private struct AppSnapshotCard: View {
     var body: some View {
         let totalAppBytes = Double(snapshot.totalBytesIn + snapshot.totalBytesOut)
         let ratio = min(1.0, max(0.0, totalAppBytes / maxAppBytes))
-        let hasAlert = snapshot.hasDirectLeak || snapshot.geoViolationMessage != nil
+        let hasAlert = snapshot.hasDirectLeak || snapshot.geoViolationMessage != nil || snapshot.exitIPDriftMessage != nil
 
         VStack(alignment: .leading, spacing: 0) {
             Button(action: onToggleExpand) {
@@ -332,6 +345,16 @@ private struct AppSnapshotCard: View {
                             Image(systemName: "lock.shield")
                                 .font(.system(size: 9))
                                 .foregroundStyle(palette.safe)
+                        }
+                        if snapshot.config.freezeOnExitIPChange {
+                            let ipOk = snapshot.exitIPDriftMessage == nil
+                            Text("IP锁")
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background((ipOk ? palette.tunnel : palette.danger).opacity(0.18))
+                                .foregroundStyle(ipOk ? palette.tunnel : palette.danger)
+                                .clipShape(Capsule())
                         }
                         if snapshot.config.hasGeoFenceRule {
                             let geoOk = snapshot.geoViolationMessage == nil
@@ -396,11 +419,17 @@ private struct AppSnapshotCard: View {
                 Spacer()
                 if let p = snapshot.appExitProbe, let ip = p.ip {
                     Text("\(ip) (\(p.country ?? "?"))")
-                        .foregroundStyle(snapshot.geoViolationMessage == nil ? palette.safe : palette.danger)
+                        .foregroundStyle(snapshot.geoViolationMessage == nil && snapshot.exitIPDriftMessage == nil ? palette.safe : palette.danger)
                 }
             }
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(palette.textSecondary)
+
+            if let driftMsg = snapshot.exitIPDriftMessage {
+                Text("🔒 \(driftMsg)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.danger)
+            }
 
             if let geoMsg = snapshot.geoViolationMessage {
                 Text("⚠️ \(geoMsg)")

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import SwiftUI
 import UserNotifications
 
@@ -34,6 +35,11 @@ final class MonitorEngine: ObservableObject {
     private var lastAlertCooldown: [String: Date] = [:]
     private var wasProxyOpen: Bool = false
     private var lastKnownConfigModDate: Date?
+    private var lastStableExitIPByApp: [String: String] = [:]
+    private var lastObservedGlobalExitIP: String?
+    private var pathMonitor: NWPathMonitor?
+    private var pathDebounceTask: Task<Void, Never>?
+    private var hasHandledInitialPath: Bool = false
 
     private var fastTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
@@ -85,18 +91,44 @@ final class MonitorEngine: ObservableObject {
         slowTask = Task { [weak self] in
             while let self, !Task.isCancelled {
                 await self.runSlowDiagnostics()
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                let delay = max(5.0, self.settings.exitProbeIntervalSeconds)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
+
+        let monitor = NWPathMonitor()
+        hasHandledInitialPath = false
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !self.hasHandledInitialPath {
+                    self.hasHandledInitialPath = true
+                    return
+                }
+                self.pathDebounceTask?.cancel()
+                self.pathDebounceTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    await self.runExitProbes()
+                    await self.runHealthAudit()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "ai.netguard.pathmonitor", qos: .utility))
+        pathMonitor = monitor
     }
 
     func stopMonitoring() {
         fastTask?.cancel()
         slowTask?.cancel()
         spinTask?.cancel()
+        pathDebounceTask?.cancel()
+        pathMonitor?.cancel()
         fastTask = nil
         slowTask = nil
         spinTask = nil
+        pathDebounceTask = nil
+        pathMonitor = nil
     }
 
     func updateSettings(_ newSettings: AppSettings) {
@@ -108,17 +140,21 @@ final class MonitorEngine: ObservableObject {
             old.expectedExitIP == newSettings.expectedExitIP &&
             old.expectedExitCountry == newSettings.expectedExitCountry &&
             old.refreshIntervalSeconds == newSettings.refreshIntervalSeconds &&
+            old.exitProbeIntervalSeconds == newSettings.exitProbeIntervalSeconds &&
             old.killSwitchEnabled == newSettings.killSwitchEnabled &&
             old.killSwitchAction == newSettings.killSwitchAction &&
             old.autoResumeOnProxyRestore == newSettings.autoResumeOnProxyRestore &&
+            old.killSwitchOnExitIPDrift == newSettings.killSwitchOnExitIPDrift &&
             old.monitoredApps == newSettings.monitoredApps
 
         let intervalChanged = newSettings.refreshIntervalSeconds != old.refreshIntervalSeconds
+            || newSettings.exitProbeIntervalSeconds != old.exitProbeIntervalSeconds
         let proxyOrGeoChanged = newSettings.proxyHost != old.proxyHost
             || newSettings.proxyPort != old.proxyPort
             || newSettings.autoDetectProxy != old.autoDetectProxy
             || newSettings.expectedExitIP != old.expectedExitIP
             || newSettings.expectedExitCountry != old.expectedExitCountry
+            || newSettings.killSwitchOnExitIPDrift != old.killSwitchOnExitIPDrift
             || newSettings.monitoredApps != old.monitoredApps
         let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
 
@@ -306,6 +342,15 @@ final class MonitorEngine: ObservableObject {
                     actualCountry: appProbe?.country
                 )
                 : nil
+            let exitIPDrift = health.proxyPortOpen
+                ? NetworkClassifier.evaluateExitIPDrift(
+                    expectedExitIP: currentSettings.expectedExitIP,
+                    lastStableIP: lastStableExitIPByApp[appConfig.id],
+                    actualIP: appProbe?.ip,
+                    actualCountry: appProbe?.country,
+                    strictLockEnabled: appConfig.freezeOnExitIPChange
+                )
+                : nil
 
             for leakConn in directLeakConns {
                 let key = "\(appConfig.id)-\(leakConn.remoteIP)"
@@ -340,13 +385,33 @@ final class MonitorEngine: ObservableObject {
                 }
             }
 
+            if let driftMsg = exitIPDrift {
+                let key = "ipdrift-\(appConfig.id)-\(appProbe?.ip ?? "")"
+                if shouldEmitAlert(key: key, now: sampleTime) {
+                    detectedAlerts.append(LeakAlert(
+                        timestamp: sampleTime,
+                        appName: appConfig.name,
+                        processName: "ExitIPLock",
+                        pid: pids.first ?? 0,
+                        localEndpoint: appProbe?.country ?? "?",
+                        remoteEndpoint: appProbe?.ip ?? "-",
+                        severity: "ip_mismatch",
+                        message: "\(appConfig.name) 出口 IP 锁死告警：\(driftMsg)"
+                    ))
+                }
+            }
+
             if currentSettings.killSwitchEnabled && appConfig.protectWithKillSwitch && !pids.isEmpty {
                 let proxyMissing = appConfig.requireExplicitProxy && !health.proxyPortOpen && !nonIPC.isEmpty
                 let geoTriggered = (geoViolation != nil && !nonIPC.isEmpty)
-                if hasDirectLeak || proxyMissing || geoTriggered {
+                let ipDriftTriggered = currentSettings.killSwitchOnExitIPDrift && appConfig.freezeOnExitIPChange && exitIPDrift != nil
+                if hasDirectLeak || proxyMissing || geoTriggered || ipDriftTriggered {
                     let triggerReason: String = {
                         if hasDirectLeak {
                             return "检测到直连泄漏 (\(directLeakConns.first?.remoteEndpoint ?? "公网"))"
+                        }
+                        if let exitIPDrift, ipDriftTriggered {
+                            return exitIPDrift
                         }
                         if let geoViolation {
                             return geoViolation
@@ -363,6 +428,15 @@ final class MonitorEngine: ObservableObject {
                         detectedAlerts.append(ksAlert)
                     }
                 }
+            }
+
+            if frozenApps[appConfig.id] != nil,
+               currentSettings.autoResumeOnProxyRestore,
+               health.proxyPortOpen,
+               !hasDirectLeak,
+               geoViolation == nil,
+               (!currentSettings.killSwitchOnExitIPDrift || exitIPDrift == nil) {
+                resumeFrozenApp(appId: appConfig.id)
             }
 
             if pids.isEmpty && frozenApps[appConfig.id] != nil {
@@ -385,15 +459,18 @@ final class MonitorEngine: ObservableObject {
                 hasTunnelOnlyWarning: hasTunnelOnlyWarning,
                 isFrozen: frozenApps[appConfig.id] != nil,
                 appExitProbe: appProbe,
-                geoViolationMessage: geoViolation
+                geoViolationMessage: geoViolation,
+                exitIPDriftMessage: exitIPDrift
             ))
         }
 
         newSnapshots.sort { lhs, rhs in
             if lhs.config.isPriority != rhs.config.isPriority { return lhs.config.isPriority }
             if lhs.hasDirectLeak != rhs.hasDirectLeak { return lhs.hasDirectLeak }
-            if (lhs.geoViolationMessage != nil) != (rhs.geoViolationMessage != nil) {
-                return lhs.geoViolationMessage != nil
+            let lhsHasDriftOrGeo = (lhs.geoViolationMessage != nil || lhs.exitIPDriftMessage != nil)
+            let rhsHasDriftOrGeo = (rhs.geoViolationMessage != nil || rhs.exitIPDriftMessage != nil)
+            if lhsHasDriftOrGeo != rhsHasDriftOrGeo {
+                return lhsHasDriftOrGeo
             }
             if lhs.isFrozen != rhs.isFrozen { return lhs.isFrozen }
             if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
@@ -650,7 +727,7 @@ final class MonitorEngine: ObservableObject {
             "https://claude.ai/cdn-cgi/trace",
             "https://1.1.1.1/cdn-cgi/trace"
         ]
-        for app in s.monitoredApps where app.enabled && app.hasGeoFenceRule {
+        for app in s.monitoredApps where app.enabled && (app.hasGeoFenceRule || app.freezeOnExitIPChange) {
             let trimmed = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 urlsToProbe.insert(trimmed)
@@ -690,10 +767,12 @@ final class MonitorEngine: ObservableObject {
         var appMap: [String: ExitProbeResult] = [:]
         for app in s.monitoredApps where app.enabled {
             let keyURL = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let r = probeResultsByURL[keyURL] {
+            let resolved = probeResultsByURL[keyURL] ?? gProbe
+            if let r = resolved {
                 appMap[app.id] = r
-            } else if let g = gProbe {
-                appMap[app.id] = g
+                if let ip = r.ip, !ip.isEmpty, lastStableExitIPByApp[app.id] == nil {
+                    lastStableExitIPByApp[app.id] = ip
+                }
             }
         }
         exitProbesByApp = appMap
@@ -704,30 +783,73 @@ final class MonitorEngine: ObservableObject {
             dailyStats = updatedStats
         }
 
-        if tunnelHealth.proxyPortOpen, cProbe?.matchesExpected == false, let actualIP = cProbe?.ip {
-            let key = "ip_mismatch-\(actualIP)"
-            if shouldEmitAlert(key: key, now: Date()) {
-                prependAlerts([
-                    LeakAlert(
-                        appName: "出口校验",
-                        processName: "ExitProbe",
-                        pid: 0,
-                        localEndpoint: "\(activeHost):\(activePort)",
-                        remoteEndpoint: actualIP,
-                        severity: "ip_mismatch",
-                        message: "出口 IP 偏离预期：当前为 \(actualIP) (\(cProbe?.country ?? "?"))，预期 \(s.expectedExitIP) (\(s.expectedExitCountry))"
-                    )
-                ])
+        if tunnelHealth.proxyPortOpen, let actualIP = cProbe?.ip, !actualIP.isEmpty {
+            if let prev = lastObservedGlobalExitIP, prev != actualIP {
+                let key = "ipchange-\(prev)-\(actualIP)"
+                if shouldEmitAlert(key: key, now: Date()) {
+                    prependAlerts([
+                        LeakAlert(
+                            appName: "出口变动",
+                            processName: "ExitProbe",
+                            pid: 0,
+                            localEndpoint: "\(activeHost):\(activePort)",
+                            remoteEndpoint: actualIP,
+                            severity: "ip_mismatch",
+                            message: "出口 IP 发生变动：\(prev) → \(actualIP) (\(cProbe?.country ?? "?"))"
+                        )
+                    ])
+                }
+            }
+            lastObservedGlobalExitIP = actualIP
+
+            if cProbe?.matchesExpected == false {
+                let key = "ip_mismatch-\(actualIP)"
+                if shouldEmitAlert(key: key, now: Date()) {
+                    prependAlerts([
+                        LeakAlert(
+                            appName: "出口校验",
+                            processName: "ExitProbe",
+                            pid: 0,
+                            localEndpoint: "\(activeHost):\(activePort)",
+                            remoteEndpoint: actualIP,
+                            severity: "ip_mismatch",
+                            message: "出口 IP 偏离预期：当前为 \(actualIP) (\(cProbe?.country ?? "?"))，预期 \(s.expectedExitIP) (\(s.expectedExitCountry))"
+                        )
+                    ])
+                }
             }
         }
+
+        await refreshSample()
     }
 
     func lockCurrentExitAsBaseline() {
         guard let probe = claudeProbe ?? generalProbe, let ip = probe.ip, !ip.isEmpty else { return }
+        for app in settings.monitoredApps {
+            lastStableExitIPByApp[app.id] = exitProbesByApp[app.id]?.ip ?? ip
+        }
+        lastObservedGlobalExitIP = ip
         var s = settings
         s.expectedExitIP = ip
         s.expectedExitCountry = probe.country ?? ""
         updateSettings(s)
+        resumeAllFrozenApps()
+    }
+
+    func acceptCurrentExitIPAndResume() {
+        if let globalIP = claudeProbe?.ip ?? generalProbe?.ip, !globalIP.isEmpty {
+            lastObservedGlobalExitIP = globalIP
+            for app in settings.monitoredApps {
+                lastStableExitIPByApp[app.id] = exitProbesByApp[app.id]?.ip ?? globalIP
+            }
+            if !settings.expectedExitIP.isEmpty {
+                var s = settings
+                s.expectedExitIP = globalIP
+                s.expectedExitCountry = (claudeProbe ?? generalProbe)?.country ?? s.expectedExitCountry
+                updateSettings(s)
+            }
+        }
+        resumeAllFrozenApps()
     }
 
     func clearExitBaseline() {
@@ -769,7 +891,7 @@ final class MonitorEngine: ObservableObject {
     }
 
     var overallStatus: OverallStatus {
-        if snapshots.contains(where: { $0.hasDirectLeak || $0.geoViolationMessage != nil }) {
+        if snapshots.contains(where: { $0.hasDirectLeak || $0.geoViolationMessage != nil || $0.exitIPDriftMessage != nil }) {
             return .leak
         }
         if tunnelHealth.proxyPortOpen, claudeProbe?.matchesExpected == false {

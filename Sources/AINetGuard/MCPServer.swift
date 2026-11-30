@@ -129,6 +129,7 @@ enum MCPServer {
                                 "lock_exit_ip",
                                 "set_proxy",
                                 "set_geo_fence",
+                                "set_ip_lock",
                                 "fix_all"
                             ],
                             "description": "Remediation action to perform."
@@ -141,7 +142,9 @@ enum MCPServer {
                             "enum": ["freeze", "terminate", "alert"],
                             "description": "Kill switch reaction mode when leak is detected."
                         ],
-                        "app_id": ["type": "string", "description": "For set_geo_fence: app id or name (e.g. claude, cursor)."],
+                        "ip_drift_protect": ["type": "boolean", "description": "For enable_kill_switch: also trigger Kill Switch when exit IP changes within same country."],
+                        "app_id": ["type": "string", "description": "For set_geo_fence / set_ip_lock: app id or name (e.g. claude, cursor)."],
+                        "enabled": ["type": "boolean", "description": "For set_ip_lock: enable or disable per-app strict exit IP lock."],
                         "countries": ["type": "string", "description": "Allowed or blocked ISO country codes, e.g. 'JP' or '!CN,!HK'."],
                         "ip_prefix": ["type": "string", "description": "Required exit IP prefix, e.g. '198.51.100.'."]
                     ],
@@ -221,6 +224,9 @@ enum MCPServer {
             case "enable_kill_switch":
                 args = ["kill-switch", "--on"]
                 if let m = arguments["kill_switch_action"] as? String { args += ["--action", m] }
+                if let drift = arguments["ip_drift_protect"] as? Bool {
+                    args.append(drift ? "--ip-drift-on" : "--ip-drift-off")
+                }
             case "disable_kill_switch":
                 args = ["kill-switch", "--off"]
             case "lock_exit_ip":
@@ -240,6 +246,12 @@ enum MCPServer {
                 args = ["geo", "--app", appId]
                 if let c = arguments["countries"] as? String { args += ["--countries", c] }
                 if let p = arguments["ip_prefix"] as? String { args += ["--ip-prefix", p] }
+            case "set_ip_lock":
+                guard let appId = arguments["app_id"] as? String, !appId.isEmpty else {
+                    return ("set_ip_lock requires app_id", true)
+                }
+                let on = (arguments["enabled"] as? Bool) ?? true
+                args = ["ip-lock", "--app", appId, on ? "--on" : "--off"]
             case "fix_all":
                 args = ["all"]
             default:

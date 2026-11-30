@@ -122,13 +122,14 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     var isPriority: Bool
     var requireExplicitProxy: Bool
     var protectWithKillSwitch: Bool
+    var freezeOnExitIPChange: Bool
     var iconSymbol: String
     var expectedCountries: String
     var expectedIPPrefix: String
     var probeURL: String
 
     enum CodingKeys: String, CodingKey {
-        case id, name, bundlePath, processPatterns, enabled, isPriority, requireExplicitProxy, protectWithKillSwitch, iconSymbol
+        case id, name, bundlePath, processPatterns, enabled, isPriority, requireExplicitProxy, protectWithKillSwitch, freezeOnExitIPChange, iconSymbol
         case expectedCountries, expectedIPPrefix, probeURL
     }
 
@@ -141,6 +142,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         isPriority: Bool,
         requireExplicitProxy: Bool,
         protectWithKillSwitch: Bool? = nil,
+        freezeOnExitIPChange: Bool? = nil,
         iconSymbol: String,
         expectedCountries: String = "",
         expectedIPPrefix: String = "",
@@ -154,6 +156,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         self.isPriority = isPriority
         self.requireExplicitProxy = requireExplicitProxy
         self.protectWithKillSwitch = protectWithKillSwitch ?? isPriority
+        self.freezeOnExitIPChange = freezeOnExitIPChange ?? (id == "claude")
         self.iconSymbol = iconSymbol
         self.expectedCountries = expectedCountries
         self.expectedIPPrefix = expectedIPPrefix
@@ -171,6 +174,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         isPriority = prio
         requireExplicitProxy = try c.decodeIfPresent(Bool.self, forKey: .requireExplicitProxy) ?? false
         protectWithKillSwitch = try c.decodeIfPresent(Bool.self, forKey: .protectWithKillSwitch) ?? prio
+        freezeOnExitIPChange = try c.decodeIfPresent(Bool.self, forKey: .freezeOnExitIPChange) ?? (id == "claude")
         iconSymbol = try c.decodeIfPresent(String.self, forKey: .iconSymbol) ?? "app.badge.checkmark"
         expectedCountries = try c.decodeIfPresent(String.self, forKey: .expectedCountries) ?? ""
         expectedIPPrefix = try c.decodeIfPresent(String.self, forKey: .expectedIPPrefix) ?? ""
@@ -206,6 +210,8 @@ struct AppSettings: Codable, Equatable {
     var killSwitchEnabled: Bool
     var killSwitchAction: KillSwitchAction
     var autoResumeOnProxyRestore: Bool
+    var killSwitchOnExitIPDrift: Bool
+    var exitProbeIntervalSeconds: Double
     var themeMode: AppThemeMode
     var settingsLayout: SettingsLayoutStyle
     var glassTint: Double
@@ -216,7 +222,7 @@ struct AppSettings: Codable, Equatable {
         case expectedExitIP, expectedExitCountry
         case expectedClaudeIP, expectedClaudeCountry
         case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
-        case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore
+        case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore, killSwitchOnExitIPDrift, exitProbeIntervalSeconds
         case themeMode, settingsLayout, glassTint, monitoredApps
     }
 
@@ -233,6 +239,8 @@ struct AppSettings: Codable, Equatable {
         killSwitchEnabled: Bool = false,
         killSwitchAction: KillSwitchAction = .freezeSIGSTOP,
         autoResumeOnProxyRestore: Bool = true,
+        killSwitchOnExitIPDrift: Bool = true,
+        exitProbeIntervalSeconds: Double = 15.0,
         themeMode: AppThemeMode = .darkGlass,
         settingsLayout: SettingsLayoutStyle = .sidebar,
         glassTint: Double = 0.45,
@@ -250,6 +258,8 @@ struct AppSettings: Codable, Equatable {
         self.killSwitchEnabled = killSwitchEnabled
         self.killSwitchAction = killSwitchAction
         self.autoResumeOnProxyRestore = autoResumeOnProxyRestore
+        self.killSwitchOnExitIPDrift = killSwitchOnExitIPDrift
+        self.exitProbeIntervalSeconds = exitProbeIntervalSeconds
         self.themeMode = themeMode
         self.settingsLayout = settingsLayout
         self.glassTint = glassTint
@@ -274,6 +284,8 @@ struct AppSettings: Codable, Equatable {
         killSwitchEnabled = try c.decodeIfPresent(Bool.self, forKey: .killSwitchEnabled) ?? false
         killSwitchAction = try c.decodeIfPresent(KillSwitchAction.self, forKey: .killSwitchAction) ?? .freezeSIGSTOP
         autoResumeOnProxyRestore = try c.decodeIfPresent(Bool.self, forKey: .autoResumeOnProxyRestore) ?? true
+        killSwitchOnExitIPDrift = try c.decodeIfPresent(Bool.self, forKey: .killSwitchOnExitIPDrift) ?? true
+        exitProbeIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .exitProbeIntervalSeconds) ?? 15.0
         themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .darkGlass
         settingsLayout = try c.decodeIfPresent(SettingsLayoutStyle.self, forKey: .settingsLayout) ?? .sidebar
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? 0.45
@@ -294,6 +306,8 @@ struct AppSettings: Codable, Equatable {
         try c.encode(killSwitchEnabled, forKey: .killSwitchEnabled)
         try c.encode(killSwitchAction, forKey: .killSwitchAction)
         try c.encode(autoResumeOnProxyRestore, forKey: .autoResumeOnProxyRestore)
+        try c.encode(killSwitchOnExitIPDrift, forKey: .killSwitchOnExitIPDrift)
+        try c.encode(exitProbeIntervalSeconds, forKey: .exitProbeIntervalSeconds)
         try c.encode(themeMode, forKey: .themeMode)
         try c.encode(settingsLayout, forKey: .settingsLayout)
         try c.encode(glassTint, forKey: .glassTint)
@@ -399,6 +413,7 @@ struct AppNetworkSnapshot: Identifiable {
     let isFrozen: Bool
     let appExitProbe: ExitProbeResult?
     let geoViolationMessage: String?
+    let exitIPDriftMessage: String?
 
     var id: String { config.id }
 }

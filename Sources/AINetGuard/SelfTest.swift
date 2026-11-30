@@ -5,6 +5,7 @@ enum SelfTest {
         var allPassed = true
         allPassed = runClassifierTests() && allPassed
         allPassed = runGeoFenceTests() && allPassed
+        allPassed = runExitIPDriftTests() && allPassed
         allPassed = runRuleGeneratorTests() && allPassed
         allPassed = runDryRunTests() && allPassed
         allPassed = runCLIMCPTests() && allPassed
@@ -78,6 +79,36 @@ enum SelfTest {
                 print("PASS [\(label)]: \(violation ?? "compliant")")
             } else {
                 print("FAIL [\(label)]: unexpected \(violation ?? "nil")")
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    static func runExitIPDriftTests() -> Bool {
+        let cases: [(String, String, String?, String?, String?, Bool, Bool)] = [
+            // (label, expectedIP, lastStable, actualIP, country, strictLock, expectDrift)
+            ("driftSameCountryJP", "198.51.100.42", "198.51.100.42", "203.0.113.88", "JP", true, true),
+            ("driftUnlockedIgnored", "198.51.100.42", "198.51.100.42", "203.0.113.88", "JP", false, false),
+            ("driftExactMatch", "198.51.100.42", "198.51.100.42", "198.51.100.42", "JP", true, false),
+            ("driftNoBaselineSuddenChange", "", "198.51.100.42", "203.0.113.99", "JP", true, true),
+            ("driftNilTransient", "198.51.100.42", "198.51.100.42", nil, nil, true, false)
+        ]
+
+        var ok = true
+        for (label, expIP, lastStable, actualIP, country, strict, expectDrift) in cases {
+            let msg = NetworkClassifier.evaluateExitIPDrift(
+                expectedExitIP: expIP,
+                lastStableIP: lastStable,
+                actualIP: actualIP,
+                actualCountry: country,
+                strictLockEnabled: strict
+            )
+            let triggered = (msg != nil)
+            if triggered == expectDrift {
+                print("PASS [\(label)]: \(msg ?? "stable")")
+            } else {
+                print("FAIL [\(label)]: expected drift=\(expectDrift), got \(msg ?? "nil")")
                 ok = false
             }
         }

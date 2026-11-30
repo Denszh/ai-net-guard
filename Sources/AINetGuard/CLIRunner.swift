@@ -6,7 +6,7 @@ struct CLIExecutionResult {
 }
 
 enum CLIRunner {
-    static let version = "1.1.0"
+    static let version = "1.1.1"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
@@ -148,6 +148,16 @@ enum CLIRunner {
                 )
                 : nil
 
+            let exitIPDrift: String? = cfg.freezeOnExitIPChange
+                ? NetworkClassifier.evaluateExitIPDrift(
+                    expectedExitIP: settings.expectedExitIP,
+                    lastStableIP: nil,
+                    actualIP: claudeProbe?.ip,
+                    actualCountry: claudeProbe?.country,
+                    strictLockEnabled: cfg.freezeOnExitIPChange
+                )
+                : nil
+
             snapshots.append(AppNetworkSnapshot(
                 config: cfg,
                 isRunning: !pids.isEmpty,
@@ -164,7 +174,8 @@ enum CLIRunner {
                 hasTunnelOnlyWarning: hasTunWarning,
                 isFrozen: false,
                 appExitProbe: claudeProbe,
-                geoViolationMessage: geoViolation
+                geoViolationMessage: geoViolation,
+                exitIPDriftMessage: exitIPDrift
             ))
         }
 
@@ -308,8 +319,13 @@ enum CLIRunner {
         case "kill-switch":
             if rest.contains("--off") {
                 settings.killSwitchEnabled = false
-            } else if rest.contains("--on") || !rest.contains("--off") {
+            } else if rest.contains("--on") || (!rest.contains("--ip-drift-on") && !rest.contains("--ip-drift-off")) {
                 settings.killSwitchEnabled = true
+            }
+            if rest.contains("--ip-drift-on") {
+                settings.killSwitchOnExitIPDrift = true
+            } else if rest.contains("--ip-drift-off") {
+                settings.killSwitchOnExitIPDrift = false
             }
             if let act = value(after: "--action", in: rest) {
                 switch act.lowercased() {
@@ -322,7 +338,7 @@ enum CLIRunner {
             ConfigStore.save(settings)
             return CLIExecutionResult(
                 exitCode: 0,
-                output: "已更新断网保护: \(settings.killSwitchEnabled ? "开启" : "关闭")（策略: \(settings.killSwitchAction.shortLabel)）"
+                output: "已更新断网保护: \(settings.killSwitchEnabled ? "开启" : "关闭")（策略: \(settings.killSwitchAction.shortLabel)，IP漂移联动: \(settings.killSwitchOnExitIPDrift ? "开启" : "关闭")）"
             )
 
         case "claude-cli":
@@ -386,6 +402,22 @@ enum CLIRunner {
             ConfigStore.save(settings)
             let app = settings.monitoredApps[idx]
             return CLIExecutionResult(exitCode: 0, output: "已更新 \(app.name) 地理围栏: countries='\(app.expectedCountries)', ipPrefix='\(app.expectedIPPrefix)'")
+
+        case "ip-lock":
+            guard let appId = value(after: "--app", in: rest),
+                  let idx = settings.monitoredApps.firstIndex(where: { $0.id.lowercased() == appId.lowercased() || $0.name.lowercased() == appId.lowercased() }) else {
+                let ids = settings.monitoredApps.map(\.id).joined(separator: ", ")
+                return CLIExecutionResult(exitCode: 1, output: "未找到应用。可选 --app: \(ids)")
+            }
+            let enabled = !rest.contains("--off")
+            settings.monitoredApps[idx].freezeOnExitIPChange = enabled
+            if enabled {
+                settings.monitoredApps[idx].protectWithKillSwitch = true
+                settings.killSwitchOnExitIPDrift = true
+            }
+            ConfigStore.save(settings)
+            let app = settings.monitoredApps[idx]
+            return CLIExecutionResult(exitCode: 0, output: "已\(enabled ? "开启" : "关闭") \(app.name) 出口 IP 变动断网锁")
 
         case "all":
             var logs: [String] = []
@@ -509,7 +541,8 @@ enum CLIRunner {
           ai-netguard install-cli [--dir ~/.local/bin]        创建命令行软链到 PATH
           ai-netguard status [--json] [--no-probe]           查看代理、隧道、AI 进程连接状态
           ai-netguard audit [--json] [--no-probe]            运行 6 项安全体检与获取修复指引
-          ai-netguard fix kill-switch --on|--off [--action freeze|terminate|alert]
+          ai-netguard fix kill-switch --on|--off [--action freeze|terminate|alert] [--ip-drift-on|--ip-drift-off]
+          ai-netguard fix ip-lock --app ID --on|--off         按应用开启/关闭出口 IP 变动自动断网锁
           ai-netguard fix claude-cli [--host IP] [--port PORT] [--unbind]
           ai-netguard fix lock-exit                          锁定当前出口 IP/国家为基准
           ai-netguard fix proxy --auto | --host IP --port PORT

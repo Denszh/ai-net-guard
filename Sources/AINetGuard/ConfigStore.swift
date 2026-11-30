@@ -39,6 +39,7 @@ enum ConfigStore {
             isPriority: true,
             requireExplicitProxy: true,
             protectWithKillSwitch: true,
+            freezeOnExitIPChange: true,
             iconSymbol: "sparkles",
             probeURL: "https://claude.ai/cdn-cgi/trace"
         ),
