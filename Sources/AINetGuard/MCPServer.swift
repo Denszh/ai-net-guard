@@ -2,7 +2,14 @@ import Darwin
 import Foundation
 
 enum MCPServer {
-    static let supportedProtocolVersion = "2024-11-05"
+    static let supportedProtocolVersion = "2025-03-26"
+
+    static let instructions =
+        "AI NetGuard monitors local AI client egress, proxy/VPN tunnels, and Kill Switch protection on macOS. " +
+        "For first-time Claude onboarding, call setup_claude_guard(dry_run: true) first to verify whether the current exit IP is a clean static residential/ISP IP in a supported region, confirm the node name and per-app split requirements with the user, then apply setup_claude_guard(dry_run: false). " +
+        "Set probe_exit: false on get_network_status or run_health_audit for instant local socket inspection without outbound probe latency. " +
+        "Mutating calls via apply_fix or setup_claude_guard automatically snapshot previous configs under ~/Library/Application Support/AINetGuard/backups/ and hot-reload the running menu bar app within 3 seconds; " +
+        "call undo_last_fix at any time to revert the most recent configuration change."
 
     static func runStdioLoop() {
         let stdinHandle = FileHandle.standardInput
@@ -49,12 +56,13 @@ enum MCPServer {
                 result: [
                     "protocolVersion": versionToUse,
                     "capabilities": [
-                        "tools": [:]
+                        "tools": ["listChanged": false]
                     ],
                     "serverInfo": [
                         "name": "ai-netguard",
                         "version": CLIRunner.version
-                    ]
+                    ],
+                    "instructions": instructions
                 ]
             )
 
@@ -69,16 +77,17 @@ enum MCPServer {
                 return jsonError(id: safeID, code: -32602, message: "Missing tool name")
             }
             let args = params["arguments"] as? [String: Any] ?? [:]
-            let (text, isError) = executeTool(name: name, arguments: args)
-            return jsonResult(
-                id: safeID,
-                result: [
-                    "content": [
-                        ["type": "text", "text": text]
-                    ],
-                    "isError": isError
-                ]
-            )
+            let outcome = executeTool(name: name, arguments: args)
+            var resultObj: [String: Any] = [
+                "content": [
+                    ["type": "text", "text": outcome.markdown]
+                ],
+                "isError": outcome.isError
+            ]
+            if let structured = outcome.structuredContent, JSONSerialization.isValidJSONObject(structured) {
+                resultObj["structuredContent"] = structured
+            }
+            return jsonResult(id: safeID, result: resultObj)
 
         default:
             return jsonError(id: safeID, code: -32601, message: "Method not found: \(method)")
@@ -89,20 +98,36 @@ enum MCPServer {
         [
             [
                 "name": "get_network_status",
+                "title": "AI NetGuard — Network Status",
                 "description": "Inspect active macOS proxy, VPN TUN interfaces, running AI apps, socket routes, and exit IP probe.",
+                "annotations": [
+                    "title": "AI NetGuard — Network Status",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "probe_exit": [
                             "type": "boolean",
-                            "description": "Whether to probe current exit IP via detected local proxy (default: true)."
+                            "description": "Whether to probe current exit IP via detected local proxy (default: true; set false for instant socket-only check)."
                         ]
                     ]
                 ]
             ],
             [
                 "name": "run_health_audit",
-                "description": "Run AI NetGuard's 6-point security audit (0-100 score) and return structured findings, guidance, and recommended CLI fix commands.",
+                "title": "AI NetGuard — Security Audit",
+                "description": "Run AI NetGuard's 6-point security audit (0-100 score, A-F grade) and return structured findings, guidance, and recommended CLI fix commands.",
+                "annotations": [
+                    "title": "AI NetGuard — Security Audit",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -115,7 +140,15 @@ enum MCPServer {
             ],
             [
                 "name": "apply_fix",
-                "description": "Modify AI NetGuard configuration or ~/.claude/settings.json to remediate security audit issues. Changes hot-reload into the menu bar app within 3 seconds.",
+                "title": "AI NetGuard — Apply Fix",
+                "description": "Modify AI NetGuard configuration or ~/.claude/settings.json to remediate security issues. Automatically creates a backup snapshot (reversible via undo_last_fix) and hot-reloads the menu bar app within 3 seconds.",
+                "annotations": [
+                    "title": "AI NetGuard — Apply Fix",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": false,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -130,12 +163,15 @@ enum MCPServer {
                                 "set_proxy",
                                 "set_geo_fence",
                                 "set_ip_lock",
+                                "set_app_proxy",
                                 "fix_all"
                             ],
                             "description": "Remediation action to perform."
                         ],
                         "host": ["type": "string", "description": "Proxy host (optional, defaults to detected proxy host)."],
                         "port": ["type": "integer", "description": "Proxy port (optional, defaults to detected proxy port)."],
+                        "clear": ["type": "boolean", "description": "For set_app_proxy: clear custom proxy and revert to global proxy."],
+                        "policy": ["type": "string", "description": "For set_app_proxy: optional custom rule policy name for this app."],
                         "auto_detect": ["type": "boolean", "description": "For set_proxy: enable automatic system/port proxy detection."],
                         "kill_switch_action": [
                             "type": "string",
@@ -143,7 +179,7 @@ enum MCPServer {
                             "description": "Kill switch reaction mode when leak is detected."
                         ],
                         "ip_drift_protect": ["type": "boolean", "description": "For enable_kill_switch: also trigger Kill Switch when exit IP changes within same country."],
-                        "app_id": ["type": "string", "description": "For set_geo_fence / set_ip_lock: app id or name (e.g. claude, cursor)."],
+                        "app_id": ["type": "string", "description": "For set_geo_fence / set_ip_lock / set_app_proxy: app id or name (e.g. claude, cursor)."],
                         "enabled": ["type": "boolean", "description": "For set_ip_lock: enable or disable per-app strict exit IP lock."],
                         "countries": ["type": "string", "description": "Allowed or blocked ISO country codes, e.g. 'JP' or '!CN,!HK'."],
                         "ip_prefix": ["type": "string", "description": "Required exit IP prefix, e.g. '198.51.100.'."]
@@ -152,19 +188,47 @@ enum MCPServer {
                 ]
             ],
             [
+                "name": "undo_last_fix",
+                "title": "AI NetGuard — Undo Last Config Change",
+                "description": "Restore the most recent backup snapshot created before apply_fix, ai-netguard fix, or mcp install.",
+                "annotations": [
+                    "title": "AI NetGuard — Undo Last Config Change",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": false,
+                    "openWorldHint": false
+                ],
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:]
+                ]
+            ],
+            [
                 "name": "generate_proxy_rules",
-                "description": "Generate AI outbound anti-leak & QUIC-reject rules for Shadowrocket, Clash/Mihomo, Surge, or Quantumult X, and optionally save to a file.",
+                "title": "AI NetGuard — Generate Proxy Rules",
+                "description": "Generate AI outbound anti-leak & QUIC-reject rules for Shadowrocket, Clash/FlClash/Stash, Surge, Quantumult X, Loon, Surfboard, or sing-box/V2Ray, and optionally save to a file.",
+                "annotations": [
+                    "title": "AI NetGuard — Generate Proxy Rules",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "format": [
                             "type": "string",
-                            "enum": ["shadowrocket", "clash", "surge", "quantumultx"]
+                            "enum": ["shadowrocket", "clash", "surge", "quantumultx", "loon", "surfboard", "singbox"]
                         ],
-                        "policy": ["type": "string", "description": "Proxy node or policy group name (default: PROXY)."],
+                        "policy": ["type": "string", "description": "Default proxy node or policy group name (default: PROXY)."],
                         "services": [
                             "type": "string",
                             "description": "Comma-separated services: claude,openai,cursor,grok,gemini."
+                        ],
+                        "service_policies": [
+                            "type": "object",
+                            "description": "Optional per-service policy overrides, e.g. {\"claude\":\"JP-ISP\",\"gemini\":\"US-Node\"}."
                         ],
                         "export_path": ["type": "string", "description": "Optional file path to save generated rules."]
                     ],
@@ -173,7 +237,15 @@ enum MCPServer {
             ],
             [
                 "name": "run_kill_switch_dry_run",
+                "title": "AI NetGuard — Kill Switch Dry-Run",
                 "description": "Run non-destructive 3-step Kill Switch sandbox simulation (/bin/sleep + SIGSTOP/SIGCONT or SIGTERM).",
+                "annotations": [
+                    "title": "AI NetGuard — Kill Switch Dry-Run",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [:]
@@ -181,15 +253,58 @@ enum MCPServer {
             ],
             [
                 "name": "get_config",
-                "description": "Read current AI NetGuard AppSettings configuration JSON.",
+                "title": "AI NetGuard — Read Config",
+                "description": "Read current AI NetGuard AppSettings configuration.",
+                "annotations": [
+                    "title": "AI NetGuard — Read Config",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [:]
                 ]
             ],
             [
+                "name": "setup_claude_guard",
+                "title": "AI NetGuard — One-Click Claude Anti-Ban Setup",
+                "description": "Verify whether the active proxy exit is a clean static residential/ISP IP in a Claude-supported region, and configure Kill Switch + strict per-app exit IP lock + Claude CLI proxy binding with automatic backup.",
+                "annotations": [
+                    "title": "AI NetGuard — One-Click Claude Anti-Ban Setup",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": false,
+                    "openWorldHint": true
+                ],
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "policy": ["type": "string", "description": "Proxy node or policy group name used for Claude (e.g. 'PROXY' or 'JP-ISP')."],
+                        "countries": ["type": "string", "description": "Allowed ISO country code(s) for Claude (default: detected country or 'JP')."],
+                        "kill_switch_action": [
+                            "type": "string",
+                            "enum": ["freeze", "terminate", "alert"],
+                            "description": "Reaction mode when leak or IP drift happens (default: freeze)."
+                        ],
+                        "dry_run": ["type": "boolean", "description": "If true, inspect exit ISP quality and preview planned actions without writing files."],
+                        "force": ["type": "boolean", "description": "If true, apply baseline lock even if region check warns."],
+                        "probe_exit": ["type": "boolean", "description": "Whether to probe live exit IP & ISP ASN quality (default: true)."]
+                    ]
+                ]
+            ],
+            [
                 "name": "get_traffic_stats",
+                "title": "AI NetGuard — Traffic & Session Stats",
                 "description": "Get persistent 30-day traffic stats, safety rate, leak events, and local AI session token totals.",
+                "annotations": [
+                    "title": "AI NetGuard — Traffic & Session Stats",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
                 "inputSchema": [
                     "type": "object",
                     "properties": [:]
@@ -198,20 +313,39 @@ enum MCPServer {
         ]
     }
 
-    private static func executeTool(name: String, arguments: [String: Any]) -> (String, Bool) {
+    private struct ToolOutcome {
+        let markdown: String
+        let structuredContent: [String: Any]?
+        let isError: Bool
+    }
+
+    private static func executeTool(name: String, arguments: [String: Any]) -> ToolOutcome {
         switch name {
         case "get_network_status":
             let probe = (arguments["probe_exit"] as? Bool) ?? true
-            return (CLIRunner.statusOutput(asJSON: true, probeExit: probe), false)
+            let payload = CLIRunner.collectAuditPayload(probeExit: probe)
+            let jsonText = CLIRunner.statusJSON(payload: payload)
+            let md = formatStatusMarkdown(payload: payload)
+            return ToolOutcome(
+                markdown: md,
+                structuredContent: decodeJSONObject(jsonText),
+                isError: false
+            )
 
         case "run_health_audit":
             let probe = (arguments["probe_exit"] as? Bool) ?? true
-            let (out, _) = CLIRunner.auditOutput(asJSON: true, probeExit: probe)
-            return (out, false)
+            let payload = CLIRunner.collectAuditPayload(probeExit: probe)
+            let jsonText = CLIRunner.auditJSON(payload: payload)
+            let md = formatAuditMarkdown(payload: payload)
+            return ToolOutcome(
+                markdown: md,
+                structuredContent: decodeJSONObject(jsonText),
+                isError: false
+            )
 
         case "apply_fix":
             guard let action = arguments["action"] as? String else {
-                return ("Missing required 'action' argument.", true)
+                return ToolOutcome(markdown: "Missing required `action` argument.", structuredContent: nil, isError: true)
             }
             var args: [String] = []
             switch action {
@@ -241,54 +375,157 @@ enum MCPServer {
                 }
             case "set_geo_fence":
                 guard let appId = arguments["app_id"] as? String, !appId.isEmpty else {
-                    return ("set_geo_fence requires app_id", true)
+                    return ToolOutcome(markdown: "`set_geo_fence` requires `app_id`.", structuredContent: nil, isError: true)
                 }
                 args = ["geo", "--app", appId]
                 if let c = arguments["countries"] as? String { args += ["--countries", c] }
                 if let p = arguments["ip_prefix"] as? String { args += ["--ip-prefix", p] }
             case "set_ip_lock":
                 guard let appId = arguments["app_id"] as? String, !appId.isEmpty else {
-                    return ("set_ip_lock requires app_id", true)
+                    return ToolOutcome(markdown: "`set_ip_lock` requires `app_id`.", structuredContent: nil, isError: true)
                 }
                 let on = (arguments["enabled"] as? Bool) ?? true
                 args = ["ip-lock", "--app", appId, on ? "--on" : "--off"]
+            case "set_app_proxy":
+                guard let appId = arguments["app_id"] as? String, !appId.isEmpty else {
+                    return ToolOutcome(markdown: "`set_app_proxy` requires `app_id`.", structuredContent: nil, isError: true)
+                }
+                args = ["app-proxy", "--app", appId]
+                if (arguments["clear"] as? Bool) == true {
+                    args.append("--clear")
+                } else {
+                    if let h = arguments["host"] as? String, !h.isEmpty { args += ["--host", h] }
+                    if let p = arguments["port"] as? Int, p > 0 { args += ["--port", "\(p)"] }
+                }
+                if let pol = arguments["policy"] as? String, !pol.isEmpty {
+                    args += ["--policy", pol]
+                }
             case "fix_all":
                 args = ["all"]
             default:
-                return ("Unknown action: \(action)", true)
+                return ToolOutcome(markdown: "Unknown action: `\(action)`", structuredContent: nil, isError: true)
             }
             let res = CLIRunner.runFixCommand(args: args)
-            return (res.output, res.exitCode != 0)
+            let ok = res.exitCode == 0
+            let structured: [String: Any] = [
+                "action": action,
+                "success": ok,
+                "message": res.output,
+                "canUndo": true
+            ]
+            return ToolOutcome(
+                markdown: ok ? "**Fix applied (`\(action)`):** \(res.output)\n\n_Backup created; call `undo_last_fix` to revert._" : "**Fix failed (`\(action)`):** \(res.output)",
+                structuredContent: structured,
+                isError: !ok
+            )
+
+        case "setup_claude_guard":
+            let dryRun = (arguments["dry_run"] as? Bool) ?? false
+            let force = (arguments["force"] as? Bool) ?? false
+            let probeExit = (arguments["probe_exit"] as? Bool) ?? true
+            let policy = arguments["policy"] as? String
+            let countries = arguments["countries"] as? String
+            let action = arguments["kill_switch_action"] as? String
+            let outcome = CLIRunner.executeClaudeSetup(
+                policy: policy,
+                countries: countries,
+                killSwitchAction: action,
+                dryRun: dryRun,
+                force: force,
+                probeExit: probeExit,
+                style: .plain()
+            )
+            return ToolOutcome(
+                markdown: outcome.markdown,
+                structuredContent: outcome.structured,
+                isError: outcome.exitCode != 0
+            )
+
+        case "undo_last_fix":
+            switch ConfigBackup.undoLast() {
+            case .success(let msg):
+                return ToolOutcome(
+                    markdown: "**Rollback succeeded:** \(msg)",
+                    structuredContent: ["success": true, "message": msg],
+                    isError: false
+                )
+            case .failure(let err):
+                return ToolOutcome(
+                    markdown: "**Rollback unavailable:** \(err.localizedDescription)",
+                    structuredContent: ["success": false, "message": err.localizedDescription],
+                    isError: true
+                )
+            }
 
         case "generate_proxy_rules":
             guard let fmt = arguments["format"] as? String else {
-                return ("Missing required 'format' argument.", true)
+                return ToolOutcome(markdown: "Missing required `format` argument.", structuredContent: nil, isError: true)
             }
             var args = ["--format", fmt]
-            if let policy = arguments["policy"] as? String, !policy.isEmpty {
-                args += ["--policy", policy]
-            }
+            let policy = arguments["policy"] as? String ?? "PROXY"
+            if !policy.isEmpty { args += ["--policy", policy] }
             if let services = arguments["services"] as? String, !services.isEmpty {
                 args += ["--services", services]
             }
-            if let out = arguments["export_path"] as? String, !out.isEmpty {
+            if let sp = arguments["service_policies"] as? [String: Any], !sp.isEmpty {
+                let pairs = sp.compactMap { (k, v) -> String? in
+                    guard let s = v as? String, !s.isEmpty else { return nil }
+                    return "\(k)=\(s)"
+                }
+                if !pairs.isEmpty {
+                    args += ["--service-policy", pairs.joined(separator: ",")]
+                }
+            }
+            let exportPath = arguments["export_path"] as? String
+            if let out = exportPath, !out.isEmpty {
                 args += ["--out", out]
             }
             let res = CLIRunner.runRulesCommand(args: args)
-            return (res.output, res.exitCode != 0)
+            let structured: [String: Any] = [
+                "format": fmt,
+                "policy": policy,
+                "exportedPath": exportPath ?? "",
+                "content": res.output
+            ]
+            return ToolOutcome(
+                markdown: res.output,
+                structuredContent: structured,
+                isError: res.exitCode != 0
+            )
 
         case "run_kill_switch_dry_run":
-            let res = CLIRunner.dryRunOutput(asJSON: true)
-            return (res.output, res.exitCode != 0)
+            let res = CLIRunner.dryRunOutput(asJSON: true, style: .plain())
+            let structured = decodeJSONObject(res.output)
+            let steps = (structured?["steps"] as? [[String: Any]]) ?? []
+            var md = ["### Kill Switch Sandbox Dry-Run", ""]
+            for s in steps {
+                let pass = (s["passed"] as? Bool) == true ? "PASS" : "FAIL"
+                md.append("- **[\(pass)] \(s["title"] as? String ?? "")**: \(s["detail"] as? String ?? "")")
+            }
+            return ToolOutcome(
+                markdown: md.joined(separator: "\n"),
+                structuredContent: structured,
+                isError: res.exitCode != 0
+            )
 
         case "get_config":
             let settings = ConfigStore.load()
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? encoder.encode(settings), let text = String(data: data, encoding: .utf8) {
-                return (text, false)
+            if let data = try? encoder.encode(settings),
+               let text = String(data: data, encoding: .utf8) {
+                let structured = decodeJSONObject(text)
+                let md = """
+                ### AI NetGuard Configuration
+
+                - Auto-detect proxy: `\(settings.autoDetectProxy)` (`\(settings.proxyHost):\(settings.proxyPort)`)
+                - Kill Switch: `\(settings.killSwitchEnabled)` (`\(settings.killSwitchAction.rawValue)`, IP drift: `\(settings.killSwitchOnExitIPDrift)`)
+                - Expected exit baseline: `\(settings.expectedExitIP.isEmpty ? "unset" : settings.expectedExitIP)` (`\(settings.expectedExitCountry.isEmpty ? "-" : settings.expectedExitCountry)`)
+                - Monitored apps enabled: `\(settings.monitoredApps.filter(\.enabled).count)` / `\(settings.monitoredApps.count)`
+                """
+                return ToolOutcome(markdown: md, structuredContent: structured, isError: false)
             }
-            return ("Failed to encode AppSettings", true)
+            return ToolOutcome(markdown: "Failed to encode AppSettings", structuredContent: nil, isError: true)
 
         case "get_traffic_stats":
             let records = StatsStore.load()
@@ -320,21 +557,105 @@ enum MCPServer {
                     "scannedFiles": aiSummary.scannedFiles
                 ]
             ]
-            return (CLIRunner.prettyJSON(obj), false)
+            var md: [String] = [
+                "### AI NetGuard Traffic & Session Stats",
+                "",
+                "- Today tokens: **\(ByteFormatter.tokens(aiSummary.todayTotalTokens))** (\(aiSummary.todayTurns) turns, \(aiSummary.todaySessions) sessions)",
+                "- 7-day tokens: **\(ByteFormatter.tokens(aiSummary.weekTotalTokens))** (\(aiSummary.weekTurns) turns, \(aiSummary.weekSessions) sessions)",
+                ""
+            ]
+            if !sortedDays.isEmpty {
+                md.append("| Date | Traffic | Safety | Leaks | Avg Latency |")
+                md.append("|---|---|---:|---:|---:|")
+                for d in sortedDays.prefix(7) {
+                    let lat = d.averageLatencyMs.map { "\($0)ms" } ?? "-"
+                    md.append("| \(d.dateKey) | \(ByteFormatter.total(d.totalBytes)) | \(String(format: "%.1f%%", d.safetyPercent)) | \(d.leakEvents) | \(lat) |")
+                }
+            }
+            return ToolOutcome(markdown: md.joined(separator: "\n"), structuredContent: obj, isError: false)
 
         default:
-            return ("Unknown tool: \(name)", true)
+            return ToolOutcome(markdown: "Unknown tool: `\(name)`", structuredContent: nil, isError: true)
         }
     }
 
+    // MARK: - Markdown Formatters for Agent Context
+
+    private static func formatStatusMarkdown(payload: CLIAuditPayload) -> String {
+        let exitStr: String
+        if let p = payload.claudeProbe, let ip = p.ip, !ip.isEmpty {
+            exitStr = "`\(ip)` (\(p.country ?? "?")/\(p.colo ?? "-"), \(p.latencyMs ?? 0)ms)"
+        } else {
+            exitStr = payload.health.proxyPortOpen ? "not probed" : "offline"
+        }
+        let tunStr = payload.health.activeTunnels.isEmpty
+            ? "none"
+            : payload.health.activeTunnels.map { "\($0.label):\($0.interface)" }.joined(separator: ", ")
+
+        var lines: [String] = [
+            "### AI NetGuard Network Status",
+            "",
+            "- **Proxy:** \(payload.health.detectedProxySource) `\(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort)` (\(payload.health.proxyPortOpen ? "online" : "offline"))",
+            "- **Tunnels:** \(tunStr)",
+            "- **Exit Probe:** \(exitStr)",
+            "- **Protection:** Kill Switch `\(payload.settings.killSwitchEnabled ? payload.settings.killSwitchAction.shortLabel : "off")` · Claude CLI `\(payload.health.claudeSettingsBound ? "bound" : "unbound")`",
+            "",
+            "| App | PIDs | Primary Route | Proxy / Policy | Conns | Leak |",
+            "|---|---:|---|---|---:|---|"
+        ]
+        for snap in payload.snapshots {
+            let route = snap.primaryRoute?.shortLabel ?? (snap.isRunning ? "Idle" : "Stopped")
+            let proxyDesc = snap.config.hasCustomProxy
+                ? ":\(snap.config.customProxyPort)" + (snap.config.customPolicyName.isEmpty ? "" : " (\(snap.config.customPolicyName))")
+                : (snap.config.customPolicyName.isEmpty ? "Global" : "Global (\(snap.config.customPolicyName))")
+            let leakFlag = (snap.hasDirectLeak || snap.exitIPDriftMessage != nil) ? "LEAK/DRIFT" : "OK"
+            lines.append("| \(snap.config.name) | \(snap.pids.count) | \(route) | \(proxyDesc) | \(snap.connections.count) | \(leakFlag) |")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func formatAuditMarkdown(payload: CLIAuditPayload) -> String {
+        let report = payload.report
+        let grade = TerminalUI.gradeFor(score: report.score)
+        var lines: [String] = [
+            "### AI NetGuard Security Audit — **\(report.score)/100 (Grade \(grade.letter): \(grade.label))**",
+            "",
+            "| Check | Score | Status | Detail |",
+            "|---|---:|---|---|"
+        ]
+        for item in report.items {
+            let badge = item.passed ? (item.points == item.maxPoints ? "PASS" : "WARN") : "FAIL"
+            lines.append("| \(item.title) | \(item.points)/\(item.maxPoints) | \(badge) | \(item.detail) |")
+        }
+        let pending = report.items.filter { !$0.passed || $0.points < $0.maxPoints }
+        if !pending.isEmpty {
+            lines.append("")
+            lines.append("**Recommended remediations:**")
+            for item in pending {
+                if let g = item.guidance {
+                    lines.append("- **\(item.title):** \(g)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func decodeJSONObject(_ jsonString: String) -> [String: Any]? {
+        guard let data = jsonString.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    // MARK: - Framing & Serialization
+
     private static func extractNextMessage(from buffer: inout Data) -> Data? {
-        // Trim leading newlines / spaces
         while let first = buffer.first, first == 0x0A || first == 0x0D || first == 0x20 || first == 0x09 {
             buffer.removeFirst()
         }
         guard !buffer.isEmpty else { return nil }
 
-        // Support LSP/Content-Length framing if client uses headers
         let headerPrefix = Data("Content-Length:".utf8)
         if buffer.count >= headerPrefix.count,
            String(decoding: buffer.prefix(headerPrefix.count), as: UTF8.self).caseInsensitiveCompare("Content-Length:") == .orderedSame {
@@ -358,7 +679,6 @@ enum MCPServer {
             return body
         }
 
-        // Standard MCP stdio uses newline-delimited JSON
         guard let nlIndex = buffer.firstIndex(of: 0x0A) else {
             return nil
         }

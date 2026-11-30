@@ -39,6 +39,11 @@ final class GlassPanelPresenter {
     private var generation = 0
     var previousApp: NSRunningApplication?
     var onHidden: (() -> Void)?
+    var isPinned: Bool = false {
+        didSet {
+            panel.level = isPinned ? .floating : .popUpMenu
+        }
+    }
 
     var isShown: Bool { anchor != nil }
     var hasSession: Bool { cancelSession != nil }
@@ -80,7 +85,9 @@ final class GlassPanelPresenter {
         guard owner === sessionOwner else { return }
         sessionOwner = nil
         cancelSession = nil
-        hide(restoringActivation: true)
+        if !isPinned && !Self.isScreenCaptureActive() {
+            hide(restoringActivation: true)
+        }
     }
 
     func dismiss() {
@@ -228,7 +235,10 @@ final class GlassPanelPresenter {
         if let global = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
             handler: { [weak self] _ in
-                MainActor.assumeIsolated { self?.close() }
+                MainActor.assumeIsolated {
+                    guard let self, !self.isPinned, !Self.isScreenCaptureActive() else { return }
+                    self.close()
+                }
             }
         ) {
             eventMonitors.append(global)
@@ -249,7 +259,8 @@ final class GlassPanelPresenter {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
             handler: { [weak self] event in
                 MainActor.assumeIsolated {
-                    if let self, let win = event.window, win !== self.panel,
+                    if let self, !self.isPinned, !Self.isScreenCaptureActive(),
+                       let win = event.window, win !== self.panel,
                        win.level.rawValue < NSWindow.Level.statusBar.rawValue {
                         self.close(preservingActivation: true)
                     }
@@ -259,6 +270,56 @@ final class GlassPanelPresenter {
         ) {
             eventMonitors.append(localMouse)
         }
+    }
+
+    static func isScreenCaptureActive() -> Bool {
+        let captureNames = [
+            "screencaptureui", "screenshot", "snipaste", "pixpin",
+            "cleanshot", "shottr", "ishot", "xsnip", "grab"
+        ]
+        if let front = NSWorkspace.shared.frontmostApplication {
+            let bundleId = (front.bundleIdentifier ?? "").lowercased()
+            let appName = (front.localizedName ?? "").lowercased()
+            if captureNames.contains(where: { bundleId.contains($0) || appName.contains($0) }) {
+                return true
+            }
+        }
+
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        let ignoredOwners: Set<String> = [
+            "dock", "controlcenter", "control center", "notificationcenter",
+            "notification center", "window server", "windowserver", "wallpaper"
+        ]
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return false
+        }
+
+        let screenBounds = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let minOverlayW = screenBounds.width * 0.70
+        let minOverlayH = screenBounds.height * 0.70
+
+        for win in infoList {
+            let pid = (win[kCGWindowOwnerPID as String] as? Int32) ?? 0
+            if pid == selfPid { continue }
+
+            let owner = ((win[kCGWindowOwnerName as String] as? String) ?? "").lowercased()
+            if ignoredOwners.contains(owner) { continue }
+            if captureNames.contains(where: { owner.contains($0) }) {
+                return true
+            }
+
+            let layer = (win[kCGWindowLayer as String] as? Int) ?? 0
+            if layer >= 24,
+               let boundsDict = win[kCGWindowBounds as String] as? NSDictionary,
+               let rect = CGRect(dictionaryRepresentation: boundsDict),
+               rect.width >= minOverlayW && rect.height >= minOverlayH {
+                return true
+            }
+        }
+        return false
     }
 
     private func removeEventMonitors() {

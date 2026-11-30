@@ -22,6 +22,9 @@ final class MonitorEngine: ObservableObject {
     @Published var healthReport: HealthAuditReport?
     @Published var dryRunReport: DryRunReport?
     @Published var isRunningDryRun: Bool = false
+    @Published var claudeSetupFeedback: String? = nil
+    @Published var isRunningClaudeSetup: Bool = false
+    @Published var isPanelPinned: Bool = false
     @Published var aiSessionSummary: AISessionSummary = .empty
     @Published var globeFrameIndex: Int = 2
     @Published var lastUpdated: Date = Date()
@@ -205,7 +208,8 @@ final class MonitorEngine: ObservableObject {
             [Int32: String],
             [Int32: String],
             [String: [ConnectionRecord]],
-            [Int32: (bytesIn: UInt64, bytesOut: UInt64)]
+            [Int32: (bytesIn: UInt64, bytesOut: UInt64)],
+            [String: Bool]
         ) in
             async let healthTask = SystemCollectors.collectTunnelHealth(settings: currentSettings)
             async let procTask = SystemCollectors.collectProcessMap(apps: currentSettings.monitoredApps)
@@ -214,17 +218,30 @@ final class MonitorEngine: ObservableObject {
             let health = await healthTask
             let (pidToAppId, pidToName) = await procTask
             let nettop = await nettopTask
+
+            var customProxyByApp: [String: (host: String, port: Int)] = [:]
+            var customPortStatus: [String: Bool] = [:]
+            for app in currentSettings.monitoredApps where app.enabled && app.hasCustomProxy {
+                let resolved = app.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+                customProxyByApp[app.id] = resolved
+                let portKey = "\(resolved.host):\(resolved.port)"
+                if customPortStatus[portKey] == nil {
+                    customPortStatus[portKey] = SystemCollectors.checkTCPPort(host: resolved.host, port: resolved.port)
+                }
+            }
+
             let conns = SystemCollectors.collectConnections(
                 pidToAppId: pidToAppId,
                 pidToName: pidToName,
                 proxyHost: health.detectedProxyHost,
                 proxyPort: health.detectedProxyPort,
-                tunnelHealth: health
+                tunnelHealth: health,
+                customProxyByApp: customProxyByApp
             )
-            return (health, pidToAppId, pidToName, conns, nettop)
+            return (health, pidToAppId, pidToName, conns, nettop, customPortStatus)
         }.value
 
-        let (health, pidToAppId, _, connectionsByApp, nettopBytes) = collected
+        let (health, pidToAppId, _, connectionsByApp, nettopBytes, customPortStatus) = collected
 
         let proxyTransitionedUp = !wasProxyOpen && health.proxyPortOpen
         wasProxyOpen = health.proxyPortOpen
@@ -333,8 +350,13 @@ final class MonitorEngine: ObservableObject {
                 && !hasDirectLeak
                 && nonIPC.contains(where: { $0.routeKind == .shadowrocketTUN })
 
+            let appResolvedProxy = appConfig.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+            let appPortOpen: Bool = appConfig.hasCustomProxy
+                ? (customPortStatus["\(appResolvedProxy.host):\(appResolvedProxy.port)"] ?? false)
+                : health.proxyPortOpen
+
             let appProbe = exitProbesByApp[appConfig.id] ?? (appConfig.id == "claude" ? claudeProbe : generalProbe)
-            let geoViolation = health.proxyPortOpen
+            let geoViolation = appPortOpen
                 ? NetworkClassifier.evaluateGeoFence(
                     expectedCountries: appConfig.expectedCountries,
                     expectedIPPrefix: appConfig.expectedIPPrefix,
@@ -342,9 +364,10 @@ final class MonitorEngine: ObservableObject {
                     actualCountry: appProbe?.country
                 )
                 : nil
-            let exitIPDrift = health.proxyPortOpen
+            let effectiveExpectedIPForApp = appConfig.hasCustomProxy ? "" : currentSettings.expectedExitIP
+            let exitIPDrift = appPortOpen
                 ? NetworkClassifier.evaluateExitIPDrift(
-                    expectedExitIP: currentSettings.expectedExitIP,
+                    expectedExitIP: effectiveExpectedIPForApp,
                     lastStableIP: lastStableExitIPByApp[appConfig.id],
                     actualIP: appProbe?.ip,
                     actualCountry: appProbe?.country,
@@ -402,7 +425,7 @@ final class MonitorEngine: ObservableObject {
             }
 
             if currentSettings.killSwitchEnabled && appConfig.protectWithKillSwitch && !pids.isEmpty {
-                let proxyMissing = appConfig.requireExplicitProxy && !health.proxyPortOpen && !nonIPC.isEmpty
+                let proxyMissing = appConfig.requireExplicitProxy && !appPortOpen && !nonIPC.isEmpty
                 let geoTriggered = (geoViolation != nil && !nonIPC.isEmpty)
                 let ipDriftTriggered = currentSettings.killSwitchOnExitIPDrift && appConfig.freezeOnExitIPChange && exitIPDrift != nil
                 if hasDirectLeak || proxyMissing || geoTriggered || ipDriftTriggered {
@@ -416,7 +439,7 @@ final class MonitorEngine: ObservableObject {
                         if let geoViolation {
                             return geoViolation
                         }
-                        return "本地代理 \(health.detectedProxyPort) 已离线"
+                        return "本地代理 \(appResolvedProxy.port) 已离线"
                     }()
                     if let ksAlert = enforceKillSwitch(
                         appConfig: appConfig,
@@ -432,7 +455,7 @@ final class MonitorEngine: ObservableObject {
 
             if frozenApps[appConfig.id] != nil,
                currentSettings.autoResumeOnProxyRestore,
-               health.proxyPortOpen,
+               appPortOpen,
                !hasDirectLeak,
                geoViolation == nil,
                (!currentSettings.killSwitchOnExitIPDrift || exitIPDrift == nil) {
@@ -629,6 +652,93 @@ final class MonitorEngine: ObservableObject {
         dryRunReport = report
     }
 
+    func runOneClickClaudeSetup() async {
+        guard !isRunningClaudeSetup else { return }
+        isRunningClaudeSetup = true
+        defer { isRunningClaudeSetup = false }
+
+        let h = tunnelHealth
+        let current = settings
+        let probeData = await Task.detached(priority: .userInitiated) { () -> (ExitProbeResult?, ExitIPQuality?) in
+            guard h.proxyPortOpen else { return (nil, nil) }
+            let probe = SystemCollectors.probeExitIP(
+                targetName: "Claude",
+                url: "https://claude.ai/cdn-cgi/trace",
+                proxyHost: h.detectedProxyHost,
+                proxyPort: h.detectedProxyPort,
+                expectedIP: current.expectedExitIP,
+                expectedCountry: current.expectedExitCountry
+            )
+            let quality = SystemCollectors.probeExitIPQuality(
+                proxyHost: h.detectedProxyHost,
+                proxyPort: h.detectedProxyPort
+            )
+            return (probe, quality)
+        }.value
+
+        let (probe, quality) = probeData
+        let probedIP = quality?.ip ?? probe?.ip ?? ""
+        let probedCountry = (quality?.country.isEmpty == false ? quality?.country : probe?.country) ?? ""
+
+        if quality?.isUnsupportedForClaude == true {
+            claudeSetupFeedback = "⚠️ 当前出口 \(probedIP) (\(probedCountry)) 不支持 Claude，请先在代理软件切换至美/日/英/新静态 ISP 节点后再一键配置。"
+            return
+        }
+
+        _ = ConfigBackup.snapshot(
+            reason: "ui claude one-click setup",
+            paths: [ConfigStore.configURL, ConfigBackup.claudeSettingsURL()]
+        )
+
+        var updated = settings
+        if !h.proxyPortOpen && !updated.autoDetectProxy {
+            updated.autoDetectProxy = true
+        }
+        updated.killSwitchEnabled = true
+        if updated.killSwitchAction == .alertOnly {
+            updated.killSwitchAction = .freezeSIGSTOP
+        }
+        updated.killSwitchOnExitIPDrift = true
+        if updated.exitProbeIntervalSeconds > 10 {
+            updated.exitProbeIntervalSeconds = 10
+        }
+
+        if let claudeIdx = updated.monitoredApps.firstIndex(where: { $0.id == "claude" }) {
+            updated.monitoredApps[claudeIdx].enabled = true
+            updated.monitoredApps[claudeIdx].isPriority = true
+            updated.monitoredApps[claudeIdx].requireExplicitProxy = true
+            updated.monitoredApps[claudeIdx].protectWithKillSwitch = true
+            updated.monitoredApps[claudeIdx].freezeOnExitIPChange = true
+            if updated.monitoredApps[claudeIdx].expectedCountries.isEmpty && !probedCountry.isEmpty {
+                updated.monitoredApps[claudeIdx].expectedCountries = probedCountry
+            }
+        }
+
+        if !probedIP.isEmpty {
+            updated.expectedExitIP = probedIP
+            updated.expectedExitCountry = probedCountry
+        }
+
+        _ = ConfigStore.toggleClaudeCLIProxyLock(
+            enable: true,
+            host: h.detectedProxyHost,
+            port: h.detectedProxyPort
+        )
+        updateSettings(updated)
+        await refreshSample()
+        await runExitProbes()
+        await runHealthAudit()
+
+        if let q = quality, q.isHostingDatacenter {
+            claudeSetupFeedback = "✓ 已启用 Claude 防封保护（锁IP+断网锁+CLI死绑），但当前出口 \(q.ip) 疑似机房 IP（\(q.isp)），建议切换静态住宅/ISP 节点后点顶部「更新」锁定。"
+        } else if !probedIP.isEmpty {
+            let ispTag = quality.map { $0.isp.isEmpty ? $0.verdict : "\($0.isp) · \($0.verdict)" } ?? "静态基准"
+            claudeSetupFeedback = "✓ 已完成 Claude 防封一键配置：锁定 \(probedIP) (\(probedCountry), \(ispTag)) + 换 IP 自动冻结 + CLI 死绑。"
+        } else {
+            claudeSetupFeedback = "✓ 已启用断网保护、Claude 换 IP 锁及 CLI 死绑；请开启代理端口后点顶部「锁IP」锁定静态出口。"
+        }
+    }
+
     func flushStats() {
         StatsStore.save(dailyStats)
         lastStatsFlush = Date()
@@ -714,6 +824,12 @@ final class MonitorEngine: ObservableObject {
         Task { await refreshSample() }
     }
 
+    private struct ExitProbeKey: Hashable, Sendable {
+        let host: String
+        let port: Int
+        let url: String
+    }
+
     func runExitProbes() async {
         guard !isProbing else { return }
         isProbing = true
@@ -723,51 +839,61 @@ final class MonitorEngine: ObservableObject {
         let activeHost = tunnelHealth.detectedProxyHost.isEmpty ? s.proxyHost : tunnelHealth.detectedProxyHost
         let activePort = tunnelHealth.detectedProxyPort > 0 ? tunnelHealth.detectedProxyPort : s.proxyPort
 
-        var urlsToProbe: Set<String> = [
-            "https://claude.ai/cdn-cgi/trace",
-            "https://1.1.1.1/cdn-cgi/trace"
-        ]
-        for app in s.monitoredApps where app.enabled && (app.hasGeoFenceRule || app.freezeOnExitIPChange) {
+        let globalClaudeKey = ExitProbeKey(host: activeHost, port: activePort, url: "https://claude.ai/cdn-cgi/trace")
+        let globalGeneralKey = ExitProbeKey(host: activeHost, port: activePort, url: "https://1.1.1.1/cdn-cgi/trace")
+
+        var keysToProbe: Set<ExitProbeKey> = [globalClaudeKey, globalGeneralKey]
+        for app in s.monitoredApps where app.enabled {
             let trimmed = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                urlsToProbe.insert(trimmed)
-            }
+            let hasCustomProbeURL = !trimmed.isEmpty && trimmed != "https://1.1.1.1/cdn-cgi/trace"
+            guard app.hasGeoFenceRule
+                || app.freezeOnExitIPChange
+                || app.hasCustomProxy
+                || !app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || hasCustomProbeURL else { continue }
+            let rawURL = trimmed.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : trimmed
+            let url = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
+            let proxy = app.resolvedProxy(globalHost: activeHost, globalPort: activePort)
+            keysToProbe.insert(ExitProbeKey(host: proxy.host, port: proxy.port, url: url))
         }
 
-        let probeResultsByURL = await Task.detached(priority: .utility) { () -> [String: ExitProbeResult] in
-            var results: [String: ExitProbeResult] = [:]
-            await withTaskGroup(of: (String, ExitProbeResult).self) { group in
-                for url in urlsToProbe {
+        let probeResultsByKey = await Task.detached(priority: .utility) { () -> [ExitProbeKey: ExitProbeResult] in
+            var results: [ExitProbeKey: ExitProbeResult] = [:]
+            await withTaskGroup(of: (ExitProbeKey, ExitProbeResult).self) { group in
+                for key in keysToProbe {
                     group.addTask {
-                        let expIP = url.contains("claude.ai") ? s.expectedExitIP : nil
-                        let expCountry = url.contains("claude.ai") ? s.expectedExitCountry : nil
+                        let isGlobalClaude = (key == globalClaudeKey)
                         let res = SystemCollectors.probeExitIP(
-                            targetName: url,
-                            url: url,
-                            proxyHost: activeHost,
-                            proxyPort: activePort,
-                            expectedIP: expIP,
-                            expectedCountry: expCountry
+                            targetName: key.url,
+                            url: key.url,
+                            proxyHost: key.host,
+                            proxyPort: key.port,
+                            expectedIP: isGlobalClaude ? s.expectedExitIP : nil,
+                            expectedCountry: isGlobalClaude ? s.expectedExitCountry : nil
                         )
-                        return (url, res)
+                        return (key, res)
                     }
                 }
-                for await (url, res) in group {
-                    results[url] = res
+                for await (key, res) in group {
+                    results[key] = res
                 }
             }
             return results
         }.value
 
-        let cProbe = probeResultsByURL["https://claude.ai/cdn-cgi/trace"]
-        let gProbe = probeResultsByURL["https://1.1.1.1/cdn-cgi/trace"]
+        let cProbe = probeResultsByKey[globalClaudeKey]
+        let gProbe = probeResultsByKey[globalGeneralKey]
         claudeProbe = cProbe
         generalProbe = gProbe
 
         var appMap: [String: ExitProbeResult] = [:]
         for app in s.monitoredApps where app.enabled {
-            let keyURL = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = probeResultsByURL[keyURL] ?? gProbe
+            let trimmed = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawURL = trimmed.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : trimmed
+            let url = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
+            let proxy = app.resolvedProxy(globalHost: activeHost, globalPort: activePort)
+            let key = ExitProbeKey(host: proxy.host, port: proxy.port, url: url)
+            let resolved = probeResultsByKey[key] ?? (app.hasCustomProxy ? nil : gProbe)
             if let r = resolved {
                 appMap[app.id] = r
                 if let ip = r.ip, !ip.isEmpty, lastStableExitIPByApp[app.id] == nil {

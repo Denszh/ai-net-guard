@@ -53,7 +53,7 @@ enum ConfigStore {
             requireExplicitProxy: false,
             protectWithKillSwitch: false,
             iconSymbol: "atom",
-            probeURL: "https://1.1.1.1/cdn-cgi/trace"
+            probeURL: "https://speed.cloudflare.com/cdn-cgi/trace"
         ),
         MonitoredAppConfig(
             id: "chatgpt",
@@ -77,7 +77,7 @@ enum ConfigStore {
             requireExplicitProxy: false,
             protectWithKillSwitch: false,
             iconSymbol: "cursorarrow.rays",
-            probeURL: "https://cursor.com/cdn-cgi/trace"
+            probeURL: "https://www.cloudflare.com/cdn-cgi/trace"
         ),
         MonitoredAppConfig(
             id: "windsurf",
@@ -173,7 +173,7 @@ enum ConfigStore {
             requireExplicitProxy: false,
             protectWithKillSwitch: false,
             iconSymbol: "terminal",
-            probeURL: "https://1.1.1.1/cdn-cgi/trace"
+            probeURL: "https://speed.cloudflare.com/cdn-cgi/trace"
         )
     ]
 
@@ -230,6 +230,23 @@ enum ConfigStore {
         }
         if decoded.monitoredApps.isEmpty {
             decoded.monitoredApps = defaultApps()
+            save(decoded)
+            return decoded
+        }
+
+        var migrated = false
+        for i in decoded.monitoredApps.indices {
+            let id = decoded.monitoredApps[i].id
+            let cur = decoded.monitoredApps[i].probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (id == "antigravity" || id == "gemini-cli") && (cur.isEmpty || cur == "https://1.1.1.1/cdn-cgi/trace") {
+                decoded.monitoredApps[i].probeURL = MonitoredAppConfig.defaultProbeURL(for: id)
+                migrated = true
+            } else if id == "cursor" && (cur.isEmpty || cur == "https://cursor.com/cdn-cgi/trace") {
+                decoded.monitoredApps[i].probeURL = MonitoredAppConfig.defaultProbeURL(for: id)
+                migrated = true
+            }
+        }
+        if migrated {
             save(decoded)
         }
         return decoded

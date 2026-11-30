@@ -85,12 +85,64 @@ enum AgentPromptBuilder {
         \(claudeMCPAddCommand())
         ```
         （或将以下配置写入 MCP 配置文件：`{"mcpServers":{"ai-netguard":{"command":"\(exe)","args":["mcp"]}}}`）
-        3. 运行体检查看当前状态与待修项：
+        3. 如需一键初始化 Claude 防封网络环境（校验静态 ISP 出口 + 锁IP防漂移 + 断网保护 + CLI 死绑），先预览检查：
         ```bash
-        "\(exe)" audit --json
+        "\(exe)" setup claude --dry-run --json
         ```
-        4. 根据结果提示我或直接运行 `fix` 子命令完成修复，修改完成后再执行一次 `audit` 确认评分提升。
+        4. 检查通过后应用配置并做全量复核：
+        ```bash
+        "\(exe)" setup claude --yes
+        "\(exe)" audit --json
+        "\(exe)" dry-run --json
+        ```
         """
+    }
+
+    static func claudeOnboardingPrompt(
+        health: TunnelHealth,
+        settings: AppSettings,
+        probe: ExitProbeResult?
+    ) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let exitDesc = probe?.ip.map { "\($0) (\(probe?.country ?? "?"))" } ?? "尚未探测"
+
+        var lines: [String] = []
+        lines.append("请作为我的 macOS 网络防风控助手，使用 AI NetGuard 帮我首次配好安全、防封号的 Claude 网络环境。")
+        lines.append("")
+        lines.append("【Claude 网络硬性要求】")
+        lines.append("1. 必须使用受支持国家（如 JP/US/SG/UK）的 **静态住宅 / 静态 ISP IP**，避免频繁换 IP 或高危数据中心机房 IP。")
+        lines.append("2. Claude 进程与 CLI 必须走显式本地代理死绑 + 同国家换 IP 自动冻结断网保护。")
+        lines.append("")
+        lines.append("当前环境：代理 \(health.detectedProxySource) (\(health.detectedProxyHost):\(health.detectedProxyPort)，\(health.proxyPortOpen ? "在线" : "离线"))，当前出口 \(exitDesc)。")
+        lines.append("")
+        lines.append("【第 1 步：确认 CLI / MCP 可用并检查当前出口 ISP 质量】")
+        lines.append("```bash")
+        if !isCLIInstalled() {
+            lines.append("\"\(exe)\" install-cli")
+        }
+        lines.append("# 如果使用 MCP，也可以直接调用 setup_claude_guard(dry_run: true)")
+        lines.append("\(cmd) setup claude --dry-run --json")
+        lines.append("```")
+        lines.append("")
+        lines.append("【第 2 步：请与我确认后再执行正式配置】")
+        lines.append("- 如果上一步显示当前出口属于机房 IP 或不支持地区，请暂停并提醒我先在代理客户端切换到静态住宅/ISP 节点后再继续。")
+        lines.append("- 执行前请向我确认两件事：")
+        lines.append("  1) 我打算长期固定给 Claude 使用的代理客户端「静态 ISP 节点/策略组名」（如 `PROXY` 或 `JP-ISP`）；")
+        lines.append("  2) 其他 AI 工具（如 Antigravity / Cursor）是否需要分流到不同国家节点（如 `US-Node`）。")
+        lines.append("")
+        lines.append("【第 3 步：一键应用并验证】")
+        lines.append("```bash")
+        lines.append("\(cmd) setup claude --yes   # 可附加 --policy <节点名> --countries JP")
+        if settings.monitoredApps.contains(where: { $0.id == "antigravity" }) {
+            lines.append("# 若 Antigravity 等需走不同节点，可运行: \(cmd) fix app-proxy --app antigravity --clear --policy <节点名>")
+        }
+        lines.append("\(cmd) rules --format shadowrocket --services claude,openai,cursor,gemini  # 按实际客户端替换 --format")
+        lines.append("\(cmd) audit")
+        lines.append("\(cmd) dry-run")
+        lines.append("```")
+        lines.append("说明：修改前会自动备份，不满意可随时运行 `\(cmd) fix undo` 还原。")
+        return lines.joined(separator: "\n")
     }
 
     static func auditFixPrompt(
@@ -225,6 +277,9 @@ enum AgentPromptBuilder {
             case .clash: return "clash"
             case .surge: return "surge"
             case .quantumultX: return "quantumultx"
+            case .loon: return "loon"
+            case .surfboard: return "surfboard"
+            case .singBox: return "singbox"
             }
         }()
         let serviceSlugs = services.map { group -> String in

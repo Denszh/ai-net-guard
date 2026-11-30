@@ -6,12 +6,17 @@ struct OverviewTabView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
     let onJumpToConnections: (String) -> Void
+    @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
     @State private var expandedAppId: String? = nil
 
     var body: some View {
         ScrollView {
             VStack(spacing: 9) {
                 killSwitchControlBar
+
+                if shouldShowClaudeOnboarding {
+                    claudeOnboardingCard
+                }
 
                 if !engine.frozenApps.isEmpty {
                     frozenBanner
@@ -97,6 +102,82 @@ struct OverviewTabView: View {
         .liquidGlassCard(accent: enabled ? accent : nil, tint: enabled ? accent.opacity(0.08) : nil)
     }
 
+    private var shouldShowClaudeOnboarding: Bool {
+        if engine.claudeSetupFeedback != nil {
+            return true
+        }
+        guard !dismissedClaudeOnboarding else { return false }
+        let claudeApp = engine.settings.monitoredApps.first(where: { $0.id == "claude" })
+        let claudeLocked = claudeApp?.freezeOnExitIPChange ?? false
+        return !engine.settings.killSwitchEnabled
+            || engine.settings.expectedExitIP.isEmpty
+            || !engine.tunnelHealth.claudeSettingsBound
+            || !claudeLocked
+    }
+
+    private var claudeOnboardingCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.tunnel)
+                Text("Claude 防封环境引导（静态 ISP + 换 IP 自动冻结）")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Button {
+                    engine.claudeSetupFeedback = nil
+                    dismissedClaudeOnboarding = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.textMuted)
+                }
+                .buttonStyle(.plain)
+                .help("关闭引导卡片")
+            }
+
+            Text(engine.claudeSetupFeedback ?? "Claude 需固定静态住宅/ISP 出口且禁止频繁换 IP。点击一键配置将检测出口 ISP 质量、锁定基准 IP、启用换 IP 断网锁并死绑 Claude CLI。")
+                .font(.system(size: 10))
+                .foregroundStyle(engine.claudeSetupFeedback != nil ? palette.tunnel : palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await engine.runOneClickClaudeSetup() }
+                } label: {
+                    if engine.isRunningClaudeSetup {
+                        Text("正在检测 ISP 与配置…")
+                    } else {
+                        Label("一键配置 Claude 防封", systemImage: "bolt.shield.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.tunnel)
+                .controlSize(.mini)
+                .disabled(engine.isRunningClaudeSetup)
+
+                Button {
+                    let prompt = AgentPromptBuilder.claudeOnboardingPrompt(
+                        health: engine.tunnelHealth,
+                        settings: engine.settings,
+                        probe: engine.claudeProbe
+                    )
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(prompt, forType: .string)
+                    engine.claudeSetupFeedback = "已复制 Claude 防封引导 Prompt，直接粘贴给你的 Agent（Claude / Cursor / Antigravity）即可自动完成检测与配置。"
+                } label: {
+                    Label("复制给 Agent 代配", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .liquidGlassCard(accent: palette.tunnel, tint: palette.tunnel.opacity(0.08))
+    }
+
     private var frozenBanner: some View {
         let names = engine.frozenApps.values.map { $0.appName }.sorted().joined(separator: "、")
         let hasIPDrift = engine.snapshots.contains(where: { $0.exitIPDriftMessage != nil })
@@ -131,9 +212,14 @@ struct OverviewTabView: View {
 
     private var heroDashboardCard: some View {
         let focusSnap = engine.snapshots.first(where: { $0.config.isPriority }) ?? engine.snapshots.first
-        let probe = engine.claudeProbe
+        let probe = focusSnap?.appExitProbe ?? engine.claudeProbe
         let hasBaseline = !engine.settings.expectedExitIP.isEmpty || !engine.settings.expectedExitCountry.isEmpty
-        let isMatch = probe?.matchesExpected
+        let isMatch: Bool? = {
+            if let geoErr = focusSnap?.geoViolationMessage, !geoErr.isEmpty { return false }
+            if let driftErr = focusSnap?.exitIPDriftMessage, !driftErr.isEmpty { return false }
+            if focusSnap?.config.id == "claude" { return probe?.matchesExpected }
+            return nil
+        }()
 
         let cardAccent: Color = {
             if focusSnap?.hasDirectLeak == true || focusSnap?.geoViolationMessage != nil || focusSnap?.exitIPDriftMessage != nil || isMatch == false {
@@ -356,6 +442,15 @@ private struct AppSnapshotCard: View {
                                 .foregroundStyle(ipOk ? palette.tunnel : palette.danger)
                                 .clipShape(Capsule())
                         }
+                        if snapshot.config.hasCustomProxy {
+                            Text(":\(snapshot.config.customProxyPort)")
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(palette.pillBg)
+                                .foregroundStyle(palette.textSecondary)
+                                .clipShape(Capsule())
+                        }
                         if snapshot.config.hasGeoFenceRule {
                             let geoOk = snapshot.geoViolationMessage == nil
                             Text(geoOk ? (snapshot.config.expectedCountries.isEmpty ? "IP✓" : "\(snapshot.config.expectedCountries)✓") : "违规")
@@ -364,6 +459,15 @@ private struct AppSnapshotCard: View {
                                 .padding(.vertical, 1)
                                 .background((geoOk ? palette.safe : palette.danger).opacity(0.18))
                                 .foregroundStyle(geoOk ? palette.safe : palette.danger)
+                                .clipShape(Capsule())
+                        } else if let loc = snapshot.appExitProbe?.country, !loc.isEmpty,
+                                  (!snapshot.config.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || snapshot.config.hasCustomProxy) {
+                            Text(loc)
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(palette.tunnel.opacity(0.18))
+                                .foregroundStyle(palette.tunnel)
                                 .clipShape(Capsule())
                         }
 
@@ -491,11 +595,12 @@ private struct AppSnapshotCard: View {
 
                 if let bundlePath = snapshot.config.bundlePath,
                    FileManager.default.fileExists(atPath: bundlePath) {
-                    Button("🛡️ 锁端口重启") {
+                    let targetProxy = snapshot.config.resolvedProxy(globalHost: proxyHost, globalPort: proxyPort)
+                    Button("🛡️ 锁端口(:\(targetProxy.port))重启") {
                         SystemCollectors.safeLaunchApp(
                             bundlePath: bundlePath,
-                            proxyHost: proxyHost,
-                            proxyPort: proxyPort
+                            proxyHost: targetProxy.host,
+                            proxyPort: targetProxy.port
                         )
                     }
                     .buttonStyle(.plain)

@@ -143,6 +143,8 @@ struct SettingsSectionsContent: View {
     @State private var isCLIInstalled: Bool = AgentPromptBuilder.isCLIInstalled()
     @State private var statsClearedFeedback: Bool = false
     @State private var expandedGeoAppId: String? = nil
+    @State private var showAdvancedProbeForAppId: String? = nil
+    @State private var pendingDeleteApp: MonitoredAppConfig? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -171,6 +173,24 @@ struct SettingsSectionsContent: View {
             if onlySection == nil || onlySection == .general {
                 behaviorSection.id(SettingsSection.general)
             }
+        }
+        .alert(
+            "确认移除监控应用？",
+            isPresented: Binding(
+                get: { pendingDeleteApp != nil },
+                set: { if !$0 { pendingDeleteApp = nil } }
+            ),
+            presenting: pendingDeleteApp
+        ) { app in
+            Button("取消", role: .cancel) {
+                pendingDeleteApp = nil
+            }
+            Button("确认移除", role: .destructive) {
+                removeApp(appId: app.id)
+                pendingDeleteApp = nil
+            }
+        } message: { app in
+            Text("将从监控列表移除「\(app.name)」及其独立代理/风控配置，移除后可随时在下方重新添加。")
         }
     }
 
@@ -514,14 +534,16 @@ struct SettingsSectionsContent: View {
 
                         Spacer()
 
+                        let hasCustomConfig = app.hasGeoFenceRule || app.hasCustomProxy || !app.customPolicyName.isEmpty
                         Button {
                             expandedGeoAppId = (expandedGeoAppId == app.id) ? nil : app.id
                         } label: {
-                            Image(systemName: app.hasGeoFenceRule ? "globe.badge.chevron.backward" : "globe")
+                            Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 11))
-                                .foregroundStyle(app.hasGeoFenceRule ? palette.tunnel : palette.textMuted)
+                                .foregroundStyle(hasCustomConfig ? palette.tunnel : palette.textMuted)
                         }
                         .buttonStyle(.plain)
+                        .help("单应用独立配置（地区围栏 / 独立代理端口 / 规则节点名）")
 
                         Button {
                             togglePriority(appId: app.id)
@@ -578,29 +600,75 @@ struct SettingsSectionsContent: View {
 
                         if app.id != "claude" {
                             Button {
-                                removeApp(appId: app.id)
+                                pendingDeleteApp = app
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(palette.danger)
                             }
                             .buttonStyle(.plain)
+                            .help("移除监控应用")
                         }
                     }
 
                     if expandedGeoAppId == app.id {
                         Divider().opacity(0.2)
-                        HStack(spacing: 8) {
-                            TextField("允许国家 (如 JP / !CN)", text: geoCountriesBinding(for: app.id))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10.5, design: .monospaced))
-                            TextField("IP 前缀 (如 198.51.100.)", text: geoIPPrefixBinding(for: app.id))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10.5, design: .monospaced))
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                TextField("允许国家 (如 US / JP / !CN)", text: geoCountriesBinding(for: app.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                TextField("IP 前缀 (如 198.51.100.)", text: geoIPPrefixBinding(for: app.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                            }
+                            HStack(spacing: 6) {
+                                TextField("规则节点/策略组名 (如 US-Node)", text: customPolicyNameBinding(for: app.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                TextField("独立代理IP (如 127.0.0.1)", text: customProxyHostBinding(for: app.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                TextField("端口 (0=全局)", value: customProxyPortBinding(for: app.id), format: .number)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .frame(width: 84)
+                            }
+                            HStack(spacing: 6) {
+                                Text("自动探测出口已内置（无需手动填写）")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(palette.textMuted)
+                                Spacer()
+                                Button(showAdvancedProbeForAppId == app.id ? "收起高级" : "高级") {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        showAdvancedProbeForAppId = (showAdvancedProbeForAppId == app.id) ? nil : app.id
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(palette.tunnel)
+                            }
+                            if showAdvancedProbeForAppId == app.id {
+                                HStack(spacing: 6) {
+                                    TextField("探测接口", text: probeURLBinding(for: app.id))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 10, design: .monospaced))
+                                    Button("恢复默认") {
+                                        var s = engine.settings
+                                        if let idx = s.monitoredApps.firstIndex(where: { $0.id == app.id }) {
+                                            s.monitoredApps[idx].probeURL = MonitoredAppConfig.defaultProbeURL(for: app.id)
+                                            engine.updateSettings(s)
+                                        }
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+                            Text(app.freezeOnExitIPChange
+                                 ? "🔒 锁IP 已开启：同国家更换 IP 也会触发断网保护（推荐 Claude）"
+                                 : "🌐 锁IP 已关闭：动态换 IP 不冻结；单端口客户端按「规则节点名」分流时，跨区应用请留空允许国家或配独立端口")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(palette.textMuted)
                         }
-                        TextField("探测接口", text: probeURLBinding(for: app.id))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10, design: .monospaced))
                     }
                 }
                 .padding(.horizontal, 8)
@@ -692,12 +760,12 @@ struct SettingsSectionsContent: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    Text("7 个内置工具")
+                    Text("9 个内置工具")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(palette.tunnel)
                 }
 
-                Text("提供 get_network_status、run_health_audit、apply_fix、generate_proxy_rules 等工具供 Claude Code / Cursor / Antigravity 直接调用。")
+                Text("提供 setup_claude_guard、get_network_status、run_health_audit、apply_fix、undo_last_fix、generate_proxy_rules 等工具供 Claude Code / Cursor / Antigravity 直接调用。")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textSecondary)
 
@@ -828,6 +896,45 @@ struct SettingsSectionsContent: View {
                 var s = engine.settings
                 if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
                     s.monitoredApps[idx].probeURL = val
+                    engine.updateSettings(s)
+                }
+            }
+        )
+    }
+
+    private func customProxyHostBinding(for appId: String) -> Binding<String> {
+        Binding(
+            get: { engine.settings.monitoredApps.first(where: { $0.id == appId })?.customProxyHost ?? "" },
+            set: { val in
+                var s = engine.settings
+                if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+                    s.monitoredApps[idx].customProxyHost = val
+                    engine.updateSettings(s)
+                }
+            }
+        )
+    }
+
+    private func customProxyPortBinding(for appId: String) -> Binding<Int> {
+        Binding(
+            get: { engine.settings.monitoredApps.first(where: { $0.id == appId })?.customProxyPort ?? 0 },
+            set: { val in
+                var s = engine.settings
+                if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+                    s.monitoredApps[idx].customProxyPort = max(0, val)
+                    engine.updateSettings(s)
+                }
+            }
+        )
+    }
+
+    private func customPolicyNameBinding(for appId: String) -> Binding<String> {
+        Binding(
+            get: { engine.settings.monitoredApps.first(where: { $0.id == appId })?.customPolicyName ?? "" },
+            set: { val in
+                var s = engine.settings
+                if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+                    s.monitoredApps[idx].customPolicyName = val
                     engine.updateSettings(s)
                 }
             }

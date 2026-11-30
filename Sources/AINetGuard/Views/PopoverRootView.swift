@@ -104,6 +104,16 @@ struct PopoverRootView: View {
             )
 
             Button {
+                engine.isPanelPinned.toggle()
+            } label: {
+                Image(systemName: engine.isPanelPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(engine.isPanelPinned ? palette.tunnel : palette.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .help(engine.isPanelPinned ? "取消固定（恢复点外部自动关闭）" : "钉住浮窗（截图或对照设置时不自动隐藏）")
+
+            Button {
                 Task {
                     await engine.refreshSample()
                     await engine.runSlowDiagnostics()

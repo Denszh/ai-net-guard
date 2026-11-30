@@ -46,6 +46,9 @@ final class StatusItemController: NSObject {
             self.host = host
 
             let presenter = GlassPanelPresenter(contentViewController: host)
+            presenter.onHidden = { [weak engine] in
+                engine?.isPanelPinned = false
+            }
             self.glassPanel = presenter
             statusItem.expandedInterfaceDelegate = self
         } else {
@@ -70,6 +73,14 @@ final class StatusItemController: NSObject {
             .removeDuplicates()
             .sink { [weak self] mode in
                 self?.syncAppearance(mode)
+            }
+            .store(in: &cancellables)
+
+        engine.$isPanelPinned
+            .removeDuplicates()
+            .sink { [weak self] pinned in
+                self?.glassPanel?.isPinned = pinned
+                self?.popover.behavior = pinned ? .applicationDefined : .transient
             }
             .store(in: &cancellables)
 
@@ -141,7 +152,14 @@ extension StatusItemController: @preconcurrency NSStatusItemExpandedInterfaceDel
             return
         }
         if glassPanel.isShown {
+            let wasPinned = glassPanel.isPinned
+            engine.isPanelPinned = false
+            glassPanel.isPinned = false
             glassPanel.dismiss()
+            if wasPinned {
+                session.cancel()
+                return
+            }
         }
         glassPanel.adopt(item, cancelSession: { session.cancel() })
         syncAppearance(engine.settings.themeMode)

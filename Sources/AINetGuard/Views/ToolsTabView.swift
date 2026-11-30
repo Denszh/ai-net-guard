@@ -18,6 +18,8 @@ struct ToolsTabView: View {
     @State private var subTab: ToolsSubTab = .audit
     @State private var ruleFormat: RuleClientFormat = .shadowrocket
     @State private var policyName: String = "PROXY"
+    @State private var splitPoliciesByService: Bool = false
+    @State private var servicePolicies: [RuleServiceGroup: String] = [:]
     @State private var selectedServices: Set<RuleServiceGroup> = [.claude, .openai, .cursor]
     @State private var ruleFeedback: String? = nil
     @State private var auditFeedback: String? = nil
@@ -263,54 +265,94 @@ struct ToolsTabView: View {
     }
 
     private var rulesView: some View {
+        let activeOverrides = splitPoliciesByService ? servicePolicies : [:]
         let generated = RuleGenerator.generate(
             format: ruleFormat,
             services: selectedServices,
-            policyName: policyName
+            policyName: policyName,
+            perServicePolicies: activeOverrides
         )
         let guide = RuleGenerator.guide(for: ruleFormat)
         let clientApp = RuleGenerator.detectedClientApp(for: ruleFormat)
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 5) {
-                    ForEach(RuleClientFormat.allCases) { fmt in
-                        let active = ruleFormat == fmt
-                        Button(fmt.rawValue) {
-                            ruleFormat = fmt
-                            ruleFeedback = nil
-                            lastExportedURL = nil
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(RuleClientFormat.allCases) { fmt in
+                            let active = ruleFormat == fmt
+                            Button(fmt.rawValue) {
+                                ruleFormat = fmt
+                                ruleFeedback = nil
+                                lastExportedURL = nil
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(active ? palette.tunnel.opacity(0.22) : palette.pillBg)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        active
+                                            ? palette.tunnel.opacity(0.45)
+                                            : (palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)),
+                                        lineWidth: 0.5
+                                    )
+                            )
+                            .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
+                            .clipShape(Capsule())
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(active ? palette.tunnel.opacity(0.22) : palette.pillBg)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    active
-                                        ? palette.tunnel.opacity(0.45)
-                                        : (palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)),
-                                    lineWidth: 0.5
-                                )
-                        )
-                        .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
-                        .clipShape(Capsule())
                     }
                 }
 
-                HStack(spacing: 6) {
-                    Text("节点名")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary)
-                    TextField("PROXY", text: $policyName)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11, design: .monospaced))
-                    Text("需与客户端节点/策略组同名")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(palette.textMuted)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("默认节点名")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.textSecondary)
+                        TextField("PROXY（填客户端节点或策略组名）", text: $policyName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                splitPoliciesByService.toggle()
+                                if splitPoliciesByService {
+                                    seedServicePoliciesFromSettings()
+                                }
+                            }
+                        } label: {
+                            Text(splitPoliciesByService ? "已按应用分流" : "分应用节点")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(splitPoliciesByService ? palette.tunnel.opacity(0.22) : palette.pillBg)
+                                .foregroundStyle(splitPoliciesByService ? palette.tunnel : palette.textSecondary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if splitPoliciesByService {
+                        VStack(spacing: 4) {
+                            ForEach(RuleServiceGroup.allCases.filter { selectedServices.contains($0) }) { svc in
+                                HStack(spacing: 6) {
+                                    Text(svc.rawValue)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .frame(width: 118, alignment: .leading)
+                                    TextField("留空用 \(policyName)", text: servicePolicyBinding(for: svc))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 10, design: .monospaced))
+                                }
+                            }
+                        }
+                        .padding(7)
+                        .background(
+                            (palette.isDark ? Color.white : Color.black).opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -355,7 +397,7 @@ struct ToolsTabView: View {
                         .textSelection(.enabled)
                         .padding(8)
                 }
-                .frame(height: showApplyGuide ? 168 : 225)
+                .frame(height: (showApplyGuide || splitPoliciesByService) ? 150 : 220)
                 .liquidGlassCard(cornerRadius: 10)
 
                 HStack(spacing: 6) {
@@ -563,6 +605,36 @@ struct ToolsTabView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
+        }
+    }
+
+    private func servicePolicyBinding(for service: RuleServiceGroup) -> Binding<String> {
+        Binding(
+            get: { servicePolicies[service] ?? "" },
+            set: { val in
+                servicePolicies[service] = val
+                ruleFeedback = nil
+            }
+        )
+    }
+
+    private func seedServicePoliciesFromSettings() {
+        for app in engine.settings.monitoredApps {
+            let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pol.isEmpty else { continue }
+            let target: RuleServiceGroup? = {
+                switch app.id {
+                case "claude": return .claude
+                case "chatgpt", "codex-cli": return .openai
+                case "cursor": return .cursor
+                case "grokbot": return .grok
+                case "antigravity", "gemini": return .gemini
+                default: return nil
+                }
+            }()
+            if let target, (servicePolicies[target] ?? "").isEmpty {
+                servicePolicies[target] = pol
+            }
         }
     }
 }

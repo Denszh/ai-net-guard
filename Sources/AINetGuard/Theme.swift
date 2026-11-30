@@ -224,12 +224,19 @@ struct GlassPanelSurface: ViewModifier {
                     if reduceTransparency {
                         shape.fill(ReducedTransparencySurface.window(isDark: isDark))
                     } else {
-                        Rectangle()
-                            .fill(.clear)
-                            .glassEffect(
-                                panelGlass,
-                                in: .rect(cornerRadius: GlassPanelStyle.cornerRadius)
+                        ZStack {
+                            Rectangle()
+                                .fill(.clear)
+                                .glassEffect(
+                                    panelGlass,
+                                    in: .rect(cornerRadius: GlassPanelStyle.cornerRadius)
+                                )
+                            shape.fill(screenshotBackingColor)
+                            shape.strokeBorder(
+                                (isDark ? Color.white : Color.black).opacity(isDark ? 0.16 : 0.10),
+                                lineWidth: 0.5
                             )
+                        }
                     }
                 }
         } else {
@@ -238,6 +245,15 @@ struct GlassPanelSurface: ViewModifier {
                     VisualEffectBackground(material: isDark ? .hudWindow : .popover)
                         .clipShape(shape)
                 )
+        }
+    }
+
+    private var screenshotBackingColor: Color {
+        let clamped = min(max(glassTint.isFinite ? glassTint : 0.45, 0), 1)
+        if isDark {
+            return Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.76 + clamped * 0.18)
+        } else {
+            return Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.84 + clamped * 0.12)
         }
     }
 

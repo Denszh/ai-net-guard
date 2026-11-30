@@ -127,10 +127,14 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     var expectedCountries: String
     var expectedIPPrefix: String
     var probeURL: String
+    var customProxyHost: String
+    var customProxyPort: Int
+    var customPolicyName: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, bundlePath, processPatterns, enabled, isPriority, requireExplicitProxy, protectWithKillSwitch, freezeOnExitIPChange, iconSymbol
         case expectedCountries, expectedIPPrefix, probeURL
+        case customProxyHost, customProxyPort, customPolicyName
     }
 
     init(
@@ -146,7 +150,10 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         iconSymbol: String,
         expectedCountries: String = "",
         expectedIPPrefix: String = "",
-        probeURL: String = "https://1.1.1.1/cdn-cgi/trace"
+        probeURL: String = "https://1.1.1.1/cdn-cgi/trace",
+        customProxyHost: String = "",
+        customProxyPort: Int = 0,
+        customPolicyName: String = ""
     ) {
         self.id = id
         self.name = name
@@ -161,6 +168,9 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         self.expectedCountries = expectedCountries
         self.expectedIPPrefix = expectedIPPrefix
         self.probeURL = probeURL
+        self.customProxyHost = customProxyHost
+        self.customProxyPort = customProxyPort
+        self.customPolicyName = customPolicyName
     }
 
     init(from decoder: Decoder) throws {
@@ -179,14 +189,18 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         expectedCountries = try c.decodeIfPresent(String.self, forKey: .expectedCountries) ?? ""
         expectedIPPrefix = try c.decodeIfPresent(String.self, forKey: .expectedIPPrefix) ?? ""
         probeURL = try c.decodeIfPresent(String.self, forKey: .probeURL) ?? Self.defaultProbeURL(for: id)
+        customProxyHost = try c.decodeIfPresent(String.self, forKey: .customProxyHost) ?? ""
+        customProxyPort = try c.decodeIfPresent(Int.self, forKey: .customProxyPort) ?? 0
+        customPolicyName = try c.decodeIfPresent(String.self, forKey: .customPolicyName) ?? ""
     }
 
     static func defaultProbeURL(for id: String) -> String {
         switch id {
         case "claude": return "https://claude.ai/cdn-cgi/trace"
         case "chatgpt", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
-        case "cursor": return "https://cursor.com/cdn-cgi/trace"
+        case "cursor": return "https://www.cloudflare.com/cdn-cgi/trace"
         case "grokbot": return "https://grok.com/cdn-cgi/trace"
+        case "antigravity", "gemini-cli": return "https://speed.cloudflare.com/cdn-cgi/trace"
         default: return "https://1.1.1.1/cdn-cgi/trace"
         }
     }
@@ -194,6 +208,18 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     var hasGeoFenceRule: Bool {
         !expectedCountries.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !expectedIPPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var hasCustomProxy: Bool {
+        customProxyPort > 0
+    }
+
+    func resolvedProxy(globalHost: String, globalPort: Int) -> (host: String, port: Int) {
+        if customProxyPort > 0 {
+            let trimmedHost = customProxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost, customProxyPort)
+        }
+        return (globalHost, globalPort)
     }
 }
 
@@ -455,6 +481,19 @@ struct ExitProbeResult: Equatable {
     let matchesExpected: Bool?
 }
 
+struct ExitIPQuality: Equatable {
+    let ip: String
+    let country: String
+    let city: String
+    let org: String
+    let isp: String
+    let asn: String
+    let isHostingDatacenter: Bool
+    let isUnsupportedForClaude: Bool
+    let verdict: String
+    let riskHint: String?
+}
+
 struct LeakAlert: Identifiable, Codable, Equatable {
     let id: UUID
     let timestamp: Date
@@ -547,9 +586,12 @@ struct HealthAuditReport: Equatable {
 // MARK: - Feature 3: Rule Generator
 enum RuleClientFormat: String, CaseIterable, Identifiable {
     case shadowrocket = "Shadowrocket"
-    case clash = "Clash / Mihomo"
+    case clash = "Clash / FlClash / Stash"
     case surge = "Surge"
     case quantumultX = "Quantumult X"
+    case loon = "Loon"
+    case surfboard = "Surfboard"
+    case singBox = "sing-box / V2Ray"
 
     var id: String { rawValue }
 
@@ -559,6 +601,9 @@ enum RuleClientFormat: String, CaseIterable, Identifiable {
         case .clash: return "yaml"
         case .surge: return "sgmodule"
         case .quantumultX: return "list"
+        case .loon: return "plugin"
+        case .surfboard: return "conf"
+        case .singBox: return "json"
         }
     }
 }

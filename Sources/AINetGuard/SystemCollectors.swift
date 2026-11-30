@@ -7,7 +7,9 @@ enum SystemCollectors {
         "dash", "csh", "tcsh", "login", "tmux", "screen"
     ]
 
-    private static let commonProxyPorts: [Int] = [1087, 7897, 7890, 6152, 1082, 1080, 20171]
+    private static let commonProxyPorts: [Int] = [
+        1087, 7897, 7890, 7891, 6152, 6153, 9090, 1082, 1080, 10808, 10809, 2080, 20170, 20171, 12334
+    ]
 
     static func runTool(_ path: String, args: [String], timeout: TimeInterval = 5.0) -> String {
         let process = Process()
@@ -101,12 +103,19 @@ enum SystemCollectors {
             guard let cmd = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) else { continue }
             let lower = cmd.lowercased()
             if lower.contains("macpacket") || lower.contains("shadow") { return "Shadowrocket" }
+            if lower.contains("flclash") { return "FlClash" }
+            if lower.contains("verge") { return "Clash Verge" }
+            if lower.contains("stash") { return "Stash" }
             if lower.contains("mihomo") || lower.contains("clash") { return "Clash" }
             if lower.contains("surge") { return "Surge" }
-            if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
-            if lower.contains("sing-box") { return "sing-box" }
-            if lower.contains("nekoray") || lower.contains("nekobox") { return "Nekoray" }
             if lower.contains("quantumult") { return "Quantumult X" }
+            if lower.contains("loon") { return "Loon" }
+            if lower.contains("surfboard") { return "Surfboard" }
+            if lower.contains("hiddify") { return "Hiddify" }
+            if lower.contains("sing-box") || lower.contains("singbox") { return "sing-box" }
+            if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
+            if lower.contains("nekoray") || lower.contains("nekobox") { return "NekoBox" }
+            if lower.contains("trojan") { return "Trojan" }
             return cmd.replacingOccurrences(of: "\\x20", with: " ")
         }
         return nil
@@ -361,7 +370,8 @@ enum SystemCollectors {
         pidToName: [Int32: String],
         proxyHost: String,
         proxyPort: Int,
-        tunnelHealth: TunnelHealth
+        tunnelHealth: TunnelHealth,
+        customProxyByApp: [String: (host: String, port: Int)] = [:]
     ) -> [String: [ConnectionRecord]] {
         let pids = pidToAppId.keys.sorted()
         guard !pids.isEmpty else { return [:] }
@@ -389,12 +399,13 @@ enum SystemCollectors {
                   let local = parseEndpoint(arrowParts[0]),
                   let remote = parseEndpoint(arrowParts[1]) else { continue }
 
+            let effectiveProxy = customProxyByApp[appId] ?? (host: proxyHost, port: proxyPort)
             guard let routeKind = NetworkClassifier.classify(
                 localIP: local.ip,
                 remoteIP: remote.ip,
                 remotePort: remote.port,
-                proxyHost: proxyHost,
-                proxyPort: proxyPort,
+                proxyHost: effectiveProxy.host,
+                proxyPort: effectiveProxy.port,
                 tunnelHealth: tunnelHealth
             ) else { continue }
 
@@ -515,6 +526,106 @@ enum SystemCollectors {
                 matchesExpected: (expectedIP?.isEmpty == false || expectedCountry?.isEmpty == false) ? false : nil
             )
         }
+    }
+
+    private static let claudeUnsupportedCountries: Set<String> = [
+        "CN", "HK", "MO", "RU", "KP", "IR", "SY", "CU", "BY"
+    ]
+
+    private static let datacenterKeywords: [String] = [
+        "amazon", "aws", "google cloud", "microsoft", "azure", "digitalocean",
+        "vultr", "linode", "akamai", "ovh", "hetzner", "choopa", "oracle",
+        "alibaba", "aliyun", "tencent", "huawei", "cloudflare", "fastly",
+        "leaseweb", "contabo", "datacamp", "m247", "hosting", "datacenter",
+        "data center", "cloud", "vps", "colo", "server"
+    ]
+
+    static func classifyExitIPQuality(
+        ip: String,
+        country: String,
+        city: String,
+        org: String,
+        isp: String,
+        asn: String
+    ) -> ExitIPQuality {
+        let upperCountry = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let unsupported = !upperCountry.isEmpty && claudeUnsupportedCountries.contains(upperCountry)
+        let combined = "\(org) \(isp)".lowercased()
+        let isDatacenter = datacenterKeywords.contains { combined.contains($0) }
+
+        let verdict: String
+        let hint: String?
+        if unsupported {
+            verdict = "不支持地区 (\(upperCountry))"
+            hint = "当前出口地区 \(upperCountry) 不在 Claude 支持范围内，请先在代理客户端切换为美/日/英/新等支持的静态住宅或 ISP 节点。"
+        } else if isDatacenter {
+            verdict = "疑似机房/云厂商 IP（高风控）"
+            hint = "检测到 ASN/ISP 属于数据中心（\(org.isEmpty ? isp : org)），高频使用易触发 Claude 风控或封号，强烈建议切换静态 ISP / 住宅 IP。"
+        } else {
+            verdict = "住宅 / 静态 ISP 出口（适合 Claude）"
+            hint = nil
+        }
+
+        return ExitIPQuality(
+            ip: ip,
+            country: upperCountry,
+            city: city,
+            org: org,
+            isp: isp,
+            asn: asn,
+            isHostingDatacenter: isDatacenter,
+            isUnsupportedForClaude: unsupported,
+            verdict: verdict,
+            riskHint: hint
+        )
+    }
+
+    static func probeExitIPQuality(proxyHost: String, proxyPort: Int) -> ExitIPQuality? {
+        let proxyURL = "http://\(proxyHost):\(proxyPort)"
+
+        // Primary: ipwho.is (returns connection.isp / connection.org / connection.asn / country_code / city)
+        let ipwhoOut = runTool(
+            "/usr/bin/curl",
+            args: ["-sS", "--max-time", "6", "-x", proxyURL, "https://ipwho.is/"],
+            timeout: 7.5
+        )
+        if let data = ipwhoOut.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (obj["success"] as? Bool) != false,
+           let ip = obj["ip"] as? String, !ip.isEmpty {
+            let conn = obj["connection"] as? [String: Any]
+            let country = (obj["country_code"] as? String) ?? ""
+            let city = (obj["city"] as? String) ?? ""
+            let org = (conn?["org"] as? String) ?? ""
+            let isp = (conn?["isp"] as? String) ?? ""
+            let asnVal: String = {
+                if let n = conn?["asn"] as? Int { return "AS\(n)" }
+                if let s = conn?["asn"] as? String { return s }
+                return ""
+            }()
+            return classifyExitIPQuality(ip: ip, country: country, city: city, org: org, isp: isp, asn: asnVal)
+        }
+
+        // Fallback: ipinfo.io/json
+        let ipinfoOut = runTool(
+            "/usr/bin/curl",
+            args: ["-sS", "--max-time", "6", "-x", proxyURL, "https://ipinfo.io/json"],
+            timeout: 7.5
+        )
+        if let data = ipinfoOut.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let ip = obj["ip"] as? String, !ip.isEmpty {
+            let country = (obj["country"] as? String) ?? ""
+            let city = (obj["city"] as? String) ?? ""
+            let org = (obj["org"] as? String) ?? ""
+            var asn = ""
+            if org.hasPrefix("AS"), let spaceIdx = org.firstIndex(of: " ") {
+                asn = String(org[..<spaceIdx])
+            }
+            return classifyExitIPQuality(ip: ip, country: country, city: city, org: org, isp: org, asn: asn)
+        }
+
+        return nil
     }
 
     // MARK: - Kill Switch & Safe Launch

@@ -8,6 +8,7 @@ enum SelfTest {
         allPassed = runExitIPDriftTests() && allPassed
         allPassed = runRuleGeneratorTests() && allPassed
         allPassed = runDryRunTests() && allPassed
+        allPassed = runTerminalAndBackupTests() && allPassed
         allPassed = runCLIMCPTests() && allPassed
         return allPassed
     }
@@ -117,16 +118,75 @@ enum SelfTest {
 
     static func runRuleGeneratorTests() -> Bool {
         var ok = true
-        let services: Set<RuleServiceGroup> = [.claude, .openai, .cursor]
+        let services: Set<RuleServiceGroup> = [.claude, .openai, .cursor, .gemini]
         for format in RuleClientFormat.allCases {
-            let content = RuleGenerator.generate(format: format, services: services, policyName: "PROXY")
-            if content.contains("claude.ai") && content.contains("PROXY") {
+            let content = RuleGenerator.generate(
+                format: format,
+                services: services,
+                policyName: "PROXY",
+                perServicePolicies: [.claude: "JP-ISP", .gemini: "US-Node"]
+            )
+            let hasRoutes = content.contains("claude.ai")
+                && content.contains("cloudcode-pa.googleapis.com")
+                && content.contains("speed.cloudflare.com")
+                && content.contains("www.cloudflare.com")
+                && content.contains("JP-ISP")
+                && content.contains("US-Node")
+                && content.contains("PROXY")
+            var formatValid = hasRoutes
+            if format == .singBox {
+                if let data = content.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   obj["route"] != nil {
+                    formatValid = formatValid && true
+                } else {
+                    formatValid = false
+                }
+            }
+            if formatValid {
                 print("PASS [rule-\(format.rawValue)]: \(content.count) chars")
             } else {
                 print("FAIL [rule-\(format.rawValue)]")
                 ok = false
             }
         }
+
+        let customCfg = MonitoredAppConfig(
+            id: "antigravity",
+            name: "Antigravity",
+            bundlePath: nil,
+            processPatterns: [],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            freezeOnExitIPChange: false,
+            iconSymbol: "atom",
+            expectedCountries: "US",
+            customProxyHost: "127.0.0.1",
+            customProxyPort: 7891,
+            customPolicyName: "US-Node"
+        )
+        let resolvedCustom = customCfg.resolvedProxy(globalHost: "127.0.0.1", globalPort: 1087)
+        let fallbackCfg = MonitoredAppConfig(
+            id: "claude",
+            name: "Claude",
+            bundlePath: nil,
+            processPatterns: [],
+            enabled: true,
+            isPriority: true,
+            requireExplicitProxy: true,
+            iconSymbol: "sparkles"
+        )
+        let resolvedFallback = fallbackCfg.resolvedProxy(globalHost: "127.0.0.1", globalPort: 1087)
+        let defaultProbeOk = MonitoredAppConfig.defaultProbeURL(for: "antigravity") == "https://speed.cloudflare.com/cdn-cgi/trace"
+            && MonitoredAppConfig.defaultProbeURL(for: "cursor") == "https://www.cloudflare.com/cdn-cgi/trace"
+        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk {
+            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), auto-probeURL=ok")
+        } else {
+            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk)")
+            ok = false
+        }
+
         return ok
     }
 
@@ -139,14 +199,127 @@ enum SelfTest {
         return step12Ok
     }
 
+    static func runTerminalAndBackupTests() -> Bool {
+        var ok = true
+
+        // 1. TerminalUI width & ANSI stripping
+        let colored = "\u{1B}[38;2;52;211;153m● 代理锁死\u{1B}[0m"
+        let stripped = TerminalUI.stripANSI(colored)
+        let w1 = TerminalUI.displayWidth("代理锁死")
+        let w2 = TerminalUI.displayWidth(colored)
+        let w3 = TerminalUI.displayWidth("Claude 4 pid")
+        if stripped == "● 代理锁死" && w1 == 8 && w2 == 10 && w3 == 12 {
+            print("PASS [terminal-width]: CJK/ANSI/symbol widths exact")
+        } else {
+            print("FAIL [terminal-width]: stripped='\(stripped)' w1=\(w1) w2=\(w2) w3=\(w3)")
+            ok = false
+        }
+
+        let style = TerminalStyle.plain(columns: 84, rows: 24)
+        let table = TerminalUI.renderTable(
+            columns: [.init("应用"), .init("路由通道"), .init("连接", rightAligned: true)],
+            rows: [
+                ["Claude", "● 代理锁死", "12"],
+                ["Gemini/Antigravity", "✖ 直连泄漏!", "3"]
+            ],
+            style: style
+        )
+        let tableWidths = Set(table.components(separatedBy: .newlines).map { TerminalUI.displayWidth($0) })
+        let card = TerminalUI.renderCard(
+            title: "测试卡片",
+            rightBadge: "Grade A",
+            lines: ["第一行中文与 English 混排", "第二行短文本"],
+            width: 68,
+            style: style
+        )
+        let cardWidths = Set(card.components(separatedBy: .newlines).map { TerminalUI.displayWidth($0) })
+        if tableWidths.count == 1 && cardWidths.count == 1 && TerminalUI.gradeFor(score: 92).letter == "A" && TerminalUI.gradeFor(score: 55).letter == "D" {
+            print("PASS [terminal-layout]: box table (\(tableWidths.first ?? 0) cols) & card (\(cardWidths.first ?? 0) cols) aligned")
+        } else {
+            print("FAIL [terminal-layout]: tableWidths=\(tableWidths) cardWidths=\(cardWidths)")
+            ok = false
+        }
+
+        // 2. ConfigBackup snapshot & undoLast round-trip in isolated /tmp directory
+        let tmpRoot = URL(fileURLWithPath: "/tmp/ainetguard-backup-test-\(UUID().uuidString)", isDirectory: true)
+        let backupDir = tmpRoot.appendingPathComponent("backups", isDirectory: true)
+        let existingFile = tmpRoot.appendingPathComponent("config.json")
+        let newFile = tmpRoot.appendingPathComponent("created-later.json")
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        do {
+            try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+            try Data("{\"v\":1}".utf8).write(to: existingFile)
+
+            let snap = ConfigBackup.snapshot(reason: "selftest-mutation", paths: [existingFile, newFile], baseDir: backupDir)
+            try Data("{\"v\":2}".utf8).write(to: existingFile)
+            try Data("{\"temp\":true}".utf8).write(to: newFile)
+
+            let undoRes = ConfigBackup.undoLast(baseDir: backupDir)
+            let restoredText = try String(contentsOf: existingFile, encoding: .utf8)
+            let newFileStillExists = FileManager.default.fileExists(atPath: newFile.path)
+
+            if snap != nil,
+               case .success = undoRes,
+               restoredText == "{\"v\":1}",
+               !newFileStillExists {
+                print("PASS [config-backup-undo]: restored existing file & removed newly created file")
+            } else {
+                print("FAIL [config-backup-undo]: restored='\(restoredText)' newExists=\(newFileStillExists)")
+                ok = false
+            }
+        } catch {
+            print("FAIL [config-backup-undo]: \(error.localizedDescription)")
+            ok = false
+        }
+
+        let dcQuality = SystemCollectors.classifyExitIPQuality(
+            ip: "54.239.28.85",
+            country: "US",
+            city: "Ashburn",
+            org: "Amazon Technologies Inc.",
+            isp: "Amazon.com, Inc.",
+            asn: "AS16509"
+        )
+        let cnQuality = SystemCollectors.classifyExitIPQuality(
+            ip: "114.114.114.114",
+            country: "CN",
+            city: "Beijing",
+            org: "China Telecom",
+            isp: "Chinanet",
+            asn: "AS4134"
+        )
+        let ispQuality = SystemCollectors.classifyExitIPQuality(
+            ip: "198.51.100.42",
+            country: "JP",
+            city: "Tokyo",
+            org: "Example Fiber Broadband",
+            isp: "Example Telecom Co., Ltd.",
+            asn: "AS64512"
+        )
+        if dcQuality.isHostingDatacenter && !dcQuality.isUnsupportedForClaude
+            && cnQuality.isUnsupportedForClaude
+            && !ispQuality.isHostingDatacenter && !ispQuality.isUnsupportedForClaude {
+            print("PASS [exit-ip-quality]: dc=\(dcQuality.verdict), cn=\(cnQuality.verdict), isp=\(ispQuality.verdict)")
+        } else {
+            print("FAIL [exit-ip-quality]")
+            ok = false
+        }
+
+        return ok
+    }
+
     static func runCLIMCPTests() -> Bool {
         var ok = true
 
         let initResp = MCPServer.handleMessage(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [:]])
         let initResult = initResp?["result"] as? [String: Any]
         let serverInfo = initResult?["serverInfo"] as? [String: Any]
-        if (serverInfo?["name"] as? String) == "ai-netguard" {
-            print("PASS [mcp-initialize]: server=ai-netguard")
+        let instructions = initResult?["instructions"] as? String ?? ""
+        if (serverInfo?["name"] as? String) == "ai-netguard"
+            && instructions.contains("setup_claude_guard")
+            && (initResult?["protocolVersion"] as? String) == "2025-03-26" {
+            print("PASS [mcp-initialize]: server=ai-netguard protocol=2025-03-26")
         } else {
             print("FAIL [mcp-initialize]")
             ok = false
@@ -157,14 +330,33 @@ enum SelfTest {
         let tools = (listResult?["tools"] as? [[String: Any]]) ?? []
         let names = Set(tools.compactMap { $0["name"] as? String })
         let expected: Set<String> = [
-            "get_network_status", "run_health_audit", "apply_fix",
+            "setup_claude_guard", "get_network_status", "run_health_audit", "apply_fix", "undo_last_fix",
             "generate_proxy_rules", "run_kill_switch_dry_run",
             "get_config", "get_traffic_stats"
         ]
-        if expected.isSubset(of: names) {
-            print("PASS [mcp-tools-list]: count=\(names.count)")
+        let annotationsOK = tools.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] is Bool }
+        if expected.isSubset(of: names) && annotationsOK {
+            print("PASS [mcp-tools-list]: count=\(names.count) annotations=ok")
         } else {
-            print("FAIL [mcp-tools-list]: got \(names)")
+            print("FAIL [mcp-tools-list]: got \(names) annotationsOK=\(annotationsOK)")
+            ok = false
+        }
+
+        let setupCall = MCPServer.handleMessage([
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": [
+                "name": "setup_claude_guard",
+                "arguments": ["dry_run": true, "probe_exit": false, "policy": "PROXY"]
+            ]
+        ])
+        let setupRes = setupCall?["result"] as? [String: Any]
+        let setupStructured = setupRes?["structuredContent"] as? [String: Any]
+        if (setupRes?["isError"] as? Bool) == false && (setupStructured?["dryRun"] as? Bool) == true {
+            print("PASS [mcp-tool-setup-claude]: dryRun ok")
+        } else {
+            print("FAIL [mcp-tool-setup-claude]")
             ok = false
         }
 
@@ -180,21 +372,48 @@ enum SelfTest {
         let callRes = ruleCall?["result"] as? [String: Any]
         let contentArr = (callRes?["content"] as? [[String: Any]]) ?? []
         let ruleText = contentArr.first?["text"] as? String ?? ""
-        if ruleText.contains("claude.ai") && (callRes?["isError"] as? Bool) == false {
-            print("PASS [mcp-tool-rules]: \(ruleText.count) chars")
+        let ruleStructured = callRes?["structuredContent"] as? [String: Any]
+        if ruleText.contains("claude.ai") && (callRes?["isError"] as? Bool) == false && (ruleStructured?["format"] as? String) == "shadowrocket" {
+            print("PASS [mcp-tool-rules]: \(ruleText.count) chars + structuredContent")
         } else {
             print("FAIL [mcp-tool-rules]")
             ok = false
         }
 
+        let statusCall = MCPServer.handleMessage([
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": [
+                "name": "get_network_status",
+                "arguments": ["probe_exit": false]
+            ]
+        ])
+        let statusRes = statusCall?["result"] as? [String: Any]
+        let statusMD = ((statusRes?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        let statusStructured = statusRes?["structuredContent"] as? [String: Any]
+        if statusMD.contains("AI NetGuard Network Status") && statusStructured?["apps"] != nil {
+            print("PASS [mcp-tool-status]: markdown + structuredContent")
+        } else {
+            print("FAIL [mcp-tool-status]")
+            ok = false
+        }
+
         let cliMatch = CLIRunner.shouldHandle(arguments: ["AINetGuard", "audit", "--json"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "setup", "claude"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "mcp"])
+            && CLIRunner.shouldHandle(arguments: ["ai-netguard"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "tui"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard", "-psn_0_12345"])
-        if cliMatch {
+        let renderedStatus = CLIRunner.statusOutput(asJSON: false, probeExit: false, style: .plain())
+        let (renderedAudit, _) = CLIRunner.auditOutput(asJSON: false, probeExit: false, style: .plain())
+        let dryFix = CLIRunner.runInteractiveAuditFix(args: ["--dry-run", "--no-probe"], style: .plain())
+        let drySetup = CLIRunner.runSetupCommand(args: ["claude", "--dry-run", "--no-probe", "--json"], style: .plain())
+        if cliMatch && renderedStatus.contains("┌") && renderedAudit.contains("Grade ") && dryFix.exitCode == 0 && drySetup.exitCode == 0 && drySetup.output.contains("\"dryRun\" : true") {
             print("PASS [cli-dispatch]: ok")
         } else {
-            print("FAIL [cli-dispatch]")
+            print("FAIL [cli-dispatch]: cliMatch=\(cliMatch) dryExit=\(dryFix.exitCode) drySetup=\(drySetup.exitCode)")
             ok = false
         }
 
@@ -218,8 +437,9 @@ enum SelfTest {
             auditedAt: Date()
         )
         let prompt = AgentPromptBuilder.auditFixPrompt(report: dummyReport, health: TunnelHealth(), settings: ConfigStore.defaultSettings())
-        if prompt.contains("ai-netguard") && prompt.contains("fix claude-cli") {
-            print("PASS [agent-prompt]: \(prompt.count) chars")
+        let onboardingPrompt = AgentPromptBuilder.claudeOnboardingPrompt(health: TunnelHealth(), settings: ConfigStore.defaultSettings(), probe: nil)
+        if prompt.contains("ai-netguard") && prompt.contains("fix claude-cli") && onboardingPrompt.contains("setup claude") && onboardingPrompt.contains("ISP") {
+            print("PASS [agent-prompt]: \(prompt.count)+\(onboardingPrompt.count) chars")
         } else {
             print("FAIL [agent-prompt]")
             ok = false

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct CLIExecutionResult {
@@ -5,28 +6,52 @@ struct CLIExecutionResult {
     let output: String
 }
 
+struct CLIAuditPayload {
+    let settings: AppSettings
+    let health: TunnelHealth
+    let snapshots: [AppNetworkSnapshot]
+    let claudeProbe: ExitProbeResult?
+    let report: HealthAuditReport
+}
+
 enum CLIRunner {
-    static let version = "1.1.1"
+    static let version = "1.2.0"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
         "version", "-v", "--version",
-        "status", "audit", "fix", "rules", "dry-run",
+        "tui", "watch",
+        "setup", "status", "audit", "fix", "rules", "dry-run",
         "install-cli", "mcp-config", "mcp",
         "--self-test", "--dump-snapshot"
     ]
 
     static func shouldHandle(arguments: [String]) -> Bool {
-        guard arguments.count >= 2 else { return false }
+        guard !arguments.isEmpty else { return false }
+        if arguments.count == 1 {
+            return URL(fileURLWithPath: arguments[0]).lastPathComponent == "ai-netguard"
+        }
         let arg1 = arguments[1]
         if arg1.hasPrefix("-psn_") || arg1.hasPrefix("-NS") || arg1.hasPrefix("-Apple") {
             return false
         }
-        return handledCommands.contains(arg1)
+        if handledCommands.contains(arg1) {
+            return true
+        }
+        if (arg1 == "--color" || arg1 == "--no-color")
+            && URL(fileURLWithPath: arguments[0]).lastPathComponent == "ai-netguard" {
+            return true
+        }
+        return false
     }
 
     static func run(arguments: [String]) -> Int32 {
-        let cmd = arguments.count >= 2 ? arguments[1] : "help"
+        let style = TerminalStyle.auto(arguments: arguments)
+        if arguments.count == 1 || (arguments.count >= 2 && (arguments[1] == "--color" || arguments[1] == "--no-color")) {
+            return InteractiveTUI.run(initialTab: .overview, arguments: arguments)
+        }
+
+        let cmd = arguments[1]
         let subArgs = Array(arguments.dropFirst(2))
 
         switch cmd {
@@ -36,20 +61,31 @@ enum CLIRunner {
             SelfTest.runLiveSnapshotDump()
             return 0
         case "help", "-h", "--help":
-            print(helpText())
+            print(helpText(style: style))
             return 0
         case "version", "-v", "--version":
             print("AINetGuard \(version)")
             return 0
+        case "tui", "watch":
+            let tabArg = value(after: "--tab", in: subArgs)?.lowercased()
+            let initialTab: InteractiveTUI.Tab
+            switch tabArg {
+            case "audit": initialTab = .audit
+            case "rules": initialTab = .rules
+            case "dry-run", "dryrun": initialTab = .dryRun
+            default: initialTab = .overview
+            }
+            return InteractiveTUI.run(initialTab: initialTab, arguments: arguments)
         case "mcp":
-            MCPServer.runStdioLoop()
-            return 0
+            return runMCPSubcommand(args: subArgs, style: style)
         case "install-cli":
-            let customDir = value(after: "--dir", in: subArgs).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+            let customDir = value(after: "--dir", in: subArgs).map {
+                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+            }
             let res = customDir.map { AgentPromptBuilder.installCLI(dir: $0) } ?? AgentPromptBuilder.installCLI()
             switch res {
             case .success(let msg):
-                print(msg)
+                print("  " + style.green("✓ \(msg)"))
                 return 0
             case .failure(let err):
                 fputs("安装失败: \(err.localizedDescription)\n", stderr)
@@ -66,51 +102,63 @@ enum CLIRunner {
         case "status":
             let asJSON = subArgs.contains("--json")
             let noProbe = subArgs.contains("--no-probe")
-            let out = statusOutput(asJSON: asJSON, probeExit: !noProbe)
+            let out = statusOutput(asJSON: asJSON, probeExit: !noProbe, style: style)
             print(out)
             return 0
         case "audit":
+            if subArgs.contains("--fix") {
+                let res = runInteractiveAuditFix(args: subArgs, style: style)
+                if !res.output.isEmpty {
+                    print(res.output)
+                }
+                return res.exitCode
+            }
             let asJSON = subArgs.contains("--json")
             let noProbe = subArgs.contains("--no-probe")
-            let (out, passedAll) = auditOutput(asJSON: asJSON, probeExit: !noProbe)
+            let (out, passedAll) = auditOutput(asJSON: asJSON, probeExit: !noProbe, style: style)
             print(out)
             return passedAll ? 0 : 2
         case "fix":
-            let res = runFixCommand(args: subArgs)
+            let res = runFixCommand(args: subArgs, style: style)
+            print(res.output)
+            return res.exitCode
+        case "setup":
+            let res = runSetupCommand(args: subArgs, style: style)
             print(res.output)
             return res.exitCode
         case "rules":
-            let res = runRulesCommand(args: subArgs)
+            let res = runRulesCommand(args: subArgs, style: style)
             print(res.output)
             return res.exitCode
         case "dry-run":
             let asJSON = subArgs.contains("--json")
-            let res = dryRunOutput(asJSON: asJSON)
+            let res = dryRunOutput(asJSON: asJSON, style: style)
             print(res.output)
             return res.exitCode
         default:
             fputs("未知命令: \(cmd)\n", stderr)
-            print(helpText())
+            print(helpText(style: style))
             return 1
         }
     }
 
-    static func collectAuditPayload(probeExit: Bool) -> (
-        settings: AppSettings,
-        health: TunnelHealth,
-        snapshots: [AppNetworkSnapshot],
-        claudeProbe: ExitProbeResult?,
-        report: HealthAuditReport
-    ) {
+    // MARK: - Snapshot & Audit Collection
+
+    static func collectAuditPayload(probeExit: Bool, cachedProbe: ExitProbeResult? = nil) -> CLIAuditPayload {
         let settings = ConfigStore.load()
         let health = SystemCollectors.collectTunnelHealth(settings: settings)
         let (pidToAppId, pidToName) = SystemCollectors.collectProcessMap(apps: settings.monitoredApps)
+        var customProxyByApp: [String: (host: String, port: Int)] = [:]
+        for app in settings.monitoredApps where app.enabled && app.hasCustomProxy {
+            customProxyByApp[app.id] = app.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+        }
         let connsByApp = SystemCollectors.collectConnections(
             pidToAppId: pidToAppId,
             pidToName: pidToName,
             proxyHost: health.detectedProxyHost,
             proxyPort: health.detectedProxyPort,
-            tunnelHealth: health
+            tunnelHealth: health,
+            customProxyByApp: customProxyByApp
         )
 
         var pidsByApp: [String: [Int32]] = [:]
@@ -118,16 +166,40 @@ enum CLIRunner {
             pidsByApp[appId, default: []].append(pid)
         }
 
-        var claudeProbe: ExitProbeResult? = nil
+        var claudeProbe: ExitProbeResult? = cachedProbe
+        var probesByKey: [String: ExitProbeResult] = [:]
         if probeExit && health.proxyPortOpen {
-            claudeProbe = SystemCollectors.probeExitIP(
+            let claudeURL = "https://claude.ai/cdn-cgi/trace"
+            let cProbe = SystemCollectors.probeExitIP(
                 targetName: "Claude",
-                url: "https://claude.ai/cdn-cgi/trace",
+                url: claudeURL,
                 proxyHost: health.detectedProxyHost,
                 proxyPort: health.detectedProxyPort,
                 expectedIP: settings.expectedExitIP,
                 expectedCountry: settings.expectedExitCountry
             )
+            claudeProbe = cProbe
+            probesByKey["\(health.detectedProxyHost):\(health.detectedProxyPort)|\(claudeURL)"] = cProbe
+
+            for cfg in settings.monitoredApps where cfg.enabled {
+                let trimmed = cfg.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasCustomProbe = !trimmed.isEmpty && trimmed != "https://1.1.1.1/cdn-cgi/trace"
+                guard cfg.hasGeoFenceRule || cfg.freezeOnExitIPChange || cfg.hasCustomProxy || !cfg.customPolicyName.isEmpty || hasCustomProbe else { continue }
+                let rawURL = trimmed.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : trimmed
+                let url = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
+                let resolved = cfg.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+                let key = "\(resolved.host):\(resolved.port)|\(url)"
+                if probesByKey[key] == nil {
+                    probesByKey[key] = SystemCollectors.probeExitIP(
+                        targetName: cfg.name,
+                        url: url,
+                        proxyHost: resolved.host,
+                        proxyPort: resolved.port,
+                        expectedIP: nil,
+                        expectedCountry: nil
+                    )
+                }
+            }
         }
 
         var snapshots: [AppNetworkSnapshot] = []
@@ -139,21 +211,29 @@ enum CLIRunner {
             let ipc = allRecords.filter { $0.routeKind == .localIPC }
             let hasDirectLeak = nonIPC.contains { $0.routeKind == .directLeak }
             let hasTunWarning = cfg.requireExplicitProxy && nonIPC.contains { $0.routeKind == .shadowrocketTUN }
+
+            let trimmedURL = cfg.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawProbeURL = trimmedURL.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : trimmedURL
+            let normalizedURL = rawProbeURL.contains("://") ? rawProbeURL : "https://\(rawProbeURL)"
+            let resolved = cfg.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+            let appProbe = probesByKey["\(resolved.host):\(resolved.port)|\(normalizedURL)"] ?? (cfg.hasCustomProxy ? nil : claudeProbe)
+
             let geoViolation: String? = cfg.hasGeoFenceRule
                 ? NetworkClassifier.evaluateGeoFence(
                     expectedCountries: cfg.expectedCountries,
                     expectedIPPrefix: cfg.expectedIPPrefix,
-                    actualIP: claudeProbe?.ip,
-                    actualCountry: claudeProbe?.country
+                    actualIP: appProbe?.ip,
+                    actualCountry: appProbe?.country
                 )
                 : nil
 
+            let effectiveExpectedIP = cfg.hasCustomProxy ? "" : settings.expectedExitIP
             let exitIPDrift: String? = cfg.freezeOnExitIPChange
                 ? NetworkClassifier.evaluateExitIPDrift(
-                    expectedExitIP: settings.expectedExitIP,
+                    expectedExitIP: effectiveExpectedIP,
                     lastStableIP: nil,
-                    actualIP: claudeProbe?.ip,
-                    actualCountry: claudeProbe?.country,
+                    actualIP: appProbe?.ip,
+                    actualCountry: appProbe?.country,
                     strictLockEnabled: cfg.freezeOnExitIPChange
                 )
                 : nil
@@ -173,7 +253,7 @@ enum CLIRunner {
                 hasDirectLeak: hasDirectLeak,
                 hasTunnelOnlyWarning: hasTunWarning,
                 isFrozen: false,
-                appExitProbe: claudeProbe,
+                appExitProbe: appProbe,
                 geoViolationMessage: geoViolation,
                 exitIPDriftMessage: exitIPDrift
             ))
@@ -185,138 +265,542 @@ enum CLIRunner {
             snapshots: snapshots,
             claudeProbe: claudeProbe
         )
-        return (settings, health, snapshots, claudeProbe, report)
+        return CLIAuditPayload(
+            settings: settings,
+            health: health,
+            snapshots: snapshots,
+            claudeProbe: claudeProbe,
+            report: report
+        )
     }
 
-    static func statusOutput(asJSON: Bool, probeExit: Bool) -> String {
+    // MARK: - Status Output
+
+    static func statusOutput(
+        asJSON: Bool,
+        probeExit: Bool,
+        style: TerminalStyle = .auto()
+    ) -> String {
         let payload = collectAuditPayload(probeExit: probeExit)
         if asJSON {
-            let obj: [String: Any] = [
-                "proxy": [
-                    "source": payload.health.detectedProxySource,
-                    "host": payload.health.detectedProxyHost,
-                    "port": payload.health.detectedProxyPort,
-                    "portOpen": payload.health.proxyPortOpen,
-                    "autoDetect": payload.settings.autoDetectProxy
-                ],
-                "tunnels": payload.health.activeTunnels.map {
-                    ["label": $0.label, "interface": $0.interface, "ips": $0.ips]
-                },
-                "claudeCLIBound": payload.health.claudeSettingsBound,
-                "killSwitch": [
-                    "enabled": payload.settings.killSwitchEnabled,
-                    "action": payload.settings.killSwitchAction.rawValue
-                ],
-                "exitProbe": payload.claudeProbe.map { p in
-                    [
-                        "ip": p.ip ?? "",
-                        "country": p.country ?? "",
-                        "colo": p.colo ?? "",
-                        "latencyMs": p.latencyMs ?? -1,
-                        "matchesExpected": p.matchesExpected as Any,
-                        "error": p.error ?? ""
-                    ] as [String: Any]
-                } as Any,
-                "apps": payload.snapshots.map { snap in
-                    [
-                        "id": snap.id,
-                        "name": snap.config.name,
-                        "running": snap.isRunning,
-                        "pidCount": snap.pids.count,
-                        "primaryRoute": snap.primaryRoute?.rawValue ?? "none",
-                        "hasDirectLeak": snap.hasDirectLeak,
-                        "geoViolation": snap.geoViolationMessage ?? "",
-                        "connections": snap.connections.prefix(15).map {
-                            [
-                                "process": $0.processName,
-                                "pid": $0.pid,
-                                "remote": $0.remoteEndpoint,
-                                "route": $0.routeKind.rawValue
-                            ] as [String: Any]
-                        }
-                    ] as [String: Any]
-                }
-            ]
-            return prettyJSON(obj)
+            return statusJSON(payload: payload)
         }
 
-        var lines: [String] = []
-        lines.append("AI NetGuard \(version) 状态快照")
-        lines.append("代理: \(payload.health.detectedProxySource) (\(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort)) · \(payload.health.proxyPortOpen ? "在线" : "离线")")
-        let tunText = payload.health.activeTunnels.isEmpty
-            ? "无"
-            : payload.health.activeTunnels.map { "\($0.label):\($0.interface)" }.joined(separator: ", ")
-        lines.append("隧道: \(tunText)")
-        if let p = payload.claudeProbe {
-            lines.append("出口: \(p.ip ?? "-") (\(p.country ?? "?")/\(p.colo ?? "-"), \(p.latencyMs ?? 0)ms)")
+        let overall = overallStatus(for: payload)
+        let proxyDesc = payload.health.proxyPortOpen
+            ? style.green("● \(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort)") + " " + style.dim("(\(payload.health.detectedProxySource))")
+            : style.red("✖ 离线 (\(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort))")
+        let tunDesc = payload.health.activeTunnels.isEmpty
+            ? style.amber("○ 无 TUN")
+            : style.brand(payload.health.activeTunnels.map { "\($0.label):\($0.interface)" }.joined(separator: ", "))
+
+        let exitDesc: String
+        if let p = payload.claudeProbe, let ip = p.ip, !ip.isEmpty {
+            let loc = [p.country, p.colo].compactMap { $0 }.joined(separator: "/")
+            let lat = p.latencyMs.map { "\($0)ms" } ?? "-"
+            let matchStr = p.matchesExpected == false ? style.red(" (偏离基准 ✖)") : (p.matchesExpected == true ? style.green(" ✓") : "")
+            exitDesc = style.green("● \(ip)") + " \(loc) \(lat)\(matchStr)"
+        } else if !payload.health.proxyPortOpen {
+            exitDesc = style.dim("─ 未探测 (代理离线)")
+        } else {
+            exitDesc = style.dim("─ 未探测")
         }
-        lines.append("断网保护: \(payload.settings.killSwitchEnabled ? "已开启 (\(payload.settings.killSwitchAction.shortLabel))" : "未开启") | CLI 死绑: \(payload.health.claudeSettingsBound ? "已绑定" : "未绑定")")
-        lines.append("")
-        for snap in payload.snapshots {
-            let route = snap.primaryRoute?.shortLabel ?? (snap.isRunning ? "空闲" : "未运行")
-            lines.append("• \(snap.config.name): pids=\(snap.pids.count), route=\(route), conns=\(snap.connections.count)\(snap.hasDirectLeak ? " [LEAK!]" : "")")
+
+        let protectDesc = (payload.settings.killSwitchEnabled
+            ? style.green("● \(payload.settings.killSwitchAction.shortLabel)")
+            : style.amber("○ 断网保护关"))
+            + style.dim(" · ")
+            + (payload.health.claudeSettingsBound ? style.green("CLI 已死绑") : style.amber("CLI 未死绑"))
+
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+
+        let summaryCard = TerminalUI.renderCard(
+            title: "AI NetGuard v\(version) 实时状态",
+            rightBadge: style.statusBadge(for: overall) + style.dim(" · \(df.string(from: Date()))"),
+            lines: [
+                "\(style.dim("代理通道"))  \(proxyDesc)",
+                "\(style.dim("活动隧道"))  \(tunDesc)",
+                "\(style.dim("当前出口"))  \(exitDesc)    \(style.dim("防护"))  \(protectDesc)"
+            ],
+            width: style.cardWidth,
+            tone: overall == .leak ? .red : (overall == .warning ? .amber : .brand),
+            style: style
+        )
+
+        let columns: [TerminalUI.TableColumn] = [
+            .init("应用"),
+            .init("运行状态"),
+            .init("路由通道"),
+            .init("代理 / 节点"),
+            .init("风控策略"),
+            .init("连接数", rightAligned: true)
+        ]
+
+        let rows: [[String]] = payload.snapshots.map { snap in
+            let stateCell = snap.isRunning
+                ? style.green("● \(snap.pids.count) pid")
+                : style.dim("○ 未运行")
+
+            let routeCell: String
+            if let drift = snap.exitIPDriftMessage, !drift.isEmpty {
+                routeCell = style.boldRed("✖ IP漂移!")
+            } else {
+                routeCell = style.routeBadge(snap.primaryRoute)
+            }
+
+            let proxyCell: String
+            if snap.config.hasCustomProxy {
+                let resolved = snap.config.resolvedProxy(
+                    globalHost: payload.health.detectedProxyHost,
+                    globalPort: payload.health.detectedProxyPort
+                )
+                let pol = snap.config.customPolicyName.isEmpty ? "" : " (\(snap.config.customPolicyName))"
+                proxyCell = style.brand(":\(resolved.port)\(pol)")
+            } else if !snap.config.customPolicyName.isEmpty {
+                proxyCell = style.dim("全局") + style.brand(" (\(snap.config.customPolicyName))")
+            } else {
+                proxyCell = style.dim("跟随全局")
+            }
+
+            let riskCell = formatRiskPolicy(snap.config, style: style)
+            let connCell = snap.hasDirectLeak
+                ? style.boldRed("\(snap.connections.count)!")
+                : "\(snap.connections.count)"
+            return [snap.config.name, stateCell, routeCell, proxyCell, riskCell, connCell]
         }
-        return lines.joined(separator: "\n")
+
+        let table = TerminalUI.renderTable(columns: columns, rows: rows, style: style)
+        let hint = "  " + style.dim("提示: 运行 \(style.brand("ai-netguard")) 打开交互看板 · \(style.brand("ai-netguard audit")) 安全评分 · \(style.brand("ai-netguard status --json")) JSON 输出")
+        return [summaryCard, "", table, hint].joined(separator: "\n")
     }
 
-    static func auditOutput(asJSON: Bool, probeExit: Bool) -> (String, Bool) {
+    static func formatRiskPolicy(_ cfg: MonitoredAppConfig, style: TerminalStyle) -> String {
+        var tags: [String] = []
+        if cfg.freezeOnExitIPChange {
+            tags.append(style.amber("◆ 锁IP"))
+        }
+        if cfg.hasGeoFenceRule {
+            let countryPart = cfg.expectedCountries.isEmpty ? "" : cfg.expectedCountries
+            let prefixPart = cfg.expectedIPPrefix.isEmpty ? "" : cfg.expectedIPPrefix
+            let combined = [countryPart, prefixPart].filter { !$0.isEmpty }.joined(separator: "/")
+            tags.append(style.brand(combined))
+        }
+        if tags.isEmpty {
+            return style.dim("浮动")
+        }
+        return tags.joined(separator: " ")
+    }
+
+    private static func overallStatus(for payload: CLIAuditPayload) -> OverallStatus {
+        if payload.snapshots.contains(where: { $0.hasDirectLeak || $0.exitIPDriftMessage != nil }) {
+            return .leak
+        }
+        if !payload.health.proxyPortOpen || payload.snapshots.contains(where: { $0.geoViolationMessage != nil }) {
+            return .warning
+        }
+        return .safe
+    }
+
+    static func statusJSON(payload: CLIAuditPayload) -> String {
+        let obj: [String: Any] = [
+            "proxy": [
+                "source": payload.health.detectedProxySource,
+                "host": payload.health.detectedProxyHost,
+                "port": payload.health.detectedProxyPort,
+                "portOpen": payload.health.proxyPortOpen,
+                "autoDetect": payload.settings.autoDetectProxy
+            ],
+            "tunnels": payload.health.activeTunnels.map {
+                ["label": $0.label, "interface": $0.interface, "ips": $0.ips]
+            },
+            "claudeCLIBound": payload.health.claudeSettingsBound,
+            "killSwitch": [
+                "enabled": payload.settings.killSwitchEnabled,
+                "action": payload.settings.killSwitchAction.rawValue,
+                "onExitIPDrift": payload.settings.killSwitchOnExitIPDrift
+            ],
+            "exitProbe": payload.claudeProbe.map { p in
+                [
+                    "ip": p.ip ?? "",
+                    "country": p.country ?? "",
+                    "colo": p.colo ?? "",
+                    "latencyMs": p.latencyMs ?? -1,
+                    "matchesExpected": p.matchesExpected as Any,
+                    "error": p.error ?? ""
+                ] as [String: Any]
+            } as Any,
+            "apps": payload.snapshots.map { snap in
+                [
+                    "id": snap.id,
+                    "name": snap.config.name,
+                    "running": snap.isRunning,
+                    "pidCount": snap.pids.count,
+                    "primaryRoute": snap.primaryRoute?.rawValue ?? "none",
+                    "hasDirectLeak": snap.hasDirectLeak,
+                    "freezeOnExitIPChange": snap.config.freezeOnExitIPChange,
+                    "exitIPDrift": snap.exitIPDriftMessage ?? "",
+                    "geoViolation": snap.geoViolationMessage ?? "",
+                    "customProxyHost": snap.config.customProxyHost,
+                    "customProxyPort": snap.config.customProxyPort,
+                    "customPolicyName": snap.config.customPolicyName,
+                    "connections": snap.connections.prefix(15).map {
+                        [
+                            "process": $0.processName,
+                            "pid": $0.pid,
+                            "remote": $0.remoteEndpoint,
+                            "route": $0.routeKind.rawValue
+                        ] as [String: Any]
+                    }
+                ] as [String: Any]
+            }
+        ]
+        return prettyJSON(obj)
+    }
+
+    static func auditJSON(payload: CLIAuditPayload) -> String {
+        let report = payload.report
+        let grade = TerminalUI.gradeFor(score: report.score)
+        let obj: [String: Any] = [
+            "score": report.score,
+            "grade": grade.letter,
+            "proxy": [
+                "host": payload.health.detectedProxyHost,
+                "port": payload.health.detectedProxyPort,
+                "portOpen": payload.health.proxyPortOpen,
+                "source": payload.health.detectedProxySource
+            ],
+            "items": report.items.map { item in
+                [
+                    "id": item.id,
+                    "title": item.title,
+                    "detail": item.detail,
+                    "guidance": item.guidance ?? "",
+                    "points": item.points,
+                    "maxPoints": item.maxPoints,
+                    "passed": item.passed,
+                    "fixAction": item.fixAction?.rawValue ?? "",
+                    "secondaryAction": item.secondaryAction?.rawValue ?? ""
+                ] as [String: Any]
+            },
+            "agentFixPrompt": AgentPromptBuilder.auditFixPrompt(
+                report: report,
+                health: payload.health,
+                settings: payload.settings
+            )
+        ]
+        return prettyJSON(obj)
+    }
+
+    // MARK: - Graded Audit Output & Interactive Fix
+
+    static func auditOutput(
+        asJSON: Bool,
+        probeExit: Bool,
+        style: TerminalStyle = .auto()
+    ) -> (String, Bool) {
         let payload = collectAuditPayload(probeExit: probeExit)
         let report = payload.report
+        let grade = TerminalUI.gradeFor(score: report.score)
         if asJSON {
-            let obj: [String: Any] = [
-                "score": report.score,
-                "proxy": [
-                    "host": payload.health.detectedProxyHost,
-                    "port": payload.health.detectedProxyPort,
-                    "portOpen": payload.health.proxyPortOpen,
-                    "source": payload.health.detectedProxySource
-                ],
-                "items": report.items.map { item in
-                    [
-                        "id": item.id,
-                        "title": item.title,
-                        "detail": item.detail,
-                        "guidance": item.guidance ?? "",
-                        "points": item.points,
-                        "maxPoints": item.maxPoints,
-                        "passed": item.passed,
-                        "fixAction": item.fixAction?.rawValue ?? "",
-                        "secondaryAction": item.secondaryAction?.rawValue ?? ""
-                    ] as [String: Any]
-                },
-                "agentFixPrompt": AgentPromptBuilder.auditFixPrompt(
-                    report: report,
-                    health: payload.health,
-                    settings: payload.settings
-                )
-            ]
-            return (prettyJSON(obj), report.items.allSatisfy(\.passed))
+            return (auditJSON(payload: payload), report.items.allSatisfy(\.passed))
         }
 
-        var lines: [String] = []
-        lines.append("AI NetGuard 安全体检评分: \(report.score)/100")
-        lines.append("代理通道: \(payload.health.detectedProxySource) (\(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort))")
-        lines.append("")
-        for item in report.items {
-            let mark = item.passed ? (item.points == item.maxPoints ? "PASS" : "WARN") : "FAIL"
-            lines.append("[\(mark)] \(item.title) (\(item.points)/\(item.maxPoints)) - \(item.detail)")
-            if let g = item.guidance, (!item.passed || item.points < item.maxPoints) {
-                lines.append("       指引: \(g)")
+        let bar = TerminalUI.renderProgressBar(score: report.score, maxScore: 100, width: 22, style: style)
+        let autoItems = report.items.filter { (!$0.passed || $0.points < $0.maxPoints) && isAutoFixable($0) }
+        let manualItems = report.items.filter { (!$0.passed || $0.points < $0.maxPoints) && !isAutoFixable($0) }
+        let passedItems = report.items.filter { $0.passed && $0.points == $0.maxPoints }
+
+        let gradeText = report.score >= 90
+            ? style.boldGreen("Grade \(grade.letter) · \(grade.label)")
+            : (report.score >= 70 ? style.boldBrand("Grade \(grade.letter) · \(grade.label)") : style.boldRed("Grade \(grade.letter) · \(grade.label)"))
+
+        let exitSummary: String
+        if let p = payload.claudeProbe, let ip = p.ip, !ip.isEmpty {
+            let matchStr = p.matchesExpected == true ? style.green(" ✓") : (p.matchesExpected == false ? style.red(" ✖") : "")
+            exitSummary = "\(ip) (\(p.country ?? "?")/\(p.colo ?? "-"))\(matchStr)"
+        } else {
+            exitSummary = payload.health.proxyPortOpen ? style.dim("未探测") : style.red("代理离线")
+        }
+
+        let summaryCard = TerminalUI.renderCard(
+            title: "AI NetGuard 安全体检报告",
+            rightBadge: gradeText,
+            lines: [
+                "\(style.dim("安全评分"))  \(bar)  \(style.bold("\(report.score) / 100"))",
+                "\(style.dim("检测通道"))  \(payload.health.detectedProxySource) (\(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort))",
+                "\(style.dim("当前出口"))  \(exitSummary)    \(style.dim("汇总"))  \(style.green("\(passedItems.count) 通过")) · \(autoItems.isEmpty ? style.dim("0 自动修") : style.amber("\(autoItems.count) 可修")) · \(manualItems.isEmpty ? style.dim("0 手动") : style.red("\(manualItems.count) 手动"))"
+            ],
+            width: style.cardWidth,
+            tone: report.score >= 90 ? .green : (report.score >= 70 ? .brand : .amber),
+            style: style
+        )
+
+        var sections: [String] = [summaryCard]
+        var index = 0
+
+        if !autoItems.isEmpty {
+            sections.append("")
+            sections.append("  " + style.boldOrange("▸ 可自动修复 (\(autoItems.count))"))
+            for item in autoItems {
+                index += 1
+                sections.append(contentsOf: formatAuditFinding(index: index, item: item, style: style))
             }
         }
-        return (lines.joined(separator: "\n"), report.items.allSatisfy(\.passed))
+
+        if !manualItems.isEmpty {
+            sections.append("")
+            sections.append("  " + style.boldAmber("▸ 需手动处理 (\(manualItems.count))"))
+            for item in manualItems {
+                index += 1
+                sections.append(contentsOf: formatAuditFinding(index: index, item: item, style: style))
+            }
+        }
+
+        if !passedItems.isEmpty {
+            sections.append("")
+            sections.append("  " + style.boldGreen("▸ 已通过 (\(passedItems.count))"))
+            let joined = passedItems.map { style.green("✓") + " \($0.title) " + style.dim("(\($0.points)/\($0.maxPoints))") }
+            var currentLine = "    "
+            for entry in joined {
+                if TerminalUI.displayWidth(currentLine) + TerminalUI.displayWidth(entry) + 3 > style.cardWidth {
+                    sections.append(currentLine)
+                    currentLine = "    " + entry
+                } else {
+                    currentLine += (currentLine == "    " ? "" : "   ") + entry
+                }
+            }
+            if currentLine != "    " {
+                sections.append(currentLine)
+            }
+        }
+
+        sections.append("")
+        if !autoItems.isEmpty {
+            sections.append("  " + style.dim("一键修复: 运行 \(style.brand("ai-netguard audit --fix"))（改前自动备份，支持 \(style.brand("ai-netguard fix undo")) 撤销）"))
+        } else {
+            sections.append("  " + style.dim("提示: 运行 \(style.brand("ai-netguard")) 打开交互看板，或 \(style.brand("ai-netguard fix undo --list")) 查看配置变更历史"))
+        }
+
+        return (sections.joined(separator: "\n"), report.items.allSatisfy(\.passed))
     }
 
-    static func runFixCommand(args: [String]) -> CLIExecutionResult {
+    private static func formatAuditFinding(index: Int, item: HealthCheckItem, style: TerminalStyle) -> [String] {
+        let mark = !item.passed ? style.red("✖") : style.amber("▲")
+        var lines: [String] = []
+        lines.append("    \(style.bold("\(index).")) \(mark) \(style.bold(item.title))  \(style.dim("[\(item.points)/\(item.maxPoints) pts]"))")
+        lines.append("       \(item.detail)")
+        if let g = item.guidance, !g.isEmpty {
+            for wrapped in TerminalUI.wrapLines(g, maxWidth: max(48, style.cardWidth - 10)) {
+                lines.append("       " + style.dim(wrapped))
+            }
+        }
+        if let cmd = suggestedFixCommand(for: item) {
+            lines.append("       " + style.brand("→ 执行: \(cmd)"))
+        }
+        return lines
+    }
+
+    private static func isAutoFixable(_ item: HealthCheckItem) -> Bool {
+        switch item.id {
+        case "cli_bound", "exit_baseline", "proxy_port":
+            return true
+        case "no_leaks":
+            return item.fixAction == .enableKillSwitch
+        default:
+            return false
+        }
+    }
+
+    private static func suggestedFixCommand(for item: HealthCheckItem) -> String? {
+        switch item.id {
+        case "proxy_port": return "ai-netguard fix proxy --auto"
+        case "no_leaks":
+            return item.fixAction == .enableKillSwitch
+                ? "ai-netguard fix kill-switch --on --action freeze"
+                : "ai-netguard status"
+        case "exit_baseline": return "ai-netguard fix lock-exit"
+        case "cli_bound": return "ai-netguard fix claude-cli"
+        case "macos_firewall": return "open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\""
+        default: return nil
+        }
+    }
+
+    private struct AuditFixPlanItem {
+        let title: String
+        let args: [String]
+        let affectedPath: String
+    }
+
+    static func runInteractiveAuditFix(args: [String], style: TerminalStyle = .auto()) -> CLIExecutionResult {
+        let noProbe = args.contains("--no-probe")
+        let dryRun = args.contains("--dry-run")
+        let autoYes = args.contains("--yes") || args.contains("-y")
+
+        let payload = collectAuditPayload(probeExit: !noProbe)
+        var plans: [AuditFixPlanItem] = []
+
+        if !payload.settings.killSwitchEnabled {
+            plans.append(AuditFixPlanItem(
+                title: "开启断网防泄漏保护 (SIGSTOP 冻结 + 出口 IP 漂移联动)",
+                args: ["kill-switch", "--on", "--action", "freeze", "--ip-drift-on"],
+                affectedPath: ConfigBackup.shortenHome(ConfigStore.configURL.path)
+            ))
+        }
+        if !payload.health.claudeSettingsBound {
+            plans.append(AuditFixPlanItem(
+                title: "死绑 Claude Code CLI 代理至 \(payload.health.detectedProxyHost):\(payload.health.detectedProxyPort)",
+                args: ["claude-cli"],
+                affectedPath: "~/.claude/settings.json"
+            ))
+        }
+        if !payload.health.proxyPortOpen && !payload.settings.autoDetectProxy {
+            plans.append(AuditFixPlanItem(
+                title: "开启本地代理自动识别",
+                args: ["proxy", "--auto"],
+                affectedPath: ConfigBackup.shortenHome(ConfigStore.configURL.path)
+            ))
+        }
+        if payload.settings.expectedExitIP.isEmpty, let probe = payload.claudeProbe, let ip = probe.ip, !ip.isEmpty {
+            plans.append(AuditFixPlanItem(
+                title: "锁定当前出口 IP 为基准: \(ip) (\(probe.country ?? "?"))",
+                args: ["lock-exit"],
+                affectedPath: ConfigBackup.shortenHome(ConfigStore.configURL.path)
+            ))
+        }
+
+        if plans.isEmpty {
+            let msg = TerminalUI.renderCard(
+                title: "无需自动修复",
+                rightBadge: style.green("已就绪 ✓"),
+                lines: [
+                    "当前可自动修复的防漏项均已开启（当前评分: \(payload.report.score)/100）。",
+                    "如存在隧道或防火墙提示，请按 `ai-netguard audit` 指引手动开启。"
+                ],
+                width: style.cardWidth,
+                tone: .green,
+                style: style
+            )
+            return CLIExecutionResult(exitCode: 0, output: msg)
+        }
+
+        var previewLines: [String] = [
+            "修改前将自动备份至 \(ConfigBackup.shortenHome(ConfigBackup.defaultBaseDir.path))",
+            ""
+        ]
+        for (i, p) in plans.enumerated() {
+            previewLines.append("  \(style.bold("[\(i + 1)]")) \(p.title)")
+            previewLines.append("      " + style.dim("将修改: \(p.affectedPath)  (命令: ai-netguard fix \(p.args.joined(separator: " ")))"))
+        }
+
+        print(TerminalUI.renderCard(
+            title: dryRun ? "安全修复预览 (Dry-Run 未写入)" : "待应用的安全修复项",
+            rightBadge: style.amber("\(plans.count) 项"),
+            lines: previewLines,
+            width: style.cardWidth,
+            tone: .brand,
+            style: style
+        ))
+
+        if dryRun {
+            return CLIExecutionResult(exitCode: 0, output: "  " + style.dim("Dry-run 结束，未修改任何文件。去掉 --dry-run 后执行即可应用。"))
+        }
+
+        let selected: [AuditFixPlanItem]
+        if autoYes {
+            selected = plans
+        } else if isatty(STDIN_FILENO) != 0 {
+            let prompt = "\n  请选择操作 [\(style.brand("a"))=全部应用 / \(style.brand("1-\(plans.count)"))=逗号分隔序号 / \(style.brand("n"))=取消]: "
+            if let data = prompt.data(using: .utf8) {
+                FileHandle.standardOutput.write(data)
+            }
+            guard let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+                return CLIExecutionResult(exitCode: 0, output: "  已取消操作。")
+            }
+            if answer == "a" || answer == "all" || answer == "y" || answer == "yes" {
+                selected = plans
+            } else if answer.isEmpty || answer == "n" || answer == "no" || answer == "q" {
+                return CLIExecutionResult(exitCode: 0, output: "  已取消，未修改任何配置。")
+            } else {
+                var picked: [AuditFixPlanItem] = []
+                var seenIdx = Set<Int>()
+                for tok in answer.split(whereSeparator: { $0 == "," || $0 == " " }) {
+                    if let n = Int(tok), n >= 1, n <= plans.count, seenIdx.insert(n).inserted {
+                        picked.append(plans[n - 1])
+                    }
+                }
+                selected = picked
+            }
+        } else {
+            return CLIExecutionResult(exitCode: 1, output: "  非交互终端下请附加 --yes 自动确认，或附加 --dry-run 仅预览。")
+        }
+
+        guard !selected.isEmpty else {
+            return CLIExecutionResult(exitCode: 0, output: "  未选中任何修复项。")
+        }
+
+        var resultLines: [String] = []
+        var hadError = false
+        for item in selected {
+            let res = runFixCommand(args: item.args, style: style)
+            resultLines.append("  \(res.exitCode == 0 ? style.green("✓") : style.red("✖")) \(res.output)")
+            if res.exitCode != 0 {
+                hadError = true
+            }
+        }
+        let refreshed = collectAuditPayload(probeExit: !noProbe)
+        resultLines.append("")
+        resultLines.append("  " + style.bold("修复后安全评分: \(refreshed.report.score)/100") + style.dim("（如需回滚请执行 `ai-netguard fix undo`）"))
+        return CLIExecutionResult(exitCode: hadError ? 1 : 0, output: resultLines.joined(separator: "\n"))
+    }
+
+    // MARK: - Fix & Rollback Commands
+
+    static func runFixCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
         guard let target = args.first else {
-            return CLIExecutionResult(exitCode: 1, output: "缺少修复子命令。可选: kill-switch | claude-cli | lock-exit | proxy | geo | all")
+            return CLIExecutionResult(
+                exitCode: 1,
+                output: "缺少修复子命令。可选: kill-switch | ip-lock | app-proxy | claude-cli | lock-exit | proxy | geo | all | undo"
+            )
         }
         let rest = Array(args.dropFirst())
+
+        if target == "undo" {
+            if rest.contains("--list") {
+                let records = ConfigBackup.list()
+                if records.isEmpty {
+                    return CLIExecutionResult(exitCode: 0, output: "暂无配置备份记录。")
+                }
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                let rows = records.prefix(10).map { rec in
+                    [
+                        df.string(from: rec.createdAt),
+                        rec.reason,
+                        rec.files.map { ConfigBackup.shortenHome($0.originalPath) }.joined(separator: ", ")
+                    ]
+                }
+                return CLIExecutionResult(
+                    exitCode: 0,
+                    output: TerminalUI.renderTable(
+                        columns: [.init("时间"), .init("变更说明"), .init("涉及文件")],
+                        rows: rows,
+                        style: style
+                    )
+                )
+            }
+            switch ConfigBackup.undoLast() {
+            case .success(let msg): return CLIExecutionResult(exitCode: 0, output: msg)
+            case .failure(let err): return CLIExecutionResult(exitCode: 1, output: err.localizedDescription)
+            }
+        }
+
         var settings = ConfigStore.load()
         let health = SystemCollectors.collectTunnelHealth(settings: settings)
 
         switch target {
         case "kill-switch":
+            _ = ConfigBackup.snapshot(reason: "fix kill-switch", paths: [ConfigStore.configURL])
             if rest.contains("--off") {
                 settings.killSwitchEnabled = false
             } else if rest.contains("--on") || (!rest.contains("--ip-drift-on") && !rest.contains("--ip-drift-off")) {
@@ -343,6 +827,7 @@ enum CLIRunner {
 
         case "claude-cli":
             let unbind = rest.contains("--unbind")
+            _ = ConfigBackup.snapshot(reason: unbind ? "unbind claude-cli" : "bind claude-cli", paths: [ConfigBackup.claudeSettingsURL()])
             let host = value(after: "--host", in: rest) ?? health.detectedProxyHost
             let port = value(after: "--port", in: rest).flatMap(Int.init) ?? health.detectedProxyPort
             switch ConfigStore.toggleClaudeCLIProxyLock(enable: !unbind, host: host, port: port) {
@@ -365,6 +850,7 @@ enum CLIRunner {
             guard let ip = probe.ip, !ip.isEmpty else {
                 return CLIExecutionResult(exitCode: 1, output: "出口探测失败: \(probe.error ?? "无响应")")
             }
+            _ = ConfigBackup.snapshot(reason: "lock-exit", paths: [ConfigStore.configURL])
             settings.expectedExitIP = ip
             settings.expectedExitCountry = probe.country ?? ""
             ConfigStore.save(settings)
@@ -372,6 +858,7 @@ enum CLIRunner {
 
         case "proxy":
             if rest.contains("--auto") {
+                _ = ConfigBackup.snapshot(reason: "fix proxy --auto", paths: [ConfigStore.configURL])
                 settings.autoDetectProxy = true
                 ConfigStore.save(settings)
                 return CLIExecutionResult(exitCode: 0, output: "已启用自动识别系统/本地代理端口")
@@ -381,6 +868,7 @@ enum CLIRunner {
                   let port = Int(portStr) else {
                 return CLIExecutionResult(exitCode: 1, output: "用法: ai-netguard fix proxy --auto 或 --host 127.0.0.1 --port 7890")
             }
+            _ = ConfigBackup.snapshot(reason: "fix proxy \(host):\(port)", paths: [ConfigStore.configURL])
             settings.autoDetectProxy = false
             settings.proxyHost = host
             settings.proxyPort = port
@@ -393,6 +881,7 @@ enum CLIRunner {
                 let ids = settings.monitoredApps.map(\.id).joined(separator: ", ")
                 return CLIExecutionResult(exitCode: 1, output: "未找到应用。可选 --app: \(ids)")
             }
+            _ = ConfigBackup.snapshot(reason: "fix geo \(appId)", paths: [ConfigStore.configURL])
             if let countries = value(after: "--countries", in: rest) {
                 settings.monitoredApps[idx].expectedCountries = countries.uppercased()
             }
@@ -409,6 +898,7 @@ enum CLIRunner {
                 let ids = settings.monitoredApps.map(\.id).joined(separator: ", ")
                 return CLIExecutionResult(exitCode: 1, output: "未找到应用。可选 --app: \(ids)")
             }
+            _ = ConfigBackup.snapshot(reason: "fix ip-lock \(appId)", paths: [ConfigStore.configURL])
             let enabled = !rest.contains("--off")
             settings.monitoredApps[idx].freezeOnExitIPChange = enabled
             if enabled {
@@ -419,7 +909,39 @@ enum CLIRunner {
             let app = settings.monitoredApps[idx]
             return CLIExecutionResult(exitCode: 0, output: "已\(enabled ? "开启" : "关闭") \(app.name) 出口 IP 变动断网锁")
 
+        case "app-proxy":
+            guard let appId = value(after: "--app", in: rest),
+                  let idx = settings.monitoredApps.firstIndex(where: { $0.id.lowercased() == appId.lowercased() || $0.name.lowercased() == appId.lowercased() }) else {
+                let ids = settings.monitoredApps.map(\.id).joined(separator: ", ")
+                return CLIExecutionResult(exitCode: 1, output: "未找到应用。可选 --app: \(ids)")
+            }
+            _ = ConfigBackup.snapshot(reason: "fix app-proxy \(appId)", paths: [ConfigStore.configURL])
+            if rest.contains("--clear") {
+                settings.monitoredApps[idx].customProxyHost = ""
+                settings.monitoredApps[idx].customProxyPort = 0
+                if let pol = value(after: "--policy", in: rest) {
+                    settings.monitoredApps[idx].customPolicyName = pol
+                }
+                ConfigStore.save(settings)
+                return CLIExecutionResult(exitCode: 0, output: "已恢复 \(settings.monitoredApps[idx].name) 跟随全局代理")
+            }
+            let host = value(after: "--host", in: rest) ?? "127.0.0.1"
+            guard let portStr = value(after: "--port", in: rest), let port = Int(portStr), port > 0 else {
+                return CLIExecutionResult(exitCode: 1, output: "用法: ai-netguard fix app-proxy --app <id> --host 127.0.0.1 --port 7891 或 --clear")
+            }
+            settings.monitoredApps[idx].customProxyHost = host
+            settings.monitoredApps[idx].customProxyPort = port
+            if let pol = value(after: "--policy", in: rest) {
+                settings.monitoredApps[idx].customPolicyName = pol
+            }
+            ConfigStore.save(settings)
+            return CLIExecutionResult(exitCode: 0, output: "已为 \(settings.monitoredApps[idx].name) 设置独立代理 \(host):\(port)")
+
         case "all":
+            _ = ConfigBackup.snapshot(
+                reason: "fix all",
+                paths: [ConfigStore.configURL, ConfigBackup.claudeSettingsURL()]
+            )
             var logs: [String] = []
             if !settings.killSwitchEnabled {
                 settings.killSwitchEnabled = true
@@ -457,16 +979,425 @@ enum CLIRunner {
         }
     }
 
-    static func runRulesCommand(args: [String]) -> CLIExecutionResult {
+    // MARK: - One-Click Claude Anti-Ban Onboarding
+
+    struct ClaudeSetupOutcome {
+        let exitCode: Int32
+        let text: String
+        let markdown: String
+        let structured: [String: Any]
+    }
+
+    static func runSetupCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        guard let target = args.first?.lowercased(), target == "claude" else {
+            return CLIExecutionResult(
+                exitCode: 1,
+                output: "用法: ai-netguard setup claude [--policy <节点名>] [--countries JP] [--action freeze|terminate|alert] [--dry-run] [--yes] [--force] [--json] [--no-probe]"
+            )
+        }
+        let rest = Array(args.dropFirst())
+        let asJSON = rest.contains("--json")
+        let dryRun = rest.contains("--dry-run")
+        let force = rest.contains("--force")
+        let noProbe = rest.contains("--no-probe")
+        let policy = value(after: "--policy", in: rest)
+        let countries = value(after: "--countries", in: rest)
+        let actionStr = value(after: "--action", in: rest)
+
+        let outcome = executeClaudeSetup(
+            policy: policy,
+            countries: countries,
+            killSwitchAction: actionStr,
+            dryRun: dryRun,
+            force: force,
+            probeExit: !noProbe,
+            style: style
+        )
+        return CLIExecutionResult(
+            exitCode: outcome.exitCode,
+            output: asJSON ? prettyJSON(outcome.structured) : outcome.text
+        )
+    }
+
+    static func executeClaudeSetup(
+        policy: String?,
+        countries: String?,
+        killSwitchAction: String?,
+        dryRun: Bool,
+        force: Bool,
+        probeExit: Bool,
+        style: TerminalStyle = .plain()
+    ) -> ClaudeSetupOutcome {
+        var settings = ConfigStore.load()
+        let health = SystemCollectors.collectTunnelHealth(settings: settings)
+        var exitProbe: ExitProbeResult? = nil
+        var quality: ExitIPQuality? = nil
+
+        if probeExit && health.proxyPortOpen {
+            exitProbe = SystemCollectors.probeExitIP(
+                targetName: "Claude",
+                url: "https://claude.ai/cdn-cgi/trace",
+                proxyHost: health.detectedProxyHost,
+                proxyPort: health.detectedProxyPort,
+                expectedIP: settings.expectedExitIP,
+                expectedCountry: settings.expectedExitCountry
+            )
+            quality = SystemCollectors.probeExitIPQuality(
+                proxyHost: health.detectedProxyHost,
+                proxyPort: health.detectedProxyPort
+            )
+        }
+
+        let resolvedAction: KillSwitchAction = {
+            switch killSwitchAction?.lowercased() {
+            case "terminate", "sigterm", "kill": return .terminateSIGTERM
+            case "alert", "alertonly": return .alertOnly
+            case "freeze", "sigstop": return .freezeSIGSTOP
+            default: return settings.killSwitchEnabled ? settings.killSwitchAction : .freezeSIGSTOP
+            }
+        }()
+
+        let probedIP = quality?.ip ?? exitProbe?.ip ?? ""
+        let probedCountry = (quality?.country.isEmpty == false ? quality?.country : exitProbe?.country) ?? ""
+        let effectiveCountry = (countries?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (probedCountry.isEmpty ? "JP" : probedCountry)
+
+        let unsupported = quality?.isUnsupportedForClaude ?? false
+        let datacenter = quality?.isHostingDatacenter ?? false
+        let detectedProxyApp = RuleGenerator.detectedAnyProxyApp()
+        let suggestedFormat: String = {
+            let src = "\(health.detectedProxySource) \(detectedProxyApp?.name ?? "")".lowercased()
+            if src.contains("clash") || src.contains("stash") || src.contains("mihomo") { return "clash" }
+            if src.contains("surge") { return "surge" }
+            if src.contains("quantumult") { return "quantumultx" }
+            if src.contains("loon") { return "loon" }
+            if src.contains("surfboard") { return "surfboard" }
+            if src.contains("sing") || src.contains("hiddify") || src.contains("v2ray") || src.contains("nekobox") { return "singbox" }
+            return "shadowrocket"
+        }()
+
+        let policyLabel = (policy?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "PROXY"
+        let recommendedRuleCmd = "ai-netguard rules --format \(suggestedFormat) --policy \"\(policyLabel)\" --services claude,openai,cursor,gemini"
+
+        var appliedSteps: [String] = []
+        var warnings: [String] = []
+        if let hint = quality?.riskHint {
+            warnings.append(hint)
+        } else if !health.proxyPortOpen {
+            warnings.append("本地代理端口 \(health.detectedProxyHost):\(health.detectedProxyPort) 当前未在线，无法校验当前出口是否为静态 ISP IP。")
+        }
+
+        if unsupported && !force && !dryRun {
+            let msg = "当前出口地区 \(probedCountry) 不受 Claude 支持，已中止写入基准 IP。请先在代理客户端切换至美/日/英/新静态 ISP 节点后重试（或附加 --force 强制跳过）。"
+            let card = TerminalUI.renderCard(
+                title: "Claude 防封引导 — 地区风险拦截",
+                rightBadge: style.boldRed("✖ 已拦截"),
+                lines: [
+                    "\(style.dim("当前出口:")) \(probedIP.isEmpty ? "-" : probedIP) (\(probedCountry))  ·  \(quality?.verdict ?? "不支持地区")",
+                    msg,
+                    "建议步骤: 在代理客户端切换静态住宅/ISP 节点后，重新运行 `ai-netguard setup claude`。"
+                ],
+                width: style.cardWidth,
+                tone: .red,
+                style: style
+            )
+            let md = "### Claude Anti-Ban Setup — Blocked\n\n- **Exit:** `\(probedIP)` (\(probedCountry))\n- **Reason:** \(msg)"
+            let structured: [String: Any] = [
+                "dryRun": false,
+                "applied": false,
+                "blockedReason": msg,
+                "exitIP": probedIP,
+                "exitCountry": probedCountry,
+                "ispQuality": quality.map {
+                    [
+                        "isp": $0.isp, "org": $0.org, "asn": $0.asn,
+                        "isDatacenter": $0.isHostingDatacenter,
+                        "isUnsupported": $0.isUnsupportedForClaude,
+                        "verdict": $0.verdict
+                    ] as [String: Any]
+                } as Any,
+                "recommendedRuleCommand": recommendedRuleCmd
+            ]
+            return ClaudeSetupOutcome(exitCode: 2, text: card, markdown: md, structured: structured)
+        }
+
+        if !dryRun {
+            _ = ConfigBackup.snapshot(
+                reason: "setup claude",
+                paths: [ConfigStore.configURL, ConfigBackup.claudeSettingsURL()]
+            )
+
+            if !health.proxyPortOpen && !settings.autoDetectProxy {
+                settings.autoDetectProxy = true
+                appliedSteps.append("已开启自动识别本地/系统代理端口")
+            }
+
+            settings.killSwitchEnabled = true
+            settings.killSwitchAction = resolvedAction
+            settings.killSwitchOnExitIPDrift = true
+            if settings.exitProbeIntervalSeconds > 10 {
+                settings.exitProbeIntervalSeconds = 10
+            }
+            appliedSteps.append("已开启断网防漏保护（\(resolvedAction.shortLabel)）与出口 IP 漂移联动（每 \(Int(settings.exitProbeIntervalSeconds))s 探测）")
+
+            if let claudeIdx = settings.monitoredApps.firstIndex(where: { $0.id == "claude" }) {
+                settings.monitoredApps[claudeIdx].enabled = true
+                settings.monitoredApps[claudeIdx].isPriority = true
+                settings.monitoredApps[claudeIdx].requireExplicitProxy = true
+                settings.monitoredApps[claudeIdx].protectWithKillSwitch = true
+                settings.monitoredApps[claudeIdx].freezeOnExitIPChange = true
+                settings.monitoredApps[claudeIdx].expectedCountries = effectiveCountry
+                if let policy, !policy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    settings.monitoredApps[claudeIdx].customPolicyName = policy.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            appliedSteps.append("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP) + 允许国家 [\(effectiveCountry)]")
+
+            if !probedIP.isEmpty {
+                settings.expectedExitIP = probedIP
+                settings.expectedExitCountry = probedCountry.isEmpty ? effectiveCountry : probedCountry
+                appliedSteps.append("已锁定基准静态出口: \(settings.expectedExitIP) (\(settings.expectedExitCountry))")
+            }
+
+            switch ConfigStore.toggleClaudeCLIProxyLock(
+                enable: true,
+                host: health.detectedProxyHost,
+                port: health.detectedProxyPort
+            ) {
+            case .success(let msg):
+                appliedSteps.append(msg)
+            case .failure(let err):
+                warnings.append("Claude CLI 代理死绑失败: \(err.localizedDescription)")
+            }
+
+            ConfigStore.save(settings)
+        } else {
+            appliedSteps = [
+                "将开启断网保护（\(resolvedAction.shortLabel)）+ 出口 IP 漂移联动",
+                "将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP) + 允许国家 [\(effectiveCountry)]",
+                probedIP.isEmpty ? "若代理在线，将锁定当前静态出口 IP 为基准" : "将锁定基准出口 IP: \(probedIP) (\(probedCountry))",
+                "将死绑 ~/.claude/settings.json 至 \(health.detectedProxyHost):\(health.detectedProxyPort)"
+            ]
+        }
+
+        let afterReport = collectAuditPayload(probeExit: false, cachedProbe: exitProbe).report
+        let afterGrade = TerminalUI.gradeFor(score: afterReport.score)
+
+        let ispLine: String
+        if let q = quality {
+            let ispDesc = [q.isp, q.asn].filter { !$0.isEmpty }.joined(separator: " ")
+            let badge = q.isUnsupportedForClaude ? style.red("✖ \(q.verdict)")
+                : (q.isHostingDatacenter ? style.amber("▲ \(q.verdict)") : style.green("✓ \(q.verdict)"))
+            ispLine = "\(q.ip) (\(q.country)\(q.city.isEmpty ? "" : "/\(q.city)")) · \(ispDesc.isEmpty ? "未知运营商" : ispDesc)  \(badge)"
+        } else if !probedIP.isEmpty {
+            ispLine = "\(probedIP) (\(probedCountry))  " + style.dim("(未获取 ASN 详情)")
+        } else {
+            ispLine = style.amber("尚未探测到外网出口（请先启动代理软件并保持端口在线）")
+        }
+
+        var cardLines: [String] = [
+            "\(style.dim("当前出口:"))  \(ispLine)",
+            "\(style.dim("代理通道:"))  \(health.detectedProxySource) (\(health.detectedProxyHost):\(health.detectedProxyPort))",
+            ""
+        ]
+        if !warnings.isEmpty {
+            for w in warnings {
+                cardLines.append(style.amber("⚠ \(w)"))
+            }
+            cardLines.append("")
+        }
+        cardLines.append(style.bold(dryRun ? "计划执行的防封配置:" : "已完成的防封配置:"))
+        for step in appliedSteps {
+            cardLines.append("  \(style.green("✓")) \(step)")
+        }
+        cardLines.append("")
+        cardLines.append("\(style.dim("当前体检:"))  \(style.bold("\(afterReport.score)/100 (Grade \(afterGrade.letter))"))")
+        cardLines.append("\(style.dim("分流规则:"))  \(style.brand(recommendedRuleCmd))")
+        if !dryRun {
+            cardLines.append("\(style.dim("回滚命令:"))  ai-netguard fix undo")
+        }
+
+        let badge = dryRun ? style.amber("Dry-Run 预览") : (datacenter ? style.amber("已启用 · 建议换 ISP 节点") : style.boldGreen("已就绪 ✓"))
+        let card = TerminalUI.renderCard(
+            title: "Claude 防封网络环境一键配置",
+            rightBadge: badge,
+            lines: cardLines,
+            width: style.cardWidth,
+            tone: (datacenter || unsupported) ? .amber : .green,
+            style: style
+        )
+
+        var mdLines: [String] = [
+            "### Claude Anti-Ban Setup (\(dryRun ? "Dry-Run Preview" : "Applied"))",
+            "",
+            "- **Exit IP:** `\(probedIP.isEmpty ? "unknown" : probedIP)` (`\(probedCountry.isEmpty ? "-" : probedCountry)`)",
+            "- **ISP / Quality:** \(quality.map { "\($0.verdict) (\([$0.isp, $0.asn].filter { !$0.isEmpty }.joined(separator: " ")))" } ?? "not probed")",
+            "- **Audit Score:** **\(afterReport.score)/100 (Grade \(afterGrade.letter))**",
+            ""
+        ]
+        if !warnings.isEmpty {
+            mdLines.append("**Warnings:**")
+            for w in warnings { mdLines.append("- \(w)") }
+            mdLines.append("")
+        }
+        mdLines.append("**\(dryRun ? "Planned actions" : "Applied actions"):**")
+        for s in appliedSteps { mdLines.append("- \(s)") }
+        mdLines.append("")
+        mdLines.append("**Next step (generate client split rules):** `\(recommendedRuleCmd)`")
+
+        let structured: [String: Any] = [
+            "dryRun": dryRun,
+            "applied": !dryRun,
+            "auditScore": afterReport.score,
+            "auditGrade": afterGrade.letter,
+            "proxy": [
+                "source": health.detectedProxySource,
+                "host": health.detectedProxyHost,
+                "port": health.detectedProxyPort,
+                "portOpen": health.proxyPortOpen
+            ],
+            "exitIP": probedIP,
+            "exitCountry": probedCountry,
+            "ispQuality": quality.map {
+                [
+                    "isp": $0.isp, "org": $0.org, "asn": $0.asn,
+                    "city": $0.city,
+                    "isDatacenter": $0.isHostingDatacenter,
+                    "isUnsupported": $0.isUnsupportedForClaude,
+                    "verdict": $0.verdict,
+                    "riskHint": $0.riskHint ?? ""
+                ] as [String: Any]
+            } as Any,
+            "appliedSteps": appliedSteps,
+            "warnings": warnings,
+            "recommendedRuleCommand": recommendedRuleCmd,
+            "questionsForUser": [
+                "Confirm whether your proxy client has a dedicated static residential/ISP node for Claude (and its exact node/policy name).",
+                "Ask whether other apps like Antigravity or Cursor need a different exit region/node (for example US) via split rules."
+            ]
+        ]
+
+        return ClaudeSetupOutcome(
+            exitCode: 0,
+            text: card,
+            markdown: mdLines.joined(separator: "\n"),
+            structured: structured
+        )
+    }
+
+    // MARK: - MCP Subcommand (stdio loop / install / config)
+
+    private static func runMCPSubcommand(args: [String], style: TerminalStyle) -> Int32 {
+        guard let sub = args.first else {
+            MCPServer.runStdioLoop()
+            return 0
+        }
+        switch sub {
+        case "config":
+            let client = value(after: "--client", in: Array(args.dropFirst())) ?? "generic"
+            if client == "claude" {
+                print(AgentPromptBuilder.claudeMCPAddCommand())
+            } else {
+                print(AgentPromptBuilder.mcpJSONSnippet())
+            }
+            return 0
+        case "install":
+            let res = runMCPInstallCommand(args: Array(args.dropFirst()), style: style)
+            print(res.output)
+            return res.exitCode
+        default:
+            fputs("未知 mcp 子命令: \(sub)（支持 ai-netguard mcp | ai-netguard mcp install --client claude|cursor|antigravity | ai-netguard mcp config）\n", stderr)
+            return 1
+        }
+    }
+
+    static func runMCPInstallCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        let clientRaw = (value(after: "--client", in: args) ?? "claude").lowercased()
+        let dryRun = args.contains("--dry-run")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+
+        let targetURL: URL
+        let clientName: String
+        switch clientRaw {
+        case "claude", "claude-code":
+            clientName = "Claude Code"
+            targetURL = home.appendingPathComponent(".claude.json")
+        case "cursor":
+            clientName = "Cursor"
+            targetURL = home.appendingPathComponent(".cursor/mcp.json")
+        case "antigravity", "agy":
+            clientName = "Antigravity"
+            targetURL = home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
+        default:
+            return CLIExecutionResult(exitCode: 1, output: "不支持的 --client: \(clientRaw)（可选: claude | cursor | antigravity）")
+        }
+
+        let exePath = AgentPromptBuilder.resolvedExecutablePath
+        let entry: [String: Any] = [
+            "command": exePath,
+            "args": ["mcp"]
+        ]
+
+        var root: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: targetURL.path),
+           let raw = try? Data(contentsOf: targetURL),
+           let existing = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+            root = existing
+        }
+        var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
+        servers["ai-netguard"] = entry
+        root["mcpServers"] = servers
+
+        guard let outData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            return CLIExecutionResult(exitCode: 1, output: "序列化 MCP 配置 JSON 失败")
+        }
+
+        if dryRun {
+            let previewObj: [String: Any] = ["mcpServers": ["ai-netguard": entry]]
+            let preview = prettyJSON(previewObj)
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: "Dry-Run（未写入）→ 目标文件: \(ConfigBackup.shortenHome(targetURL.path))\n即将写入/合并 `mcpServers.ai-netguard` 节点（其余 \(max(0, servers.count - 1)) 个已有 MCP 配置将原样保留）：\n\(preview)"
+            )
+        }
+
+        _ = ConfigBackup.snapshot(reason: "mcp install \(clientRaw)", paths: [targetURL])
+        do {
+            try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try outData.write(to: targetURL, options: .atomic)
+            let msg = TerminalUI.renderCard(
+                title: "已安装 AI NetGuard MCP Server",
+                rightBadge: style.green("✓ \(clientName)"),
+                lines: [
+                    "\(style.dim("配置文件:")) \(ConfigBackup.shortenHome(targetURL.path))",
+                    "\(style.dim("启动命令:")) \(exePath) mcp",
+                    "\(style.dim("撤销变更:")) ai-netguard fix undo"
+                ],
+                width: style.cardWidth,
+                tone: .green,
+                style: style
+            )
+            return CLIExecutionResult(exitCode: 0, output: msg)
+        } catch {
+            return CLIExecutionResult(exitCode: 1, output: "写入失败: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Rules & Dry-Run Output
+
+    static func runRulesCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
         let formatStr = (value(after: "--format", in: args) ?? "shadowrocket").lowercased()
         let format: RuleClientFormat
         switch formatStr {
         case "shadowrocket", "sr": format = .shadowrocket
-        case "clash", "mihomo": format = .clash
+        case "clash", "mihomo", "flclash", "stash": format = .clash
         case "surge": format = .surge
         case "quantumultx", "quanx", "qx": format = .quantumultX
+        case "loon": format = .loon
+        case "surfboard": format = .surfboard
+        case "singbox", "sing-box", "v2ray", "hiddify": format = .singBox
         default:
-            return CLIExecutionResult(exitCode: 1, output: "未知格式: \(formatStr)（支持 shadowrocket | clash | surge | quantumultx）")
+            return CLIExecutionResult(exitCode: 1, output: "未知格式: \(formatStr)（支持 shadowrocket | clash | surge | quantumultx | loon | surfboard | singbox）")
         }
 
         let policy = value(after: "--policy", in: args) ?? "PROXY"
@@ -484,14 +1415,35 @@ enum CLIRunner {
         }
         if services.isEmpty { services = [.claude, .openai, .cursor] }
 
-        let generated = RuleGenerator.generate(format: format, services: services, policyName: policy)
+        var perServicePolicies: [RuleServiceGroup: String] = [:]
+        if let rawPairs = value(after: "--service-policy", in: args) {
+            for pair in rawPairs.split(separator: ",") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { continue }
+                let k = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = kv[1].trimmingCharacters(in: .whitespaces)
+                if let svc = parseServiceGroup(k) {
+                    perServicePolicies[svc] = v
+                }
+            }
+        }
+
+        let generated = RuleGenerator.generate(
+            format: format,
+            services: services,
+            policyName: policy,
+            perServicePolicies: perServicePolicies
+        )
         if let outPath = value(after: "--out", in: args) {
             let expanded = (outPath as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try generated.write(to: url, atomically: true, encoding: .utf8)
-                return CLIExecutionResult(exitCode: 0, output: "已生成 \(format.rawValue) 规则至 \(url.path)（\(generated.count) 字符）")
+                return CLIExecutionResult(
+                    exitCode: 0,
+                    output: "  " + style.green("✓") + " 已生成 \(format.rawValue) 规则至 \(url.path)（\(generated.count) 字符）"
+                )
             } catch {
                 return CLIExecutionResult(exitCode: 1, output: "写入失败: \(error.localizedDescription)")
             }
@@ -499,7 +1451,7 @@ enum CLIRunner {
         return CLIExecutionResult(exitCode: 0, output: generated)
     }
 
-    static func dryRunOutput(asJSON: Bool) -> CLIExecutionResult {
+    static func dryRunOutput(asJSON: Bool, style: TerminalStyle = .auto()) -> CLIExecutionResult {
         let settings = ConfigStore.load()
         let health = SystemCollectors.collectTunnelHealth(settings: settings)
         let report = HealthAuditEngine.runKillSwitchDryRun(settings: settings, tunnelHealth: health)
@@ -512,16 +1464,38 @@ enum CLIRunner {
             ]
             return CLIExecutionResult(exitCode: report.overallPassed ? 0 : 1, output: prettyJSON(obj))
         }
-        var lines: [String] = ["Kill Switch 沙盒演练结果: \(report.overallPassed ? "通过" : "异常")"]
+
+        var lines: [String] = []
         for step in report.steps {
-            lines.append("[\(step.passed ? "PASS" : "FAIL")] \(step.title) - \(step.detail)")
+            let mark = step.passed ? style.green("✓ PASS") : style.red("✖ FAIL")
+            lines.append("\(mark)  \(style.bold(step.title))")
+            lines.append("        \(step.detail)")
         }
-        return CLIExecutionResult(exitCode: report.overallPassed ? 0 : 1, output: lines.joined(separator: "\n"))
+        let card = TerminalUI.renderCard(
+            title: "Kill Switch 沙盒演练",
+            rightBadge: report.overallPassed ? style.boldGreen("全部通过") : style.boldRed("存在异常"),
+            lines: lines,
+            width: style.cardWidth,
+            tone: report.overallPassed ? .green : .red,
+            style: style
+        )
+        return CLIExecutionResult(exitCode: report.overallPassed ? 0 : 1, output: card)
     }
 
     private static func value(after flag: String, in args: [String]) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
         return args[idx + 1]
+    }
+
+    static func parseServiceGroup(_ key: String) -> RuleServiceGroup? {
+        switch key.lowercased() {
+        case "claude", "anthropic": return .claude
+        case "openai", "chatgpt": return .openai
+        case "cursor": return .cursor
+        case "grok", "xai": return .grok
+        case "gemini", "antigravity": return .gemini
+        default: return nil
+        }
     }
 
     static func prettyJSON(_ object: Any) -> String {
@@ -533,25 +1507,35 @@ enum CLIRunner {
         return str
     }
 
-    private static func helpText() -> String {
-        """
-        AI NetGuard CLI & MCP Server (\(version))
-
-        用法:
-          ai-netguard install-cli [--dir ~/.local/bin]        创建命令行软链到 PATH
-          ai-netguard status [--json] [--no-probe]           查看代理、隧道、AI 进程连接状态
-          ai-netguard audit [--json] [--no-probe]            运行 6 项安全体检与获取修复指引
-          ai-netguard fix kill-switch --on|--off [--action freeze|terminate|alert] [--ip-drift-on|--ip-drift-off]
-          ai-netguard fix ip-lock --app ID --on|--off         按应用开启/关闭出口 IP 变动自动断网锁
-          ai-netguard fix claude-cli [--host IP] [--port PORT] [--unbind]
-          ai-netguard fix lock-exit                          锁定当前出口 IP/国家为基准
-          ai-netguard fix proxy --auto | --host IP --port PORT
-          ai-netguard fix geo --app ID [--countries JP] [--ip-prefix PREFIX]
-          ai-netguard fix all                                一键应用安全推荐修复项
-          ai-netguard rules [--format shadowrocket|clash|surge|quantumultx] [--policy PROXY] [--services claude,openai,cursor] [--out FILE]
-          ai-netguard dry-run [--json]                       运行无破坏断网保护沙盒演练
-          ai-netguard mcp-config [--client claude|generic]   输出 MCP Server 接入命令或 JSON
-          ai-netguard mcp                                    启动 stdio MCP Server (JSON-RPC 2.0)
-        """
+    private static func helpText(style: TerminalStyle) -> String {
+        let rows: [[String]] = [
+            [style.brand("ai-netguard"), "进入全屏实时交互终端看板 (tui / watch)"],
+            [style.brand("ai-netguard setup claude"), "首次一键配置 Claude 防封环境（校验静态 ISP + 锁IP + 断网锁）"],
+            [style.brand("ai-netguard status"), "输出代理、隧道、AI 进程表格 [--json] [--no-probe]"],
+            [style.brand("ai-netguard audit"), "运行 6 项分级体检 [--fix [--yes|--dry-run]] [--json]"],
+            [style.brand("ai-netguard fix <目标>"), "修复项: kill-switch | ip-lock | app-proxy | claude-cli | lock-exit | proxy | geo | all"],
+            [style.brand("ai-netguard fix undo"), "撤销最近一次配置修改 [--list 查看历史]"],
+            [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--format ... --policy ... --service-policy ...]"],
+            [style.brand("ai-netguard dry-run"), "执行无破坏 3 步断网保护沙盒演练 [--json]"],
+            [style.brand("ai-netguard mcp install"), "一键注册 MCP 到 --client claude|cursor|antigravity [--dry-run]"],
+            [style.brand("ai-netguard mcp"), "启动 stdio MCP Server (JSON-RPC 2025-03-26)"]
+        ]
+        let card = TerminalUI.renderCard(
+            title: "AI NetGuard CLI & MCP Server v\(version)",
+            rightBadge: style.muted("全局参数: --color / --no-color"),
+            lines: [
+                "通过 \(style.brand("ai-netguard install-cli")) 安装到 ~/.local/bin/ai-netguard",
+                "所有 `fix` / `audit --fix` / `mcp install` 在修改配置前均会自动备份并支持 `fix undo` 还原。"
+            ],
+            width: style.cardWidth,
+            tone: .brand,
+            style: style
+        )
+        let table = TerminalUI.renderTable(
+            columns: [.init("命令"), .init("说明")],
+            rows: rows,
+            style: style
+        )
+        return card + "\n\n" + table
     }
 }
