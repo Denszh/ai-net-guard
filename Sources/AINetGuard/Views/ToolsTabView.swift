@@ -82,14 +82,34 @@ struct ToolsTabView: View {
 
                     Spacer()
 
-                    Button("重新体检") {
-                        auditFeedback = nil
-                        Task {
-                            await engine.refreshSample()
-                            await engine.runHealthAudit()
+                    VStack(spacing: 4) {
+                        Button("重新体检") {
+                            auditFeedback = nil
+                            Task {
+                                await engine.refreshSample()
+                                await engine.runHealthAudit()
+                            }
+                        }
+                        .controlSize(.small)
+
+                        if let report, score < 100 {
+                            Button {
+                                let prompt = AgentPromptBuilder.auditFixPrompt(
+                                    report: report,
+                                    health: engine.tunnelHealth,
+                                    settings: engine.settings
+                                )
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(prompt, forType: .string)
+                                auditFeedback = "已复制 Agent 安装与修复指令，粘贴给 Claude / Cursor 即可自动修复"
+                            } label: {
+                                Label("Agent 修复", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.tunnel)
+                            .controlSize(.mini)
                         }
                     }
-                    .controlSize(.small)
                 }
                 .padding(10)
                 .liquidGlassCard(accent: scoreColor, tint: scoreColor.opacity(0.07), cornerRadius: 11)
@@ -147,6 +167,20 @@ struct ToolsTabView: View {
 
                                 if item.fixTitle != nil || item.secondaryTitle != nil {
                                     HStack(spacing: 6) {
+                                        Button {
+                                            let prompt = AgentPromptBuilder.singleItemFixPrompt(
+                                                item: item,
+                                                health: engine.tunnelHealth
+                                            )
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(prompt, forType: .string)
+                                            auditFeedback = "已复制「\(item.title)」的 Agent 修复指令"
+                                        } label: {
+                                            Label("复制给 Agent", systemImage: "sparkles")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+
                                         Spacer()
                                         if let secTitle = item.secondaryTitle, let secAction = item.secondaryAction {
                                             Button(secTitle) {
@@ -423,6 +457,22 @@ struct ToolsTabView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
                             }
+
+                            Button {
+                                let prompt = AgentPromptBuilder.ruleApplyPrompt(
+                                    format: ruleFormat,
+                                    policyName: policyName,
+                                    services: selectedServices,
+                                    exportedPath: lastExportedURL?.path
+                                )
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(prompt, forType: .string)
+                                ruleFeedback = "已复制 Agent 配置规则指令"
+                            } label: {
+                                Label("复制给 Agent", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
 
                             Spacer()
 

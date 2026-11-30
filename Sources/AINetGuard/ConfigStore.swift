@@ -19,6 +19,11 @@ enum ConfigStore {
         appSupportDir.appendingPathComponent("config.json")
     }
 
+    static func configModificationDate() -> Date? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: configURL.path)
+        return attrs?[.modificationDate] as? Date
+    }
+
     static var launchAgentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")

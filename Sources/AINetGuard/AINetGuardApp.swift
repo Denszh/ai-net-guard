@@ -26,13 +26,9 @@ enum AINetGuardEntryPoint {
     @MainActor
     static func main() {
         let args = CommandLine.arguments
-        if args.contains("--self-test") {
-            let ok = SelfTest.runAllTests()
-            exit(ok ? 0 : 1)
-        }
-        if args.contains("--dump-snapshot") {
-            SelfTest.runLiveSnapshotDump()
-            exit(0)
+        if CLIRunner.shouldHandle(arguments: args) {
+            let code = CLIRunner.run(arguments: args)
+            exit(code)
         }
 
         let app = NSApplication.shared

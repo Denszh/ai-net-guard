@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Identifiable {
@@ -6,6 +7,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case killSwitch = "断网保护"
     case proxy = "代理出口"
     case apps = "监控应用"
+    case cliMcp = "CLI / MCP"
     case general = "通用数据"
 
     var id: String { rawValue }
@@ -17,6 +19,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .killSwitch: return "lock.shield"
         case .proxy: return "network"
         case .apps: return "square.grid.2x2"
+        case .cliMcp: return "terminal"
         case .general: return "gearshape"
         }
     }
@@ -136,6 +139,8 @@ struct SettingsSectionsContent: View {
     @State private var customPattern: String = ""
     @State private var launchAtLogin: Bool = ConfigStore.isLaunchAtLoginEnabled()
     @State private var cliLockFeedback: String? = nil
+    @State private var cliInstallFeedback: String? = nil
+    @State private var isCLIInstalled: Bool = AgentPromptBuilder.isCLIInstalled()
     @State private var statsClearedFeedback: Bool = false
     @State private var expandedGeoAppId: String? = nil
 
@@ -159,6 +164,9 @@ struct SettingsSectionsContent: View {
                     addAppSection
                 }
                 .id(SettingsSection.apps)
+            }
+            if onlySection == nil || onlySection == .cliMcp {
+                cliMcpSection.id(SettingsSection.cliMcp)
             }
             if onlySection == nil || onlySection == .general {
                 behaviorSection.id(SettingsSection.general)
@@ -591,6 +599,103 @@ struct SettingsSectionsContent: View {
         }
         .padding(10)
         .liquidGlassCard(cornerRadius: 11)
+    }
+
+    private var cliMcpSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("命令行工具 (CLI)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Text(isCLIInstalled ? "已安装 ~/.local/bin/ai-netguard" : "未安装软链")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(isCLIInstalled ? palette.safe : palette.warning)
+                }
+
+                Text("支持 audit / fix / status / rules / dry-run，修改配置后状态栏 3 秒内自动热更新。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textSecondary)
+
+                HStack(spacing: 8) {
+                    Button(isCLIInstalled ? "更新 CLI 软链" : "一键安装 CLI") {
+                        switch AgentPromptBuilder.installCLI() {
+                        case .success(let msg):
+                            isCLIInstalled = AgentPromptBuilder.isCLIInstalled()
+                            cliInstallFeedback = msg
+                        case .failure(let err):
+                            cliInstallFeedback = "安装失败: \(err.localizedDescription)"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.safe)
+                    .controlSize(.small)
+
+                    Button("复制安装命令") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("\"\(AgentPromptBuilder.resolvedExecutablePath)\" install-cli", forType: .string)
+                        cliInstallFeedback = "已复制 CLI 安装命令"
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .liquidGlassCard(cornerRadius: 11)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("MCP Server (stdio JSON-RPC)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Text("7 个内置工具")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.tunnel)
+                }
+
+                Text("提供 get_network_status、run_health_audit、apply_fix、generate_proxy_rules 等工具供 Claude Code / Cursor / Antigravity 直接调用。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textSecondary)
+
+                HStack(spacing: 6) {
+                    Button("复制 Claude Code 命令") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentPromptBuilder.claudeMCPAddCommand(), forType: .string)
+                        cliInstallFeedback = "已复制 `claude mcp add` 命令"
+                    }
+                    .controlSize(.small)
+
+                    Button("复制 MCP JSON") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentPromptBuilder.mcpJSONSnippet(), forType: .string)
+                        cliInstallFeedback = "已复制 MCP JSON 配置"
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentPromptBuilder.agentBootstrapPrompt(), forType: .string)
+                        cliInstallFeedback = "已复制「Agent 一键配置与体检修复」提示词"
+                    } label: {
+                        Label("复制给 Agent 一键配置", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.tunnel)
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .liquidGlassCard(cornerRadius: 11)
+
+            if let cliInstallFeedback {
+                Text(cliInstallFeedback)
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.safe)
+            }
+        }
     }
 
     private var behaviorSection: some View {

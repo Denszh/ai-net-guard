@@ -33,6 +33,7 @@ final class MonitorEngine: ObservableObject {
     private var sessionMap: [String: NetworkSessionRecord] = [:]
     private var lastAlertCooldown: [String: Date] = [:]
     private var wasProxyOpen: Bool = false
+    private var lastKnownConfigModDate: Date?
 
     private var fastTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
@@ -40,6 +41,7 @@ final class MonitorEngine: ObservableObject {
 
     init(startLoops: Bool = true) {
         self.settings = ConfigStore.load()
+        self.lastKnownConfigModDate = ConfigStore.configModificationDate()
         MonitorEngine.activeShared = self
         if startLoops {
             requestNotificationPermissionIfNeeded()
@@ -122,6 +124,7 @@ final class MonitorEngine: ObservableObject {
 
         settings = newSettings
         ConfigStore.save(newSettings)
+        lastKnownConfigModDate = ConfigStore.configModificationDate()
 
         if modeChanged {
             syncGlobeSpinner()
@@ -145,6 +148,19 @@ final class MonitorEngine: ObservableObject {
     }
 
     func refreshSample() async {
+        var didHotReloadConfig = false
+        if let diskModDate = ConfigStore.configModificationDate(),
+           diskModDate > (lastKnownConfigModDate ?? .distantPast) {
+            let reloaded = ConfigStore.load()
+            lastKnownConfigModDate = diskModDate
+            if reloaded != settings {
+                let modeChanged = reloaded.menuBarDisplayMode != settings.menuBarDisplayMode
+                settings = reloaded
+                if modeChanged { syncGlobeSpinner() }
+                didHotReloadConfig = true
+            }
+        }
+
         let currentSettings = settings
         let sampleTime = Date()
 
@@ -430,7 +446,12 @@ final class MonitorEngine: ObservableObject {
             prependAlerts(detectedAlerts)
         }
 
-        if healthReport == nil {
+        if didHotReloadConfig {
+            Task {
+                await runExitProbes()
+                await runHealthAudit()
+            }
+        } else if healthReport == nil {
             await runHealthAudit()
         }
 

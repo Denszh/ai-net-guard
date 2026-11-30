@@ -1,0 +1,258 @@
+import Foundation
+
+enum AgentPromptBuilder {
+    static var resolvedExecutablePath: String {
+        let fm = FileManager.default
+        let systemBundle = "/Applications/AINetGuard.app/Contents/MacOS/AINetGuard"
+        if fm.isExecutableFile(atPath: systemBundle) {
+            return systemBundle
+        }
+        let userBundle = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/AINetGuard.app/Contents/MacOS/AINetGuard").path
+        if fm.isExecutableFile(atPath: userBundle) {
+            return userBundle
+        }
+        return Bundle.main.executablePath ?? systemBundle
+    }
+
+    static var cliInstallDir: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    static var cliSymlinkURL: URL {
+        cliInstallDir.appendingPathComponent("ai-netguard")
+    }
+
+    static func isCLIInstalled() -> Bool {
+        FileManager.default.isExecutableFile(atPath: cliSymlinkURL.path)
+    }
+
+    static func preferredCLICommand() -> String {
+        isCLIInstalled() ? "ai-netguard" : "\"\(resolvedExecutablePath)\""
+    }
+
+    static func installCLI(dir: URL = cliInstallDir) -> Result<String, Error> {
+        let fm = FileManager.default
+        let target = resolvedExecutablePath
+        let linkURL = dir.appendingPathComponent("ai-netguard")
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: linkURL.path) || (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
+                try fm.removeItem(at: linkURL)
+            }
+            try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: target)
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            let inPath = pathEnv.split(separator: ":").contains { String($0) == dir.path }
+            if inPath {
+                return .success("已安装 CLI 软链到 \(linkURL.path) → \(target)")
+            } else {
+                return .success("已安装 CLI 软链到 \(linkURL.path)（如终端找不到命令，请将 \(dir.path) 加入 PATH）")
+            }
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func mcpJSONSnippet() -> String {
+        let exe = resolvedExecutablePath
+        return """
+        {
+          "mcpServers": {
+            "ai-netguard": {
+              "command": "\(exe)",
+              "args": ["mcp"]
+            }
+          }
+        }
+        """
+    }
+
+    static func claudeMCPAddCommand() -> String {
+        "claude mcp add ai-netguard -- \"\(resolvedExecutablePath)\" mcp"
+    }
+
+    static func agentBootstrapPrompt() -> String {
+        let exe = resolvedExecutablePath
+        return """
+        请帮我配置 AI NetGuard 的 CLI 工具和 MCP Server，并完成一次网络防漏安全体检与修复：
+
+        1. 安装命令行工具软链（确保 ~/.local/bin 在 PATH 中）：
+        ```bash
+        "\(exe)" install-cli
+        ```
+        2. 如本机使用 Claude Code / Cursor，请接入 MCP Server：
+        ```bash
+        \(claudeMCPAddCommand())
+        ```
+        （或将以下配置写入 MCP 配置文件：`{"mcpServers":{"ai-netguard":{"command":"\(exe)","args":["mcp"]}}}`）
+        3. 运行体检查看当前状态与待修项：
+        ```bash
+        "\(exe)" audit --json
+        ```
+        4. 根据结果提示我或直接运行 `fix` 子命令完成修复，修改完成后再执行一次 `audit` 确认评分提升。
+        """
+    }
+
+    static func auditFixPrompt(
+        report: HealthAuditReport,
+        health: TunnelHealth,
+        settings: AppSettings
+    ) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let pendingItems = report.items.filter { !$0.passed || $0.points < $0.maxPoints }
+
+        var lines: [String] = []
+        lines.append("请作为我的 macOS 网络安全助手，使用 AI NetGuard CLI / MCP 帮我排查并修复以下防漏体检问题。")
+        lines.append("")
+        lines.append("当前状态：安全评分 \(report.score)/100，代理 \(health.detectedProxySource) (\(health.detectedProxyHost):\(health.detectedProxyPort)，\(health.proxyPortOpen ? "在线" : "离线"))。")
+
+        if !isCLIInstalled() {
+            lines.append("")
+            lines.append("【第 1 步：安装 AI NetGuard CLI 与可选 MCP】")
+            lines.append("```bash")
+            lines.append("\"\(exe)\" install-cli")
+            lines.append("# 如需为 Claude Code 接入 MCP Server：")
+            lines.append(claudeMCPAddCommand())
+            lines.append("```")
+        }
+
+        lines.append("")
+        lines.append("【待处理体检项】")
+        if pendingItems.isEmpty {
+            lines.append("- 当前 6 项体检已全部满分通过，可运行 `\(cmd) status` 复核实时状态。")
+        } else {
+            for item in pendingItems {
+                lines.append("- [\(item.points)/\(item.maxPoints)] \(item.title)：\(item.detail)")
+                if let g = item.guidance {
+                    lines.append("  建议操作：\(g)")
+                }
+            }
+        }
+
+        lines.append("")
+        lines.append("【可执行命令】")
+        lines.append("```bash")
+        lines.append("# 1) 查看结构化体检详情")
+        lines.append("\(cmd) audit --json")
+
+        var suggestedCmds: [String] = []
+        for item in pendingItems {
+            switch item.id {
+            case "proxy_port":
+                suggestedCmds.append("\(cmd) fix proxy --auto  # 或 --host 127.0.0.1 --port <你的代理端口>")
+            case "vpn_tun":
+                if let proxyApp = RuleGenerator.detectedAnyProxyApp() {
+                    suggestedCmds.append("open \"\(proxyApp.path)\"  # 请在客户端内开启 TUN / 增强模式")
+                } else {
+                    suggestedCmds.append("# 请确认已启动代理客户端并开启 TUN / 增强模式")
+                }
+            case "no_leaks":
+                if !settings.killSwitchEnabled {
+                    suggestedCmds.append("\(cmd) fix kill-switch --on --action freeze")
+                }
+                suggestedCmds.append("\(cmd) status --json  # 核查直连泄漏进程并导出分流规则")
+            case "exit_baseline":
+                suggestedCmds.append("\(cmd) fix lock-exit  # 将当前纯净出口 IP/地区锁定为基准")
+            case "cli_bound":
+                suggestedCmds.append("\(cmd) fix claude-cli  # 死绑 ~/.claude/settings.json 本地代理")
+            case "macos_firewall":
+                suggestedCmds.append("open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\"  # 开启系统防火墙")
+            default:
+                break
+            }
+        }
+        if suggestedCmds.isEmpty {
+            suggestedCmds.append("\(cmd) fix all")
+        }
+        lines.append("# 2) 按需执行修复（或运行 `\(cmd) fix all` 一键应用安全推荐项）")
+        lines.append(contentsOf: suggestedCmds)
+        lines.append("# 3) 复检验证")
+        lines.append("\(cmd) audit")
+        lines.append("```")
+        lines.append("说明：所有 `fix` 修改会写入 ~/Library/Application Support/AINetGuard/config.json，AI NetGuard 状态栏会在 3 秒内自动热加载生效。")
+
+        return lines.joined(separator: "\n")
+    }
+
+    static func singleItemFixPrompt(item: HealthCheckItem, health: TunnelHealth) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let fixCmd: String = {
+            switch item.id {
+            case "proxy_port": return "\(cmd) fix proxy --auto"
+            case "vpn_tun": return "\(cmd) status --json"
+            case "no_leaks": return "\(cmd) fix kill-switch --on --action freeze"
+            case "exit_baseline": return "\(cmd) fix lock-exit"
+            case "cli_bound": return "\(cmd) fix claude-cli"
+            case "macos_firewall": return "open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\""
+            default: return "\(cmd) audit"
+            }
+        }()
+
+        var lines: [String] = [
+            "请帮我修复 AI NetGuard 安全体检未达标项：【\(item.title)】（当前得分 \(item.points)/\(item.maxPoints)）",
+            "详情：\(item.detail)"
+        ]
+        if let guidance = item.guidance {
+            lines.append("指引：\(guidance)")
+        }
+        lines.append("当前代理：\(health.detectedProxyHost):\(health.detectedProxyPort)")
+        lines.append("```bash")
+        if !isCLIInstalled() {
+            lines.append("\"\(exe)\" install-cli")
+        }
+        lines.append(fixCmd)
+        lines.append("\(cmd) audit")
+        lines.append("```")
+        return lines.joined(separator: "\n")
+    }
+
+    static func ruleApplyPrompt(
+        format: RuleClientFormat,
+        policyName: String,
+        services: Set<RuleServiceGroup>,
+        exportedPath: String?
+    ) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let policy = policyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "PROXY"
+            : policyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formatArg: String = {
+            switch format {
+            case .shadowrocket: return "shadowrocket"
+            case .clash: return "clash"
+            case .surge: return "surge"
+            case .quantumultX: return "quantumultx"
+            }
+        }()
+        let serviceSlugs = services.map { group -> String in
+            switch group {
+            case .claude: return "claude"
+            case .openai: return "openai"
+            case .cursor: return "cursor"
+            case .grok: return "grok"
+            case .gemini: return "gemini"
+            }
+        }.sorted().joined(separator: ",")
+
+        let guide = RuleGenerator.guide(for: format)
+        var lines: [String] = [
+            "请帮我将 AI NetGuard 生成的 \(format.rawValue) 防漏规则应用到本机代理配置（策略/节点名：`\(policy)`）：",
+            "",
+            "```bash"
+        ]
+        if !isCLIInstalled() {
+            lines.append("\"\(exe)\" install-cli")
+        }
+        let targetFile = exportedPath ?? "~/Downloads/ai-netguard-\(formatArg).\(format.fileExtension)"
+        lines.append("\(cmd) rules --format \(formatArg) --policy \"\(policy)\" --services \(serviceSlugs) --out \"\(targetFile)\"")
+        lines.append(contentsOf: ["```", "", "客户端生效步骤："])
+        for (idx, step) in guide.steps.enumerated() {
+            lines.append("\(idx + 1). \(step)")
+        }
+        lines.append("完成后请运行 `\(cmd) audit` 验证是否已消除直连泄漏。")
+        return lines.joined(separator: "\n")
+    }
+}

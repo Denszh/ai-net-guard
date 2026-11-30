@@ -7,6 +7,7 @@ enum SelfTest {
         allPassed = runGeoFenceTests() && allPassed
         allPassed = runRuleGeneratorTests() && allPassed
         allPassed = runDryRunTests() && allPassed
+        allPassed = runCLIMCPTests() && allPassed
         return allPassed
     }
 
@@ -105,6 +106,95 @@ enum SelfTest {
         let step12Ok = report.steps.prefix(2).allSatisfy(\.passed)
         print("\(step12Ok ? "PASS" : "FAIL") [dryRun]: steps=\(report.steps.count) passed=\(report.steps.filter(\.passed).count)")
         return step12Ok
+    }
+
+    static func runCLIMCPTests() -> Bool {
+        var ok = true
+
+        let initResp = MCPServer.handleMessage(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [:]])
+        let initResult = initResp?["result"] as? [String: Any]
+        let serverInfo = initResult?["serverInfo"] as? [String: Any]
+        if (serverInfo?["name"] as? String) == "ai-netguard" {
+            print("PASS [mcp-initialize]: server=ai-netguard")
+        } else {
+            print("FAIL [mcp-initialize]")
+            ok = false
+        }
+
+        let listResp = MCPServer.handleMessage(["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:]])
+        let listResult = listResp?["result"] as? [String: Any]
+        let tools = (listResult?["tools"] as? [[String: Any]]) ?? []
+        let names = Set(tools.compactMap { $0["name"] as? String })
+        let expected: Set<String> = [
+            "get_network_status", "run_health_audit", "apply_fix",
+            "generate_proxy_rules", "run_kill_switch_dry_run",
+            "get_config", "get_traffic_stats"
+        ]
+        if expected.isSubset(of: names) {
+            print("PASS [mcp-tools-list]: count=\(names.count)")
+        } else {
+            print("FAIL [mcp-tools-list]: got \(names)")
+            ok = false
+        }
+
+        let ruleCall = MCPServer.handleMessage([
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": [
+                "name": "generate_proxy_rules",
+                "arguments": ["format": "shadowrocket", "policy": "PROXY", "services": "claude"]
+            ]
+        ])
+        let callRes = ruleCall?["result"] as? [String: Any]
+        let contentArr = (callRes?["content"] as? [[String: Any]]) ?? []
+        let ruleText = contentArr.first?["text"] as? String ?? ""
+        if ruleText.contains("claude.ai") && (callRes?["isError"] as? Bool) == false {
+            print("PASS [mcp-tool-rules]: \(ruleText.count) chars")
+        } else {
+            print("FAIL [mcp-tool-rules]")
+            ok = false
+        }
+
+        let cliMatch = CLIRunner.shouldHandle(arguments: ["AINetGuard", "audit", "--json"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "mcp"])
+            && !CLIRunner.shouldHandle(arguments: ["AINetGuard"])
+            && !CLIRunner.shouldHandle(arguments: ["AINetGuard", "-psn_0_12345"])
+        if cliMatch {
+            print("PASS [cli-dispatch]: ok")
+        } else {
+            print("FAIL [cli-dispatch]")
+            ok = false
+        }
+
+        let dummyReport = HealthAuditReport(
+            score: 80,
+            items: [
+                HealthCheckItem(
+                    id: "cli_bound",
+                    title: "Claude CLI 代理死绑防漏",
+                    detail: "未死绑",
+                    guidance: "运行 fix claude-cli",
+                    points: 0,
+                    maxPoints: 15,
+                    passed: false,
+                    fixTitle: "一键死绑 CLI",
+                    fixAction: .bindClaudeCLI,
+                    secondaryTitle: nil,
+                    secondaryAction: nil
+                )
+            ],
+            auditedAt: Date()
+        )
+        let prompt = AgentPromptBuilder.auditFixPrompt(report: dummyReport, health: TunnelHealth(), settings: ConfigStore.defaultSettings())
+        if prompt.contains("ai-netguard") && prompt.contains("fix claude-cli") {
+            print("PASS [agent-prompt]: \(prompt.count) chars")
+        } else {
+            print("FAIL [agent-prompt]")
+            ok = false
+        }
+
+        return ok
     }
 
     static func runLiveSnapshotDump() {

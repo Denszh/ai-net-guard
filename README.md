@@ -47,7 +47,7 @@ Claude、Antigravity、ChatGPT、Cursor、Windsurf、Grok 等桌面客户端与 
 
 ### 方式一：直接下载预编译版本（推荐，Apple Silicon）
 
-1. 前往 [**Releases 最新版本页面**](https://github.com/Denszh/ai-net-guard/releases/latest) 下载 `AINetGuard-v1.0.0-macos-arm64.zip`。
+1. 前往 [**Releases 最新版本页面**](https://github.com/Denszh/ai-net-guard/releases/latest) 下载最新的 `AINetGuard-v*-macos-arm64.zip` 压缩包（如 `AINetGuard-v1.1.0-macos-arm64.zip`）。
 2. 解压后将 `AINetGuard.app` 拖入 `/Applications`（或 `~/Applications`）目录。
 3. 由于发布包采用本地 Ad-hoc 签名、暂未经过 Apple Developer ID 公证，**首次打开前请在终端执行一次隔离属性清理**（或在「系统设置 → 隐私与安全性」中点击「仍要打开」）：
 
@@ -81,6 +81,57 @@ open ~/Applications/AINetGuard.app
 4. **配置单应用围栏与监控对象**：在「**设置 → 监控应用**」中可按应用独立开启置顶（⭐）、断网保护（🛡️）、严检显式代理（`严检`）或点击地球图标配置允许国家/IP 前缀（例如 `JP` 或 `!CN`），并可添加更多本机 `.app` 或 CLI 进程关键词。
 5. **体检与规则导出**：切换到「**工具**」分页可一键运行 6 项安全体检、生成并导出代理规则文件到 `~/Downloads`，或运行 Kill Switch 演练。
 6. **外观与图标定制**：在「**设置 → 状态栏 / 外观布局**」切换 5 种地球展示样式、左侧分栏/单栏设置页、深/浅液态玻璃主题与着色深度。
+7. **让 AI Agent 自动帮你安装和修配置**：体检未满 100 分或生成规则后，直接点击 **`Agent 修复`** / **`复制给 Agent`**，即可把包含 CLI 安装指令、失败诊断项和推荐 `fix` 命令的提示词复制到剪贴板，粘贴给 Claude Code / Cursor / Antigravity 即可自动完成配置修改（状态栏会在 3 秒内热更新）。
+
+---
+
+## CLI 命令行与 MCP Server 接入
+
+AI NetGuard 在同一个原生二进制内内置了无界面 **CLI** 与标准 **stdio MCP Server**，无需额外运行时环境：
+
+### 1. 安装 CLI 到 PATH
+
+在界面「**设置 → CLI / MCP → 一键安装 CLI**」，或终端运行：
+
+```bash
+/Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli
+```
+
+安装后即可直接使用 `ai-netguard` 命令：
+
+```bash
+ai-netguard status --json                                # 查看代理、隧道与各 AI 进程路由
+ai-netguard audit --json                                 # 运行 6 项防漏体检与修复建议
+ai-netguard fix claude-cli                               # 死绑 Claude Code CLI 代理 (~/.claude/settings.json)
+ai-netguard fix kill-switch --on --action freeze         # 开启断网保护（冻结模式）
+ai-netguard fix lock-exit                                # 锁定当前出口 IP 与国家基准
+ai-netguard fix all                                      # 一键应用安全推荐项
+ai-netguard rules --format clash --policy PROXY          # 输出防风控分流规则
+ai-netguard dry-run --json                               # 运行 Kill Switch 沙盒演练
+```
+
+### 2. 接入 MCP Server（Claude Code / Cursor / Antigravity）
+
+一行命令接入 Claude Code：
+
+```bash
+claude mcp add ai-netguard -- /Applications/AINetGuard.app/Contents/MacOS/AINetGuard mcp
+```
+
+或在任意支持标准 MCP（`stdio`）的客户端配置中加入（可在「**设置 → CLI / MCP**」一键复制）：
+
+```json
+{
+  "mcpServers": {
+    "ai-netguard": {
+      "command": "/Applications/AINetGuard.app/Contents/MacOS/AINetGuard",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+内置 7 个 MCP 工具：`get_network_status`、`run_health_audit`、`apply_fix`、`generate_proxy_rules`、`run_kill_switch_dry_run`、`get_config`、`get_traffic_stats`。
 
 ---
 
