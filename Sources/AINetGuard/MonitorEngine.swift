@@ -1,0 +1,801 @@
+import AppKit
+import Foundation
+import SwiftUI
+import UserNotifications
+
+@MainActor
+final class MonitorEngine: ObservableObject {
+    static weak var activeShared: MonitorEngine?
+
+    @Published var settings: AppSettings
+    @Published var snapshots: [AppNetworkSnapshot] = []
+    @Published var tunnelHealth = TunnelHealth()
+    @Published var claudeProbe: ExitProbeResult?
+    @Published var generalProbe: ExitProbeResult?
+    @Published var exitProbesByApp: [String: ExitProbeResult] = [:]
+    @Published var alerts: [LeakAlert] = []
+    @Published var sessions: [NetworkSessionRecord] = []
+    @Published var globalHistory: [TrafficPoint] = []
+    @Published var frozenApps: [String: FrozenAppInfo] = [:]
+    @Published var dailyStats: [String: DailyStatsRecord] = StatsStore.load()
+    @Published var healthReport: HealthAuditReport?
+    @Published var dryRunReport: DryRunReport?
+    @Published var isRunningDryRun: Bool = false
+    @Published var aiSessionSummary: AISessionSummary = .empty
+    @Published var globeFrameIndex: Int = 2
+    @Published var lastUpdated: Date = Date()
+    @Published var isProbing: Bool = false
+
+    private var prevPidBytes: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+    private var prevSampleTime: Date?
+    private var lastStatsFlush: Date = Date()
+    private var historyByApp: [String: [TrafficPoint]] = [:]
+    private var sessionMap: [String: NetworkSessionRecord] = [:]
+    private var lastAlertCooldown: [String: Date] = [:]
+    private var wasProxyOpen: Bool = false
+
+    private var fastTask: Task<Void, Never>?
+    private var slowTask: Task<Void, Never>?
+    private var spinTask: Task<Void, Never>?
+
+    init(startLoops: Bool = true) {
+        self.settings = ConfigStore.load()
+        MonitorEngine.activeShared = self
+        if startLoops {
+            requestNotificationPermissionIfNeeded()
+            startMonitoring()
+            syncGlobeSpinner()
+        }
+    }
+
+    func requestNotificationPermissionIfNeeded() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func syncGlobeSpinner() {
+        spinTask?.cancel()
+        spinTask = nil
+        guard settings.menuBarDisplayMode.isAnimated else {
+            globeFrameIndex = 2
+            return
+        }
+        spinTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { break }
+                self.globeFrameIndex = (self.globeFrameIndex + 1) % MenuBarIconRenderer.frameCount
+            }
+        }
+    }
+
+    func startMonitoring() {
+        stopMonitoring()
+
+        fastTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                await self.refreshSample()
+                let delay = max(1.0, self.settings.refreshIntervalSeconds)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+
+        slowTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                await self.runSlowDiagnostics()
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    func stopMonitoring() {
+        fastTask?.cancel()
+        slowTask?.cancel()
+        spinTask?.cancel()
+        fastTask = nil
+        slowTask = nil
+        spinTask = nil
+    }
+
+    func updateSettings(_ newSettings: AppSettings) {
+        let old = settings
+        let onlyVisualChange =
+            old.autoDetectProxy == newSettings.autoDetectProxy &&
+            old.proxyHost == newSettings.proxyHost &&
+            old.proxyPort == newSettings.proxyPort &&
+            old.expectedExitIP == newSettings.expectedExitIP &&
+            old.expectedExitCountry == newSettings.expectedExitCountry &&
+            old.refreshIntervalSeconds == newSettings.refreshIntervalSeconds &&
+            old.killSwitchEnabled == newSettings.killSwitchEnabled &&
+            old.killSwitchAction == newSettings.killSwitchAction &&
+            old.autoResumeOnProxyRestore == newSettings.autoResumeOnProxyRestore &&
+            old.monitoredApps == newSettings.monitoredApps
+
+        let intervalChanged = newSettings.refreshIntervalSeconds != old.refreshIntervalSeconds
+        let proxyOrGeoChanged = newSettings.proxyHost != old.proxyHost
+            || newSettings.proxyPort != old.proxyPort
+            || newSettings.autoDetectProxy != old.autoDetectProxy
+            || newSettings.expectedExitIP != old.expectedExitIP
+            || newSettings.expectedExitCountry != old.expectedExitCountry
+            || newSettings.monitoredApps != old.monitoredApps
+        let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
+
+        settings = newSettings
+        ConfigStore.save(newSettings)
+
+        if modeChanged {
+            syncGlobeSpinner()
+        }
+
+        if onlyVisualChange {
+            return
+        }
+
+        if intervalChanged {
+            startMonitoring()
+        } else {
+            Task {
+                await refreshSample()
+                if proxyOrGeoChanged {
+                    await runExitProbes()
+                }
+                await runHealthAudit()
+            }
+        }
+    }
+
+    func refreshSample() async {
+        let currentSettings = settings
+        let sampleTime = Date()
+
+        let collected = await Task.detached(priority: .utility) { () -> (
+            TunnelHealth,
+            [Int32: String],
+            [Int32: String],
+            [String: [ConnectionRecord]],
+            [Int32: (bytesIn: UInt64, bytesOut: UInt64)]
+        ) in
+            async let healthTask = SystemCollectors.collectTunnelHealth(settings: currentSettings)
+            async let procTask = SystemCollectors.collectProcessMap(apps: currentSettings.monitoredApps)
+            async let nettopTask = SystemCollectors.collectNettopBytes()
+
+            let health = await healthTask
+            let (pidToAppId, pidToName) = await procTask
+            let nettop = await nettopTask
+            let conns = SystemCollectors.collectConnections(
+                pidToAppId: pidToAppId,
+                pidToName: pidToName,
+                proxyHost: health.detectedProxyHost,
+                proxyPort: health.detectedProxyPort,
+                tunnelHealth: health
+            )
+            return (health, pidToAppId, pidToName, conns, nettop)
+        }.value
+
+        let (health, pidToAppId, _, connectionsByApp, nettopBytes) = collected
+
+        let proxyTransitionedUp = !wasProxyOpen && health.proxyPortOpen
+        wasProxyOpen = health.proxyPortOpen
+        tunnelHealth = health
+
+        let dt = prevSampleTime.map { max(0.5, sampleTime.timeIntervalSince($0)) } ?? currentSettings.refreshIntervalSeconds
+
+        var pidsByApp: [String: [Int32]] = [:]
+        for (pid, appId) in pidToAppId {
+            pidsByApp[appId, default: []].append(pid)
+        }
+
+        for key in sessionMap.keys {
+            sessionMap[key]?.isActive = false
+        }
+
+        var newSnapshots: [AppNetworkSnapshot] = []
+        var detectedAlerts: [LeakAlert] = []
+        var aggSpeedIn: Double = 0
+        var aggSpeedOut: Double = 0
+        var deltaInByApp: [String: UInt64] = [:]
+        var deltaOutByApp: [String: UInt64] = [:]
+        var appNamesMap: [String: String] = [:]
+        var activeSessionIds: [String] = []
+        var anyAppHasLeak = false
+        var newLeakEvents = 0
+
+        for appConfig in currentSettings.monitoredApps where appConfig.enabled {
+            appNamesMap[appConfig.id] = appConfig.name
+            let pids = (pidsByApp[appConfig.id] ?? []).sorted()
+            let allRecords = connectionsByApp[appConfig.id] ?? []
+            let nonIPC = allRecords.filter { $0.routeKind != .localIPC }
+                .sorted { $0.routeKind.priorityRank > $1.routeKind.priorityRank }
+            let ipc = allRecords.filter { $0.routeKind == .localIPC }
+
+            var totalIn: UInt64 = 0
+            var totalOut: UInt64 = 0
+            var deltaIn: UInt64 = 0
+            var deltaOut: UInt64 = 0
+
+            for pid in pids {
+                if let current = nettopBytes[pid] {
+                    totalIn += current.bytesIn
+                    totalOut += current.bytesOut
+                    if let prev = prevPidBytes[pid] {
+                        if current.bytesIn >= prev.bytesIn {
+                            deltaIn += (current.bytesIn - prev.bytesIn)
+                        }
+                        if current.bytesOut >= prev.bytesOut {
+                            deltaOut += (current.bytesOut - prev.bytesOut)
+                        }
+                    }
+                }
+            }
+
+            let speedIn = Double(deltaIn) / dt
+            let speedOut = Double(deltaOut) / dt
+            deltaInByApp[appConfig.id] = deltaIn
+            deltaOutByApp[appConfig.id] = deltaOut
+
+            aggSpeedIn += speedIn
+            aggSpeedOut += speedOut
+
+            var hist = historyByApp[appConfig.id] ?? []
+            hist.append(TrafficPoint(timestamp: sampleTime, bytesInPerSec: speedIn, bytesOutPerSec: speedOut))
+            if hist.count > 60 {
+                hist.removeFirst(hist.count - 60)
+            }
+            historyByApp[appConfig.id] = hist
+
+            for conn in nonIPC {
+                let sKey = "\(appConfig.id)-\(conn.remoteEndpoint)"
+                activeSessionIds.append(sKey)
+                if var existing = sessionMap[sKey] {
+                    existing.lastSeen = sampleTime
+                    existing.hitCount += 1
+                    existing.isActive = true
+                    existing.routeKind = conn.routeKind
+                    existing.processName = conn.processName
+                    sessionMap[sKey] = existing
+                } else {
+                    sessionMap[sKey] = NetworkSessionRecord(
+                        id: sKey,
+                        appId: appConfig.id,
+                        appName: appConfig.name,
+                        processName: conn.processName,
+                        proto: conn.proto,
+                        remoteEndpoint: conn.remoteEndpoint,
+                        routeKind: conn.routeKind,
+                        firstSeen: sampleTime,
+                        lastSeen: sampleTime,
+                        hitCount: 1,
+                        isActive: true
+                    )
+                }
+            }
+
+            let primaryRoute = (nonIPC.isEmpty ? ipc : nonIPC)
+                .max(by: { $0.routeKind.priorityRank < $1.routeKind.priorityRank })?
+                .routeKind
+
+            let directLeakConns = nonIPC.filter { $0.routeKind == .directLeak }
+            let hasDirectLeak = !directLeakConns.isEmpty
+            if hasDirectLeak { anyAppHasLeak = true }
+            let hasTunnelOnlyWarning = appConfig.requireExplicitProxy
+                && !hasDirectLeak
+                && nonIPC.contains(where: { $0.routeKind == .shadowrocketTUN })
+
+            let appProbe = exitProbesByApp[appConfig.id] ?? (appConfig.id == "claude" ? claudeProbe : generalProbe)
+            let geoViolation = health.proxyPortOpen
+                ? NetworkClassifier.evaluateGeoFence(
+                    expectedCountries: appConfig.expectedCountries,
+                    expectedIPPrefix: appConfig.expectedIPPrefix,
+                    actualIP: appProbe?.ip,
+                    actualCountry: appProbe?.country
+                )
+                : nil
+
+            for leakConn in directLeakConns {
+                let key = "\(appConfig.id)-\(leakConn.remoteIP)"
+                if shouldEmitAlert(key: key, now: sampleTime) {
+                    newLeakEvents += 1
+                    detectedAlerts.append(LeakAlert(
+                        timestamp: sampleTime,
+                        appName: appConfig.name,
+                        processName: leakConn.processName,
+                        pid: leakConn.pid,
+                        localEndpoint: leakConn.localEndpoint,
+                        remoteEndpoint: leakConn.remoteEndpoint,
+                        severity: "leak",
+                        message: "\(appConfig.name) (\(leakConn.processName)) 发生直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
+                    ))
+                }
+            }
+
+            if let geoMsg = geoViolation {
+                let key = "geo-\(appConfig.id)-\(appProbe?.ip ?? "")"
+                if shouldEmitAlert(key: key, now: sampleTime) {
+                    detectedAlerts.append(LeakAlert(
+                        timestamp: sampleTime,
+                        appName: appConfig.name,
+                        processName: "GeoFence",
+                        pid: pids.first ?? 0,
+                        localEndpoint: appProbe?.country ?? "?",
+                        remoteEndpoint: appProbe?.ip ?? "-",
+                        severity: "ip_mismatch",
+                        message: "\(appConfig.name) 触发地理围栏告警：\(geoMsg)"
+                    ))
+                }
+            }
+
+            if currentSettings.killSwitchEnabled && appConfig.protectWithKillSwitch && !pids.isEmpty {
+                let proxyMissing = appConfig.requireExplicitProxy && !health.proxyPortOpen && !nonIPC.isEmpty
+                let geoTriggered = (geoViolation != nil && !nonIPC.isEmpty)
+                if hasDirectLeak || proxyMissing || geoTriggered {
+                    let triggerReason: String = {
+                        if hasDirectLeak {
+                            return "检测到直连泄漏 (\(directLeakConns.first?.remoteEndpoint ?? "公网"))"
+                        }
+                        if let geoViolation {
+                            return geoViolation
+                        }
+                        return "本地代理 \(health.detectedProxyPort) 已离线"
+                    }()
+                    if let ksAlert = enforceKillSwitch(
+                        appConfig: appConfig,
+                        pids: pids,
+                        reason: triggerReason,
+                        now: sampleTime,
+                        action: currentSettings.killSwitchAction
+                    ) {
+                        detectedAlerts.append(ksAlert)
+                    }
+                }
+            }
+
+            if pids.isEmpty && frozenApps[appConfig.id] != nil {
+                frozenApps.removeValue(forKey: appConfig.id)
+            }
+
+            newSnapshots.append(AppNetworkSnapshot(
+                config: appConfig,
+                isRunning: !pids.isEmpty,
+                pids: pids,
+                connections: nonIPC,
+                localIPCConnections: ipc,
+                totalBytesIn: totalIn,
+                totalBytesOut: totalOut,
+                speedInBps: speedIn,
+                speedOutBps: speedOut,
+                history: hist,
+                primaryRoute: primaryRoute,
+                hasDirectLeak: hasDirectLeak,
+                hasTunnelOnlyWarning: hasTunnelOnlyWarning,
+                isFrozen: frozenApps[appConfig.id] != nil,
+                appExitProbe: appProbe,
+                geoViolationMessage: geoViolation
+            ))
+        }
+
+        newSnapshots.sort { lhs, rhs in
+            if lhs.config.isPriority != rhs.config.isPriority { return lhs.config.isPriority }
+            if lhs.hasDirectLeak != rhs.hasDirectLeak { return lhs.hasDirectLeak }
+            if (lhs.geoViolationMessage != nil) != (rhs.geoViolationMessage != nil) {
+                return lhs.geoViolationMessage != nil
+            }
+            if lhs.isFrozen != rhs.isFrozen { return lhs.isFrozen }
+            if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
+            return lhs.config.name < rhs.config.name
+        }
+
+        globalHistory.append(TrafficPoint(timestamp: sampleTime, bytesInPerSec: aggSpeedIn, bytesOutPerSec: aggSpeedOut))
+        if globalHistory.count > 60 {
+            globalHistory.removeFirst(globalHistory.count - 60)
+        }
+
+        if prevSampleTime != nil {
+            var updatedStats = dailyStats
+            StatsStore.recordSample(
+                in: &updatedStats,
+                date: sampleTime,
+                deltaInByApp: deltaInByApp,
+                deltaOutByApp: deltaOutByApp,
+                appNames: appNamesMap,
+                activeSessionIds: activeSessionIds,
+                hasLeak: anyAppHasLeak,
+                leakEventsCount: newLeakEvents,
+                durationSeconds: dt
+            )
+            dailyStats = updatedStats
+            if sampleTime.timeIntervalSince(lastStatsFlush) >= 30 {
+                StatsStore.save(updatedStats)
+                lastStatsFlush = sampleTime
+            }
+        }
+
+        let sortedSessions = sessionMap.values.sorted {
+            if $0.isActive != $1.isActive { return $0.isActive }
+            return $0.lastSeen > $1.lastSeen
+        }
+        if sortedSessions.count > 300 {
+            let trimmed = Array(sortedSessions.prefix(300))
+            sessionMap = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.id, $0) })
+            sessions = trimmed
+        } else {
+            sessions = sortedSessions
+        }
+
+        prevPidBytes = nettopBytes
+        prevSampleTime = sampleTime
+        snapshots = newSnapshots
+        lastUpdated = sampleTime
+
+        if !detectedAlerts.isEmpty {
+            prependAlerts(detectedAlerts)
+        }
+
+        if healthReport == nil {
+            await runHealthAudit()
+        }
+
+        if proxyTransitionedUp {
+            if currentSettings.autoResumeOnProxyRestore && !frozenApps.isEmpty {
+                resumeAllFrozenApps()
+            }
+            Task { await runSlowDiagnostics() }
+        }
+    }
+
+    func runSlowDiagnostics() async {
+        await runExitProbes()
+        let summary = await Task.detached(priority: .utility) {
+            AISessionLogScanner.scan()
+        }.value
+        aiSessionSummary = summary
+        await runHealthAudit()
+    }
+
+    func runHealthAudit() async {
+        let s = settings
+        let h = tunnelHealth
+        let snaps = snapshots
+        let probe = claudeProbe
+        let report = await Task.detached(priority: .utility) {
+            HealthAuditEngine.runAudit(
+                settings: s,
+                tunnelHealth: h,
+                snapshots: snaps,
+                claudeProbe: probe
+            )
+        }.value
+        healthReport = report
+    }
+
+    func applyHealthFix(_ action: HealthFixAction) {
+        switch action {
+        case .bindClaudeCLI:
+            let host = tunnelHealth.detectedProxyHost
+            let port = tunnelHealth.detectedProxyPort
+            _ = ConfigStore.toggleClaudeCLIProxyLock(enable: true, host: host, port: port)
+            Task {
+                await refreshSample()
+                await runHealthAudit()
+            }
+        case .openFirewallSettings:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall") {
+                NSWorkspace.shared.open(url)
+            } else if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.security?Firewall") {
+                NSWorkspace.shared.open(fallback)
+            }
+        case .openSystemProxySettings:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension?Proxies") {
+                NSWorkspace.shared.open(url)
+            } else if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.network?Proxies") {
+                NSWorkspace.shared.open(fallback)
+            }
+        case .openSystemNetworkSettings:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            } else if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.network") {
+                NSWorkspace.shared.open(fallback)
+            }
+        case .launchDetectedProxyApp:
+            if let app = RuleGenerator.detectedAnyProxyApp() {
+                NSWorkspace.shared.openApplication(
+                    at: URL(fileURLWithPath: app.path),
+                    configuration: NSWorkspace.OpenConfiguration(),
+                    completionHandler: nil
+                )
+            }
+        case .lockExitIP:
+            lockCurrentExitAsBaseline()
+        case .probeExitNow:
+            Task {
+                await runExitProbes()
+                await runHealthAudit()
+            }
+        case .enableKillSwitch:
+            var s = settings
+            s.killSwitchEnabled = true
+            updateSettings(s)
+        case .openProxySettings, .openAppsSettings, .openKillSwitchSettings, .jumpToLeakSessions, .jumpToRules:
+            break
+        }
+    }
+
+    func runKillSwitchDryRun() async {
+        guard !isRunningDryRun else { return }
+        isRunningDryRun = true
+        defer { isRunningDryRun = false }
+        let s = settings
+        let h = tunnelHealth
+        let report = await Task.detached(priority: .userInitiated) {
+            HealthAuditEngine.runKillSwitchDryRun(settings: s, tunnelHealth: h)
+        }.value
+        dryRunReport = report
+    }
+
+    func flushStats() {
+        StatsStore.save(dailyStats)
+        lastStatsFlush = Date()
+    }
+
+    func resetStats() {
+        dailyStats.removeAll()
+        StatsStore.save([:])
+    }
+
+    private func enforceKillSwitch(
+        appConfig: MonitoredAppConfig,
+        pids: [Int32],
+        reason: String,
+        now: Date,
+        action: KillSwitchAction
+    ) -> LeakAlert? {
+        switch action {
+        case .freezeSIGSTOP:
+            guard frozenApps[appConfig.id] == nil else { return nil }
+            let affected = SystemCollectors.freezeProcesses(pids)
+            guard !affected.isEmpty else { return nil }
+            frozenApps[appConfig.id] = FrozenAppInfo(
+                id: appConfig.id,
+                appName: appConfig.name,
+                pids: affected,
+                frozenAt: now,
+                reason: reason
+            )
+            return LeakAlert(
+                timestamp: now,
+                appName: appConfig.name,
+                processName: "KillSwitch",
+                pid: affected.first ?? 0,
+                localEndpoint: "SIGSTOP",
+                remoteEndpoint: reason,
+                severity: "killswitch",
+                message: "断网保护已冻结 \(appConfig.name)（\(affected.count)个进程）：\(reason)"
+            )
+        case .terminateSIGTERM:
+            let key = "ks-term-\(appConfig.id)"
+            guard shouldEmitAlert(key: key, now: now) else { return nil }
+            let affected = SystemCollectors.terminateProcesses(pids)
+            guard !affected.isEmpty else { return nil }
+            return LeakAlert(
+                timestamp: now,
+                appName: appConfig.name,
+                processName: "KillSwitch",
+                pid: affected.first ?? 0,
+                localEndpoint: "SIGTERM",
+                remoteEndpoint: reason,
+                severity: "killswitch",
+                message: "断网保护已自动退出 \(appConfig.name)（\(affected.count)个进程）：\(reason)"
+            )
+        case .alertOnly:
+            let key = "ks-alert-\(appConfig.id)"
+            guard shouldEmitAlert(key: key, now: now) else { return nil }
+            return LeakAlert(
+                timestamp: now,
+                appName: appConfig.name,
+                processName: "KillSwitch",
+                pid: pids.first ?? 0,
+                localEndpoint: "AlertOnly",
+                remoteEndpoint: reason,
+                severity: "killswitch",
+                message: "断网保护警告（\(appConfig.name)）：\(reason)"
+            )
+        }
+    }
+
+    func resumeFrozenApp(appId: String) {
+        guard let info = frozenApps.removeValue(forKey: appId) else { return }
+        _ = SystemCollectors.resumeProcesses(info.pids)
+        Task { await refreshSample() }
+    }
+
+    func resumeAllFrozenApps() {
+        let all = Array(frozenApps.values)
+        frozenApps.removeAll()
+        for info in all {
+            _ = SystemCollectors.resumeProcesses(info.pids)
+        }
+        Task { await refreshSample() }
+    }
+
+    func runExitProbes() async {
+        guard !isProbing else { return }
+        isProbing = true
+        defer { isProbing = false }
+
+        let s = settings
+        let activeHost = tunnelHealth.detectedProxyHost.isEmpty ? s.proxyHost : tunnelHealth.detectedProxyHost
+        let activePort = tunnelHealth.detectedProxyPort > 0 ? tunnelHealth.detectedProxyPort : s.proxyPort
+
+        var urlsToProbe: Set<String> = [
+            "https://claude.ai/cdn-cgi/trace",
+            "https://1.1.1.1/cdn-cgi/trace"
+        ]
+        for app in s.monitoredApps where app.enabled && app.hasGeoFenceRule {
+            let trimmed = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                urlsToProbe.insert(trimmed)
+            }
+        }
+
+        let probeResultsByURL = await Task.detached(priority: .utility) { () -> [String: ExitProbeResult] in
+            var results: [String: ExitProbeResult] = [:]
+            await withTaskGroup(of: (String, ExitProbeResult).self) { group in
+                for url in urlsToProbe {
+                    group.addTask {
+                        let expIP = url.contains("claude.ai") ? s.expectedExitIP : nil
+                        let expCountry = url.contains("claude.ai") ? s.expectedExitCountry : nil
+                        let res = SystemCollectors.probeExitIP(
+                            targetName: url,
+                            url: url,
+                            proxyHost: activeHost,
+                            proxyPort: activePort,
+                            expectedIP: expIP,
+                            expectedCountry: expCountry
+                        )
+                        return (url, res)
+                    }
+                }
+                for await (url, res) in group {
+                    results[url] = res
+                }
+            }
+            return results
+        }.value
+
+        let cProbe = probeResultsByURL["https://claude.ai/cdn-cgi/trace"]
+        let gProbe = probeResultsByURL["https://1.1.1.1/cdn-cgi/trace"]
+        claudeProbe = cProbe
+        generalProbe = gProbe
+
+        var appMap: [String: ExitProbeResult] = [:]
+        for app in s.monitoredApps where app.enabled {
+            let keyURL = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let r = probeResultsByURL[keyURL] {
+                appMap[app.id] = r
+            } else if let g = gProbe {
+                appMap[app.id] = g
+            }
+        }
+        exitProbesByApp = appMap
+
+        if let ms = cProbe?.latencyMs ?? gProbe?.latencyMs {
+            var updatedStats = dailyStats
+            StatsStore.recordProbeLatency(in: &updatedStats, latencyMs: ms)
+            dailyStats = updatedStats
+        }
+
+        if tunnelHealth.proxyPortOpen, cProbe?.matchesExpected == false, let actualIP = cProbe?.ip {
+            let key = "ip_mismatch-\(actualIP)"
+            if shouldEmitAlert(key: key, now: Date()) {
+                prependAlerts([
+                    LeakAlert(
+                        appName: "出口校验",
+                        processName: "ExitProbe",
+                        pid: 0,
+                        localEndpoint: "\(activeHost):\(activePort)",
+                        remoteEndpoint: actualIP,
+                        severity: "ip_mismatch",
+                        message: "出口 IP 偏离预期：当前为 \(actualIP) (\(cProbe?.country ?? "?"))，预期 \(s.expectedExitIP) (\(s.expectedExitCountry))"
+                    )
+                ])
+            }
+        }
+    }
+
+    func lockCurrentExitAsBaseline() {
+        guard let probe = claudeProbe ?? generalProbe, let ip = probe.ip, !ip.isEmpty else { return }
+        var s = settings
+        s.expectedExitIP = ip
+        s.expectedExitCountry = probe.country ?? ""
+        updateSettings(s)
+    }
+
+    func clearExitBaseline() {
+        var s = settings
+        s.expectedExitIP = ""
+        s.expectedExitCountry = ""
+        updateSettings(s)
+    }
+
+    private func shouldEmitAlert(key: String, now: Date) -> Bool {
+        if let last = lastAlertCooldown[key], now.timeIntervalSince(last) < 60 {
+            return false
+        }
+        lastAlertCooldown[key] = now
+        return true
+    }
+
+    private func prependAlerts(_ newAlerts: [LeakAlert]) {
+        alerts = Array((newAlerts + alerts).prefix(100))
+        if settings.enableLeakNotifications, Bundle.main.bundleIdentifier != nil {
+            for alert in newAlerts {
+                let content = UNMutableNotificationContent()
+                switch alert.severity {
+                case "leak": content.title = "🚨 AI 直连泄漏告警"
+                case "killswitch": content.title = "🛡️ 断网保护已触发"
+                default: content.title = "⚠️ AI 出口异常"
+                }
+                content.body = alert.message
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: alert.id.uuidString, content: content, trigger: nil)
+                UNUserNotificationCenter.current().add(req)
+            }
+        }
+    }
+
+    func clearAlerts() {
+        alerts.removeAll()
+        lastAlertCooldown.removeAll()
+    }
+
+    var overallStatus: OverallStatus {
+        if snapshots.contains(where: { $0.hasDirectLeak || $0.geoViolationMessage != nil }) {
+            return .leak
+        }
+        if tunnelHealth.proxyPortOpen, claudeProbe?.matchesExpected == false {
+            return .leak
+        }
+        if !frozenApps.isEmpty || !tunnelHealth.proxyPortOpen || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
+            return .warning
+        }
+        return .safe
+    }
+
+    var totalSpeedInBps: Double {
+        snapshots.reduce(0) { $0 + $1.speedInBps }
+    }
+
+    var totalSpeedOutBps: Double {
+        snapshots.reduce(0) { $0 + $1.speedOutBps }
+    }
+
+    var totalSessionBytes: UInt64 {
+        snapshots.reduce(0) { $0 + $1.totalBytesIn + $1.totalBytesOut }
+    }
+
+    var menuBarLabelText: String {
+        if !frozenApps.isEmpty {
+            return "FROZEN"
+        }
+        if overallStatus == .leak {
+            return "LEAK!"
+        }
+
+        let country: String = {
+            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            return claudeProbe?.country ?? generalProbe?.country ?? (settings.expectedExitCountry.isEmpty ? "OK" : settings.expectedExitCountry)
+        }()
+
+        switch settings.menuBarDisplayMode {
+        case .protectedGlobe, .spinningGlobe:
+            return !tunnelHealth.proxyPortOpen ? "OFF" : ""
+        case .globeWithUpDown:
+            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            return "↑\(ByteFormatter.compactSpeed(totalSpeedOutBps)) ↓\(ByteFormatter.compactSpeed(totalSpeedInBps))"
+        case .globeWithCountry:
+            return country
+        case .spinningGlobeWithSpeed:
+            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            return "\(country) · ↓\(ByteFormatter.compactSpeed(totalSpeedInBps))"
+        }
+    }
+}

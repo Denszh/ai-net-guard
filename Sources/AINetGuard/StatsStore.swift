@@ -1,0 +1,100 @@
+import Foundation
+
+enum StatsStore {
+    static var statsURL: URL {
+        ConfigStore.appSupportDir.appendingPathComponent("stats.json")
+    }
+
+    private static let keyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    static func dateKey(for date: Date = Date()) -> String {
+        keyFormatter.string(from: date)
+    }
+
+    static func load() -> [String: DailyStatsRecord] {
+        guard FileManager.default.fileExists(atPath: statsURL.path),
+              let data = try? Data(contentsOf: statsURL),
+              let decoded = try? JSONDecoder().decode([String: DailyStatsRecord].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    static func save(_ stats: [String: DailyStatsRecord]) {
+        do {
+            try FileManager.default.createDirectory(at: ConfigStore.appSupportDir, withIntermediateDirectories: true)
+            let cutoff = keyFormatter.string(from: Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date())
+            let pruned = stats.filter { $0.key >= cutoff }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(pruned)
+            try data.write(to: statsURL, options: .atomic)
+        } catch {
+            fputs("AINetGuard StatsStore save error: \(error)\n", stderr)
+        }
+    }
+
+    static func recordSample(
+        in stats: inout [String: DailyStatsRecord],
+        date: Date = Date(),
+        deltaInByApp: [String: UInt64],
+        deltaOutByApp: [String: UInt64],
+        appNames: [String: String],
+        activeSessionIds: [String],
+        hasLeak: Bool,
+        leakEventsCount: Int,
+        durationSeconds: Double
+    ) {
+        let key = dateKey(for: date)
+        var rec = stats[key] ?? DailyStatsRecord(dateKey: key)
+
+        for (appId, bytesIn) in deltaInByApp {
+            rec.totalBytesIn &+= bytesIn
+            rec.bytesByApp[appId, default: 0] &+= bytesIn
+        }
+        for (appId, bytesOut) in deltaOutByApp {
+            rec.totalBytesOut &+= bytesOut
+            rec.bytesByApp[appId, default: 0] &+= bytesOut
+        }
+        for (appId, name) in appNames {
+            rec.appNames[appId] = name
+        }
+        for sid in activeSessionIds {
+            if rec.sessionIds.count < 2000 {
+                rec.sessionIds.insert(sid)
+            }
+        }
+        if hasLeak {
+            rec.leakSamples += 1
+        } else {
+            rec.safeSamples += 1
+        }
+        rec.leakEvents += leakEventsCount
+        rec.monitoredSeconds += durationSeconds
+        stats[key] = rec
+    }
+
+    static func recordProbeLatency(in stats: inout [String: DailyStatsRecord], latencyMs: Int, date: Date = Date()) {
+        let key = dateKey(for: date)
+        var rec = stats[key] ?? DailyStatsRecord(dateKey: key)
+        rec.latencySumMs += latencyMs
+        rec.latencyCount += 1
+        stats[key] = rec
+    }
+
+    static func dailySeries(from stats: [String: DailyStatsRecord], days: Int = 7) -> [DailyStatsRecord] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return (0..<days).reversed().map { offset in
+            let d = cal.date(byAdding: .day, value: -offset, to: today) ?? today
+            let key = dateKey(for: d)
+            return stats[key] ?? DailyStatsRecord(dateKey: key)
+        }
+    }
+}

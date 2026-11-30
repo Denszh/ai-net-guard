@@ -1,0 +1,164 @@
+#!/bin/bash
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_NAME="AINetGuard"
+STAGE_APP="$PROJECT_DIR/.build/release/${APP_NAME}.app"
+INSTALL_DIR="$HOME/Applications"
+INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
+
+cd "$PROJECT_DIR"
+if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+export TMPDIR="/tmp"
+export CLANG_MODULE_CACHE_PATH="/tmp/ainetguard-clang-cache"
+mkdir -p "$CLANG_MODULE_CACHE_PATH"
+swift build -c release --disable-sandbox --scratch-path "$PROJECT_DIR/.build" --cache-path /tmp/ainetguard-spm-cache
+
+BIN_PATH="$PROJECT_DIR/.build/release/${APP_NAME}"
+if [ ! -x "$BIN_PATH" ]; then
+  echo "Binary not found at $BIN_PATH" >&2
+  exit 1
+fi
+
+rm -rf "$STAGE_APP"
+mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+
+# Generate macOS AppIcon.icns directly in CoreGraphics (PNG-backed ic07/ic08/ic09/ic10 chunks)
+swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" <<'SWIFT'
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+func renderPNG(size: Int) -> Data {
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil,
+        width: size,
+        height: size,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { exit(1) }
+
+    let scale = CGFloat(size) / 1024.0
+    ctx.scaleBy(x: scale, y: scale)
+
+    let rect = CGRect(x: 80, y: 80, width: 864, height: 864)
+    let bgPath = CGPath(roundedRect: rect, cornerWidth: 200, cornerHeight: 200, transform: nil)
+    ctx.saveGState()
+    ctx.addPath(bgPath)
+    ctx.clip()
+
+    let colors = [
+        CGColor(red: 0.06, green: 0.56, blue: 0.45, alpha: 1.0),
+        CGColor(red: 0.08, green: 0.28, blue: 0.58, alpha: 1.0)
+    ] as CFArray
+    if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(grad, start: CGPoint(x: 80, y: 944), end: CGPoint(x: 944, y: 80), options: [])
+    }
+    ctx.restoreGState()
+
+    let shield = CGMutablePath()
+    shield.move(to: CGPoint(x: 512, y: 790))
+    shield.addLine(to: CGPoint(x: 730, y: 700))
+    shield.addCurve(to: CGPoint(x: 512, y: 240), control1: CGPoint(x: 726, y: 470), control2: CGPoint(x: 640, y: 310))
+    shield.addCurve(to: CGPoint(x: 294, y: 700), control1: CGPoint(x: 384, y: 310), control2: CGPoint(x: 298, y: 470))
+    shield.closeSubpath()
+
+    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+    ctx.setLineWidth(44)
+    ctx.setLineJoin(.round)
+    ctx.addPath(shield)
+    ctx.drawPath(using: .fillStroke)
+
+    let check = CGMutablePath()
+    check.move(to: CGPoint(x: 418, y: 505))
+    check.addLine(to: CGPoint(x: 488, y: 435))
+    check.addLine(to: CGPoint(x: 616, y: 585))
+    ctx.setLineCap(.round)
+    ctx.setLineWidth(50)
+    ctx.addPath(check)
+    ctx.strokePath()
+
+    let out = NSMutableData()
+    guard let cgImg = ctx.makeImage(),
+          let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+        exit(1)
+    }
+    CGImageDestinationAddImage(dest, cgImg, nil)
+    guard CGImageDestinationFinalize(dest) else { exit(1) }
+    return out as Data
+}
+
+func appendUInt32BE(_ data: inout Data, _ value: UInt32) {
+    var be = value.bigEndian
+    data.append(Data(bytes: &be, count: 4))
+}
+
+let chunks: [(String, Int)] = [("ic07", 128), ("ic08", 256), ("ic09", 512), ("ic10", 1024)]
+var body = Data()
+for (tag, sz) in chunks {
+    let png = renderPNG(size: sz)
+    body.append(tag.data(using: .ascii)!)
+    appendUInt32BE(&body, UInt32(8 + png.count))
+    body.append(png)
+}
+
+var icns = Data("icns".data(using: .ascii)!)
+appendUInt32BE(&icns, UInt32(8 + body.count))
+icns.append(body)
+try icns.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+SWIFT
+
+cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>AINetGuard</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.denszh.ainetguard</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>AINetGuard</string>
+    <key>CFBundleDisplayName</key>
+    <string>AI NetGuard</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "$STAGE_APP"
+echo "Staged app at: $STAGE_APP"
+
+if [ "${1:-}" = "--install" ]; then
+  mkdir -p "$INSTALL_DIR"
+  rm -rf "$INSTALL_APP"
+  cp -R "$STAGE_APP" "$INSTALL_APP"
+  codesign --force --deep --sign - "$INSTALL_APP"
+  echo "Installed app at: $INSTALL_APP"
+fi

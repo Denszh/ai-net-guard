@@ -1,0 +1,518 @@
+import AppKit
+import SwiftUI
+
+enum ToolsSubTab: String, CaseIterable, Identifiable {
+    case audit = "体检"
+    case rules = "规则"
+    case dryRun = "演练"
+
+    var id: String { rawValue }
+}
+
+struct ToolsTabView: View {
+    @EnvironmentObject var engine: MonitorEngine
+    @Environment(\.appPalette) private var palette
+    let onOpenSettings: (SettingsSection?) -> Void
+    let onJumpToLeakSessions: () -> Void
+
+    @State private var subTab: ToolsSubTab = .audit
+    @State private var ruleFormat: RuleClientFormat = .shadowrocket
+    @State private var policyName: String = "PROXY"
+    @State private var selectedServices: Set<RuleServiceGroup> = [.claude, .openai, .cursor]
+    @State private var ruleFeedback: String? = nil
+    @State private var auditFeedback: String? = nil
+    @State private var showApplyGuide: Bool = false
+    @State private var lastExportedURL: URL? = nil
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Picker("", selection: $subTab) {
+                ForEach(ToolsSubTab.allCases) { t in
+                    Text(t.rawValue).tag(t)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+
+            PanelDivider()
+
+            switch subTab {
+            case .audit:
+                auditView
+            case .rules:
+                rulesView
+            case .dryRun:
+                dryRunView
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private var auditView: some View {
+        let report = engine.healthReport
+        let score = report?.score ?? 0
+        let scoreColor: Color = score >= 85 ? palette.safe : (score >= 60 ? palette.warning : palette.danger)
+
+        return ScrollView {
+            VStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .stroke(palette.pillBg, lineWidth: 5.5)
+                            .frame(width: 52, height: 52)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(score) / 100.0)
+                            .stroke(scoreColor, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 52, height: 52)
+                        Text("\(score)")
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundStyle(scoreColor)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(score >= 85 ? "防护优秀" : (score >= 60 ? "建议加固" : "存在风险"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(auditFeedback ?? "6 项实时安全体检 · 未达标项可直接点击引导修复")
+                            .font(.system(size: 10))
+                            .foregroundStyle(auditFeedback != nil ? palette.tunnel : palette.textSecondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer()
+
+                    Button("重新体检") {
+                        auditFeedback = nil
+                        Task {
+                            await engine.refreshSample()
+                            await engine.runHealthAudit()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .liquidGlassCard(accent: scoreColor, tint: scoreColor.opacity(0.07), cornerRadius: 11)
+
+                if let items = report?.items {
+                    ForEach(items) { item in
+                        let needsAttention = !item.passed || item.points < item.maxPoints
+                        let itemColor: Color = !item.passed ? palette.danger : (needsAttention ? palette.warning : palette.safe)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: !item.passed ? "xmark.octagon.fill" : (needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(itemColor)
+                                    .padding(.top, 1)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(item.title)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text("\(item.points)/\(item.maxPoints)")
+                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(itemColor)
+                                    }
+                                    Text(item.detail)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(needsAttention ? 3 : 1)
+                                }
+
+                                Spacer(minLength: 4)
+                            }
+
+                            if needsAttention {
+                                if let guidance = item.guidance {
+                                    HStack(alignment: .top, spacing: 5) {
+                                        Image(systemName: "lightbulb.fill")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(palette.warning)
+                                            .padding(.top, 1.5)
+                                        Text(guidance)
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(palette.textPrimary.opacity(0.88))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        (palette.isDark ? Color.white : Color.black).opacity(0.05),
+                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    )
+                                }
+
+                                if item.fixTitle != nil || item.secondaryTitle != nil {
+                                    HStack(spacing: 6) {
+                                        Spacer()
+                                        if let secTitle = item.secondaryTitle, let secAction = item.secondaryAction {
+                                            Button(secTitle) {
+                                                performAuditAction(secAction)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                        }
+                                        if let fixTitle = item.fixTitle, let fixAction = item.fixAction {
+                                            Button(fixTitle) {
+                                                performAuditAction(fixAction)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .tint(!item.passed ? palette.danger : palette.tunnel)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(9)
+                        .liquidGlassCard(
+                            accent: needsAttention ? itemColor.opacity(0.65) : nil,
+                            tint: needsAttention ? itemColor.opacity(0.05) : nil,
+                            cornerRadius: 10
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func performAuditAction(_ action: HealthFixAction) {
+        switch action {
+        case .openProxySettings:
+            auditFeedback = "已跳转至「设置 → 代理出口」"
+            onOpenSettings(.proxy)
+        case .openAppsSettings:
+            auditFeedback = "已跳转至「设置 → 监控应用」，可点击应用地球图标调整围栏"
+            onOpenSettings(.apps)
+        case .openKillSwitchSettings:
+            auditFeedback = "已跳转至「设置 → 断网保护」"
+            onOpenSettings(.killSwitch)
+        case .jumpToLeakSessions:
+            onJumpToLeakSessions()
+        case .jumpToRules:
+            withAnimation(.easeOut(duration: 0.16)) {
+                subTab = .rules
+                showApplyGuide = true
+            }
+        case .openFirewallSettings:
+            auditFeedback = "正在打开「系统设置 → 防火墙」"
+            engine.applyHealthFix(action)
+        case .openSystemProxySettings:
+            auditFeedback = "正在打开「系统设置 → 代理」"
+            engine.applyHealthFix(action)
+        case .openSystemNetworkSettings:
+            auditFeedback = "正在打开「系统设置 → 网络」"
+            engine.applyHealthFix(action)
+        case .launchDetectedProxyApp:
+            if let app = RuleGenerator.detectedAnyProxyApp() {
+                auditFeedback = "正在打开 \(app.name)，请在客户端内开启 TUN 模式"
+            }
+            engine.applyHealthFix(action)
+        case .bindClaudeCLI:
+            auditFeedback = "已死绑 Claude CLI 本地代理，正在重测..."
+            engine.applyHealthFix(action)
+        case .lockExitIP:
+            auditFeedback = "已将当前出口锁定为基准 IP"
+            engine.applyHealthFix(action)
+        case .probeExitNow:
+            auditFeedback = "正在探测当前出口节点..."
+            engine.applyHealthFix(action)
+        case .enableKillSwitch:
+            auditFeedback = "已开启断网保护（Kill Switch）"
+            engine.applyHealthFix(action)
+        }
+    }
+
+    private var rulesView: some View {
+        let generated = RuleGenerator.generate(
+            format: ruleFormat,
+            services: selectedServices,
+            policyName: policyName
+        )
+        let guide = RuleGenerator.guide(for: ruleFormat)
+        let clientApp = RuleGenerator.detectedClientApp(for: ruleFormat)
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    ForEach(RuleClientFormat.allCases) { fmt in
+                        let active = ruleFormat == fmt
+                        Button(fmt.rawValue) {
+                            ruleFormat = fmt
+                            ruleFeedback = nil
+                            lastExportedURL = nil
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(active ? palette.tunnel.opacity(0.22) : palette.pillBg)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    active
+                                        ? palette.tunnel.opacity(0.45)
+                                        : (palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)),
+                                    lineWidth: 0.5
+                                )
+                        )
+                        .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
+                        .clipShape(Capsule())
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text("节点名")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textSecondary)
+                    TextField("PROXY", text: $policyName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                    Text("需与客户端节点/策略组同名")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(RuleServiceGroup.allCases) { svc in
+                            let on = selectedServices.contains(svc)
+                            Button {
+                                if on && selectedServices.count > 1 {
+                                    selectedServices.remove(svc)
+                                } else {
+                                    selectedServices.insert(svc)
+                                }
+                                ruleFeedback = nil
+                            } label: {
+                                Text(svc.rawValue)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(on ? palette.safe.opacity(0.20) : palette.pillBg)
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                on
+                                                    ? palette.safe.opacity(0.45)
+                                                    : (palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)),
+                                                lineWidth: 0.5
+                                            )
+                                    )
+                                    .foregroundStyle(on ? palette.safe : palette.textSecondary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                ScrollView {
+                    Text(generated)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                }
+                .frame(height: showApplyGuide ? 168 : 225)
+                .liquidGlassCard(cornerRadius: 10)
+
+                HStack(spacing: 6) {
+                    Button("复制规则") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(generated, forType: .string)
+                        ruleFeedback = "已复制 \(ruleFormat.rawValue) 规则"
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showApplyGuide = true
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.tunnel)
+                    .controlSize(.small)
+
+                    Button("导出文件") {
+                        switch RuleGenerator.exportToDownloads(content: generated, format: ruleFormat) {
+                        case .success(let url):
+                            lastExportedURL = url
+                            ruleFeedback = "已存至下载/\(url.lastPathComponent)"
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                showApplyGuide = true
+                            }
+                        case .failure(let err):
+                            ruleFeedback = err.localizedDescription
+                        }
+                    }
+                    .controlSize(.small)
+
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showApplyGuide.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("操作指引")
+                            Image(systemName: showApplyGuide ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    if let ruleFeedback {
+                        Text(ruleFeedback)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.safe)
+                            .lineLimit(1)
+                    }
+                }
+
+                if showApplyGuide {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.tunnel)
+                            Text("下一步：在 \(ruleFormat.rawValue) 中生效")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                        }
+
+                        ForEach(Array(guide.steps.enumerated()), id: \.offset) { idx, step in
+                            HStack(alignment: .top, spacing: 5) {
+                                Text("\(idx + 1).")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(palette.tunnel)
+                                Text(step)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.textPrimary.opacity(0.92))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        Text(guide.tip)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.textSecondary)
+
+                        HStack(spacing: 6) {
+                            if let clientApp {
+                                Button("打开 \(clientApp.name)") {
+                                    NSWorkspace.shared.openApplication(
+                                        at: URL(fileURLWithPath: clientApp.path),
+                                        configuration: NSWorkspace.OpenConfiguration(),
+                                        completionHandler: nil
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.safe)
+                                .controlSize(.mini)
+                            }
+
+                            if let exported = lastExportedURL {
+                                Button("在 Finder 中显示") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([exported])
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
+                            Spacer()
+
+                            Button("去体检验证") {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    subTab = .audit
+                                }
+                                Task {
+                                    await engine.refreshSample()
+                                    await engine.runHealthAudit()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(9)
+                    .liquidGlassCard(accent: palette.tunnel, tint: palette.tunnel.opacity(0.06), cornerRadius: 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private var dryRunView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("安全沙盒演练：使用临时空进程模拟直连泄漏与信号阻断，零破坏。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textSecondary)
+
+                    HStack(spacing: 8) {
+                        Button(engine.isRunningDryRun ? "演练中..." : "开始演练") {
+                            Task { await engine.runKillSwitchDryRun() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.safe)
+                        .controlSize(.small)
+                        .disabled(engine.isRunningDryRun)
+
+                        Button("保护设置") {
+                            onOpenSettings(.killSwitch)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 11)
+
+                if let report = engine.dryRunReport {
+                    HStack {
+                        StatusBadge(
+                            text: report.overallPassed ? "演练通过" : "发现异常",
+                            color: report.overallPassed ? palette.safe : palette.warning,
+                            filled: true
+                        )
+                        Spacer()
+                        Text(engine.settings.killSwitchAction.shortLabel)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+
+                    ForEach(report.steps) { step in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: step.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(step.passed ? palette.safe : palette.danger)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(step.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text(step.detail)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(9)
+                        .liquidGlassCard(
+                            accent: step.passed ? nil : palette.danger,
+                            cornerRadius: 10
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+    }
+}

@@ -1,0 +1,653 @@
+import Foundation
+import SwiftUI
+
+enum MenuBarDisplayMode: String, Codable, CaseIterable, Identifiable {
+    case protectedGlobe
+    case spinningGlobe
+    case globeWithUpDown
+    case globeWithCountry
+    case spinningGlobeWithSpeed
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .protectedGlobe: return "仅受保护地球图标（极简）"
+        case .spinningGlobe: return "转动的地球图标"
+        case .globeWithUpDown: return "地球 + 实时上下行（↑/↓）"
+        case .globeWithCountry: return "地球 + 出口地区"
+        case .spinningGlobeWithSpeed: return "转动地球 + 地区与下行"
+        }
+    }
+
+    var isAnimated: Bool {
+        self == .spinningGlobe || self == .spinningGlobeWithSpeed
+    }
+}
+
+enum SettingsLayoutStyle: String, Codable, CaseIterable, Identifiable {
+    case sidebar
+    case singleColumn
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .sidebar: return "左侧分栏"
+        case .singleColumn: return "单栏列表"
+        }
+    }
+}
+
+enum RouteKind: String, Codable, CaseIterable, Hashable {
+    case proxyLock
+    case shadowrocketTUN
+    case aTrust
+    case tailscale
+    case localIPC
+    case directLeak
+    case unknown
+
+    var displayName: String {
+        switch self {
+        case .proxyLock: return "代理锁死"
+        case .shadowrocketTUN: return "VPN 隧道"
+        case .aTrust: return "内网 / 企业VPN"
+        case .tailscale: return "Mesh / TS"
+        case .localIPC: return "本地通信"
+        case .directLeak: return "直连泄漏!"
+        case .unknown: return "未知"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .proxyLock: return "代理锁死"
+        case .shadowrocketTUN: return "VPN TUN"
+        case .aTrust: return "内网"
+        case .tailscale: return "Mesh"
+        case .localIPC: return "本地 IPC"
+        case .directLeak: return "直连泄漏!"
+        case .unknown: return "未知"
+        }
+    }
+
+    var color: Color {
+        AppPalette.dark.color(for: self)
+    }
+
+    var priorityRank: Int {
+        switch self {
+        case .directLeak: return 100
+        case .proxyLock: return 80
+        case .shadowrocketTUN: return 60
+        case .aTrust: return 40
+        case .tailscale: return 30
+        case .unknown: return 20
+        case .localIPC: return 10
+        }
+    }
+}
+
+enum KillSwitchAction: String, Codable, CaseIterable, Identifiable {
+    case freezeSIGSTOP
+    case terminateSIGTERM
+    case alertOnly
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .freezeSIGSTOP: return "冻结进程（不丢会话，代理恢复自动解冻）"
+        case .terminateSIGTERM: return "自动退出进程（彻底掐断直连）"
+        case .alertOnly: return "仅告警提示（不干预进程）"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .freezeSIGSTOP: return "冻结防漏"
+        case .terminateSIGTERM: return "自动退出"
+        case .alertOnly: return "仅告警"
+        }
+    }
+}
+
+struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var name: String
+    var bundlePath: String?
+    var processPatterns: [String]
+    var enabled: Bool
+    var isPriority: Bool
+    var requireExplicitProxy: Bool
+    var protectWithKillSwitch: Bool
+    var iconSymbol: String
+    var expectedCountries: String
+    var expectedIPPrefix: String
+    var probeURL: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, bundlePath, processPatterns, enabled, isPriority, requireExplicitProxy, protectWithKillSwitch, iconSymbol
+        case expectedCountries, expectedIPPrefix, probeURL
+    }
+
+    init(
+        id: String,
+        name: String,
+        bundlePath: String?,
+        processPatterns: [String],
+        enabled: Bool,
+        isPriority: Bool,
+        requireExplicitProxy: Bool,
+        protectWithKillSwitch: Bool? = nil,
+        iconSymbol: String,
+        expectedCountries: String = "",
+        expectedIPPrefix: String = "",
+        probeURL: String = "https://1.1.1.1/cdn-cgi/trace"
+    ) {
+        self.id = id
+        self.name = name
+        self.bundlePath = bundlePath
+        self.processPatterns = processPatterns
+        self.enabled = enabled
+        self.isPriority = isPriority
+        self.requireExplicitProxy = requireExplicitProxy
+        self.protectWithKillSwitch = protectWithKillSwitch ?? isPriority
+        self.iconSymbol = iconSymbol
+        self.expectedCountries = expectedCountries
+        self.expectedIPPrefix = expectedIPPrefix
+        self.probeURL = probeURL
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        bundlePath = try c.decodeIfPresent(String.self, forKey: .bundlePath)
+        processPatterns = try c.decodeIfPresent([String].self, forKey: .processPatterns) ?? []
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        let prio = try c.decodeIfPresent(Bool.self, forKey: .isPriority) ?? false
+        isPriority = prio
+        requireExplicitProxy = try c.decodeIfPresent(Bool.self, forKey: .requireExplicitProxy) ?? false
+        protectWithKillSwitch = try c.decodeIfPresent(Bool.self, forKey: .protectWithKillSwitch) ?? prio
+        iconSymbol = try c.decodeIfPresent(String.self, forKey: .iconSymbol) ?? "app.badge.checkmark"
+        expectedCountries = try c.decodeIfPresent(String.self, forKey: .expectedCountries) ?? ""
+        expectedIPPrefix = try c.decodeIfPresent(String.self, forKey: .expectedIPPrefix) ?? ""
+        probeURL = try c.decodeIfPresent(String.self, forKey: .probeURL) ?? Self.defaultProbeURL(for: id)
+    }
+
+    static func defaultProbeURL(for id: String) -> String {
+        switch id {
+        case "claude": return "https://claude.ai/cdn-cgi/trace"
+        case "chatgpt", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
+        case "cursor": return "https://cursor.com/cdn-cgi/trace"
+        case "grokbot": return "https://grok.com/cdn-cgi/trace"
+        default: return "https://1.1.1.1/cdn-cgi/trace"
+        }
+    }
+
+    var hasGeoFenceRule: Bool {
+        !expectedCountries.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !expectedIPPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct AppSettings: Codable, Equatable {
+    var autoDetectProxy: Bool
+    var proxyHost: String
+    var proxyPort: Int
+    var expectedExitIP: String
+    var expectedExitCountry: String
+    var refreshIntervalSeconds: Double
+    var enableLeakNotifications: Bool
+    var showSpeedInMenuBar: Bool
+    var menuBarDisplayMode: MenuBarDisplayMode
+    var killSwitchEnabled: Bool
+    var killSwitchAction: KillSwitchAction
+    var autoResumeOnProxyRestore: Bool
+    var themeMode: AppThemeMode
+    var settingsLayout: SettingsLayoutStyle
+    var glassTint: Double
+    var monitoredApps: [MonitoredAppConfig]
+
+    enum CodingKeys: String, CodingKey {
+        case autoDetectProxy, proxyHost, proxyPort
+        case expectedExitIP, expectedExitCountry
+        case expectedClaudeIP, expectedClaudeCountry
+        case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
+        case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore
+        case themeMode, settingsLayout, glassTint, monitoredApps
+    }
+
+    init(
+        autoDetectProxy: Bool = true,
+        proxyHost: String = "127.0.0.1",
+        proxyPort: Int = 1087,
+        expectedExitIP: String = "",
+        expectedExitCountry: String = "",
+        refreshIntervalSeconds: Double = 3.0,
+        enableLeakNotifications: Bool = true,
+        showSpeedInMenuBar: Bool = true,
+        menuBarDisplayMode: MenuBarDisplayMode = .globeWithUpDown,
+        killSwitchEnabled: Bool = false,
+        killSwitchAction: KillSwitchAction = .freezeSIGSTOP,
+        autoResumeOnProxyRestore: Bool = true,
+        themeMode: AppThemeMode = .darkGlass,
+        settingsLayout: SettingsLayoutStyle = .sidebar,
+        glassTint: Double = 0.45,
+        monitoredApps: [MonitoredAppConfig] = []
+    ) {
+        self.autoDetectProxy = autoDetectProxy
+        self.proxyHost = proxyHost
+        self.proxyPort = proxyPort
+        self.expectedExitIP = expectedExitIP
+        self.expectedExitCountry = expectedExitCountry
+        self.refreshIntervalSeconds = refreshIntervalSeconds
+        self.enableLeakNotifications = enableLeakNotifications
+        self.showSpeedInMenuBar = showSpeedInMenuBar
+        self.menuBarDisplayMode = menuBarDisplayMode
+        self.killSwitchEnabled = killSwitchEnabled
+        self.killSwitchAction = killSwitchAction
+        self.autoResumeOnProxyRestore = autoResumeOnProxyRestore
+        self.themeMode = themeMode
+        self.settingsLayout = settingsLayout
+        self.glassTint = glassTint
+        self.monitoredApps = monitoredApps
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoDetectProxy = try c.decodeIfPresent(Bool.self, forKey: .autoDetectProxy) ?? true
+        proxyHost = try c.decodeIfPresent(String.self, forKey: .proxyHost) ?? "127.0.0.1"
+        proxyPort = try c.decodeIfPresent(Int.self, forKey: .proxyPort) ?? 1087
+        expectedExitIP = try c.decodeIfPresent(String.self, forKey: .expectedExitIP)
+            ?? c.decodeIfPresent(String.self, forKey: .expectedClaudeIP)
+            ?? ""
+        expectedExitCountry = try c.decodeIfPresent(String.self, forKey: .expectedExitCountry)
+            ?? c.decodeIfPresent(String.self, forKey: .expectedClaudeCountry)
+            ?? ""
+        refreshIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .refreshIntervalSeconds) ?? 3.0
+        enableLeakNotifications = try c.decodeIfPresent(Bool.self, forKey: .enableLeakNotifications) ?? true
+        showSpeedInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showSpeedInMenuBar) ?? true
+        menuBarDisplayMode = try c.decodeIfPresent(MenuBarDisplayMode.self, forKey: .menuBarDisplayMode) ?? .globeWithUpDown
+        killSwitchEnabled = try c.decodeIfPresent(Bool.self, forKey: .killSwitchEnabled) ?? false
+        killSwitchAction = try c.decodeIfPresent(KillSwitchAction.self, forKey: .killSwitchAction) ?? .freezeSIGSTOP
+        autoResumeOnProxyRestore = try c.decodeIfPresent(Bool.self, forKey: .autoResumeOnProxyRestore) ?? true
+        themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .darkGlass
+        settingsLayout = try c.decodeIfPresent(SettingsLayoutStyle.self, forKey: .settingsLayout) ?? .sidebar
+        glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? 0.45
+        monitoredApps = try c.decodeIfPresent([MonitoredAppConfig].self, forKey: .monitoredApps) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(autoDetectProxy, forKey: .autoDetectProxy)
+        try c.encode(proxyHost, forKey: .proxyHost)
+        try c.encode(proxyPort, forKey: .proxyPort)
+        try c.encode(expectedExitIP, forKey: .expectedExitIP)
+        try c.encode(expectedExitCountry, forKey: .expectedExitCountry)
+        try c.encode(refreshIntervalSeconds, forKey: .refreshIntervalSeconds)
+        try c.encode(enableLeakNotifications, forKey: .enableLeakNotifications)
+        try c.encode(showSpeedInMenuBar, forKey: .showSpeedInMenuBar)
+        try c.encode(menuBarDisplayMode, forKey: .menuBarDisplayMode)
+        try c.encode(killSwitchEnabled, forKey: .killSwitchEnabled)
+        try c.encode(killSwitchAction, forKey: .killSwitchAction)
+        try c.encode(autoResumeOnProxyRestore, forKey: .autoResumeOnProxyRestore)
+        try c.encode(themeMode, forKey: .themeMode)
+        try c.encode(settingsLayout, forKey: .settingsLayout)
+        try c.encode(glassTint, forKey: .glassTint)
+        try c.encode(monitoredApps, forKey: .monitoredApps)
+    }
+}
+
+struct DailyStatsRecord: Codable, Identifiable, Equatable {
+    var id: String { dateKey }
+    let dateKey: String
+    var totalBytesIn: UInt64 = 0
+    var totalBytesOut: UInt64 = 0
+    var bytesByApp: [String: UInt64] = [:]
+    var appNames: [String: String] = [:]
+    var safeSamples: Int = 0
+    var leakSamples: Int = 0
+    var leakEvents: Int = 0
+    var sessionIds: Set<String> = []
+    var latencySumMs: Int = 0
+    var latencyCount: Int = 0
+    var monitoredSeconds: Double = 0
+
+    var totalBytes: UInt64 { totalBytesIn + totalBytesOut }
+
+    var averageLatencyMs: Int? {
+        guard latencyCount > 0 else { return nil }
+        return latencySumMs / latencyCount
+    }
+
+    var safetyPercent: Double {
+        let total = safeSamples + leakSamples
+        guard total > 0 else { return 100.0 }
+        return Double(safeSamples) / Double(total) * 100.0
+    }
+}
+
+struct ConnectionRecord: Identifiable, Hashable {
+    let id: String
+    let pid: Int32
+    let processName: String
+    let proto: String
+    let localIP: String
+    let localPort: Int
+    let remoteIP: String
+    let remotePort: Int
+    let state: String
+    let routeKind: RouteKind
+
+    var localEndpoint: String { "\(localIP):\(localPort)" }
+    var remoteEndpoint: String { "\(remoteIP):\(remotePort)" }
+}
+
+struct NetworkSessionRecord: Identifiable, Hashable {
+    let id: String
+    let appId: String
+    let appName: String
+    var processName: String
+    let proto: String
+    let remoteEndpoint: String
+    var routeKind: RouteKind
+    let firstSeen: Date
+    var lastSeen: Date
+    var hitCount: Int
+    var isActive: Bool
+}
+
+struct FrozenAppInfo: Identifiable, Equatable {
+    let id: String
+    let appName: String
+    let pids: [Int32]
+    let frozenAt: Date
+    let reason: String
+}
+
+struct TrafficPoint: Identifiable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let bytesInPerSec: Double
+    let bytesOutPerSec: Double
+
+    init(id: UUID = UUID(), timestamp: Date = Date(), bytesInPerSec: Double, bytesOutPerSec: Double) {
+        self.id = id
+        self.timestamp = timestamp
+        self.bytesInPerSec = bytesInPerSec
+        self.bytesOutPerSec = bytesOutPerSec
+    }
+}
+
+struct AppNetworkSnapshot: Identifiable {
+    let config: MonitoredAppConfig
+    let isRunning: Bool
+    let pids: [Int32]
+    let connections: [ConnectionRecord]
+    let localIPCConnections: [ConnectionRecord]
+    let totalBytesIn: UInt64
+    let totalBytesOut: UInt64
+    let speedInBps: Double
+    let speedOutBps: Double
+    let history: [TrafficPoint]
+    let primaryRoute: RouteKind?
+    let hasDirectLeak: Bool
+    let hasTunnelOnlyWarning: Bool
+    let isFrozen: Bool
+    let appExitProbe: ExitProbeResult?
+    let geoViolationMessage: String?
+
+    var id: String { config.id }
+}
+
+struct TunnelInfo: Identifiable, Hashable {
+    var id: String { interface }
+    let interface: String
+    let label: String
+    let ips: [String]
+}
+
+struct TunnelHealth: Equatable {
+    var detectedProxyHost: String = "127.0.0.1"
+    var detectedProxyPort: Int = 1087
+    var detectedProxySource: String = "检测中"
+    var proxyPortOpen: Bool = false
+    var shadowrocketTunnelUp: Bool = false
+    var shadowrocketInterface: String? = nil
+    var shadowrocketIPs: Set<String> = []
+    var aTrustTunnelUp: Bool = false
+    var aTrustInterface: String? = nil
+    var aTrustIPs: Set<String> = []
+    var tailscaleTunnelUp: Bool = false
+    var tailscaleInterface: String? = nil
+    var tailscaleIPs: Set<String> = []
+    var activeTunnels: [TunnelInfo] = []
+    var claudeSettingsBound: Bool = false
+    var claudeBaseURL: String? = nil
+}
+
+struct ExitProbeResult: Equatable {
+    let targetName: String
+    let ip: String?
+    let country: String?
+    let colo: String?
+    let latencyMs: Int?
+    let error: String?
+    let checkedAt: Date
+    let matchesExpected: Bool?
+}
+
+struct LeakAlert: Identifiable, Codable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let appName: String
+    let processName: String
+    let pid: Int32
+    let localEndpoint: String
+    let remoteEndpoint: String
+    let severity: String
+    let message: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        appName: String,
+        processName: String,
+        pid: Int32,
+        localEndpoint: String,
+        remoteEndpoint: String,
+        severity: String,
+        message: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.appName = appName
+        self.processName = processName
+        self.pid = pid
+        self.localEndpoint = localEndpoint
+        self.remoteEndpoint = remoteEndpoint
+        self.severity = severity
+        self.message = message
+    }
+}
+
+enum OverallStatus: Equatable {
+    case safe
+    case warning
+    case leak
+
+    var title: String {
+        switch self {
+        case .safe: return "安全受控"
+        case .warning: return "代理警示"
+        case .leak: return "直连泄漏!"
+        }
+    }
+
+    var color: Color {
+        AppPalette.dark.color(for: self)
+    }
+}
+
+// MARK: - Feature 2: Health Audit Score
+enum HealthFixAction: String, Equatable {
+    case bindClaudeCLI
+    case openFirewallSettings
+    case lockExitIP
+    case enableKillSwitch
+    case probeExitNow
+    case openProxySettings
+    case openAppsSettings
+    case openKillSwitchSettings
+    case openSystemProxySettings
+    case openSystemNetworkSettings
+    case launchDetectedProxyApp
+    case jumpToLeakSessions
+    case jumpToRules
+}
+
+struct HealthCheckItem: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let guidance: String?
+    let points: Int
+    let maxPoints: Int
+    let passed: Bool
+    let fixTitle: String?
+    let fixAction: HealthFixAction?
+    let secondaryTitle: String?
+    let secondaryAction: HealthFixAction?
+}
+
+struct HealthAuditReport: Equatable {
+    let score: Int
+    let items: [HealthCheckItem]
+    let auditedAt: Date
+}
+
+// MARK: - Feature 3: Rule Generator
+enum RuleClientFormat: String, CaseIterable, Identifiable {
+    case shadowrocket = "Shadowrocket"
+    case clash = "Clash / Mihomo"
+    case surge = "Surge"
+    case quantumultX = "Quantumult X"
+
+    var id: String { rawValue }
+
+    var fileExtension: String {
+        switch self {
+        case .shadowrocket: return "module"
+        case .clash: return "yaml"
+        case .surge: return "sgmodule"
+        case .quantumultX: return "list"
+        }
+    }
+}
+
+enum RuleServiceGroup: String, CaseIterable, Identifiable {
+    case claude = "Claude"
+    case openai = "OpenAI / ChatGPT"
+    case cursor = "Cursor"
+    case grok = "Grok / xAI"
+    case gemini = "Gemini / Antigravity"
+
+    var id: String { rawValue }
+}
+
+// MARK: - Feature 4: Dry-Run Simulator
+struct DryRunStepResult: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let passed: Bool
+}
+
+struct DryRunReport: Equatable {
+    let steps: [DryRunStepResult]
+    let overallPassed: Bool
+    let executedAt: Date
+}
+
+// MARK: - Feature 5: AI Session & Token Analytics
+struct AISessionSummary: Equatable {
+    let todayTurns: Int
+    let weekTurns: Int
+    let todaySessions: Int
+    let weekSessions: Int
+    let todayInputTokens: Int
+    let todayOutputTokens: Int
+    let todayCacheReadTokens: Int
+    let weekTotalTokens: Int
+    let lastActiveModel: String?
+    let scannedFiles: Int
+
+    var todayTotalTokens: Int {
+        todayInputTokens + todayOutputTokens + todayCacheReadTokens
+    }
+
+    static let empty = AISessionSummary(
+        todayTurns: 0,
+        weekTurns: 0,
+        todaySessions: 0,
+        weekSessions: 0,
+        todayInputTokens: 0,
+        todayOutputTokens: 0,
+        todayCacheReadTokens: 0,
+        weekTotalTokens: 0,
+        lastActiveModel: nil,
+        scannedFiles: 0
+    )
+}
+
+enum ByteFormatter {
+    static func speed(_ bytesPerSec: Double) -> String {
+        if bytesPerSec < 1024 {
+            return "\(Int(bytesPerSec)) B/s"
+        } else if bytesPerSec < 1024 * 1024 {
+            return String(format: "%.1f KB/s", bytesPerSec / 1024.0)
+        } else {
+            return String(format: "%.2f MB/s", bytesPerSec / (1024.0 * 1024.0))
+        }
+    }
+
+    static func compactSpeed(_ bytesPerSec: Double) -> String {
+        if bytesPerSec < 1024 {
+            return "\(Int(bytesPerSec))B"
+        } else if bytesPerSec < 1024 * 1024 {
+            return "\(Int((bytesPerSec / 1024.0).rounded()))K"
+        } else {
+            return String(format: "%.1fM", bytesPerSec / (1024.0 * 1024.0))
+        }
+    }
+
+    static func total(_ bytes: UInt64) -> String {
+        let val = Double(bytes)
+        if val < 1024 {
+            return "\(bytes) B"
+        } else if val < 1024 * 1024 {
+            return String(format: "%.1f KB", val / 1024.0)
+        } else if val < 1024 * 1024 * 1024 {
+            return String(format: "%.1f MB", val / (1024.0 * 1024.0))
+        } else {
+            return String(format: "%.2f GB", val / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    static func tokens(_ count: Int) -> String {
+        let val = Double(count)
+        if count < 1000 { return "\(count)" }
+        if val < 1_000_000 { return String(format: "%.1fK", val / 1000.0) }
+        return String(format: "%.2fM", val / 1_000_000.0)
+    }
+
+    static func duration(_ interval: TimeInterval) -> String {
+        let sec = max(0, Int(interval))
+        if sec < 60 { return "\(sec)s" }
+        if sec < 3600 { return "\(sec / 60)m\(sec % 60)s" }
+        return "\(sec / 3600)h\((sec % 3600) / 60)m"
+    }
+}
