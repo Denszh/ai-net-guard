@@ -612,7 +612,34 @@ struct TunnelInfo: Identifiable, Hashable {
     let ips: [String]
 }
 
+/// 网卡在路由表里扮演的角色：判断一条连接走哪条路，看它的本机地址属于哪张网卡，
+/// 而不是猜对端 IP 落在哪个网段。
+enum InterfaceRole: String, Codable, Hashable {
+    /// 接管了默认出口的隧道（Clash / Surge / Shadowrocket / sing-box TUN、全局 VPN）
+    case fullTunnel
+    /// 只接管部分网段的隧道（企业 VPN、aTrust 等），即真正的“内网”
+    case splitTunnel
+    /// Tailscale 等 Mesh 组网
+    case mesh
+    /// 物理网卡（Wi-Fi / 有线）：去公网就是直连
+    case physical
+}
+
+/// IPv4 子网，用于判断对端是否就在本机所在局域网里。
+struct IPv4Subnet: Equatable, Hashable {
+    let network: UInt32
+    let prefixLength: Int
+
+    func contains(_ ip: UInt32) -> Bool {
+        NetworkClassifier.matchesCIDR(ip, network: network, prefixLength: prefixLength)
+    }
+}
+
 struct TunnelHealth: Equatable {
+    /// 本机地址 → 所属网卡角色（由路由表推导）
+    var localIPRoles: [String: InterfaceRole] = [:]
+    /// 物理网卡所在的真实子网
+    var localSubnets: [IPv4Subnet] = []
     var detectedProxyHost: String = "127.0.0.1"
     var detectedProxyPort: Int = 1087
     var detectedProxySource: String = "检测中"

@@ -50,6 +50,11 @@ func RunSelfTests() bool {
 	assert("Classifier Tailscale", classifier.Classify("100.64.1.2", "100.120.224.18", 22, "127.0.0.1", 7897, health) == models.RouteTailscale, "expected tailscale")
 	assert("Classifier Intranet", classifier.Classify("10.8.0.5", "10.20.30.40", 443, "127.0.0.1", 7897, health) == models.RouteATrust, "expected aTrust")
 	assert("Classifier DirectLeak", classifier.Classify("192.168.1.2", "160.79.104.10", 443, "127.0.0.1", 7897, health) == models.RouteDirectLeak, "expected directLeak")
+	roleHealth := models.TunnelHealth{
+		LocalIPRoles: map[string]models.InterfaceRole{"198.18.0.1": models.RoleFullTunnel, "192.168.1.2": models.RolePhysical},
+	}
+	assert("Classifier Clash TUN by route", classifier.Classify("198.18.0.1", "160.79.104.10", 443, "127.0.0.1", 7897, roleHealth) == models.RouteShadowrocket, "expected shadowrocketTUN")
+	assert("Classifier physical leak by route", classifier.Classify("192.168.1.2", "160.79.104.10", 443, "127.0.0.1", 7897, roleHealth) == models.RouteDirectLeak, "expected directLeak")
 	assert("Classifier Multicast ignored", classifier.Classify("192.168.1.2", "224.0.0.251", 5353, "127.0.0.1", 7897, health) == "", "expected empty")
 
 	// 2. GeoFence & IP drift

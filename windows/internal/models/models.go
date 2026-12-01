@@ -6,18 +6,18 @@ import (
 	"time"
 )
 
-const AppVersion = "1.3.0-win"
+const AppVersion = "1.3.1-win"
 
 type RouteKind string
 
 const (
-	RouteProxyLock     RouteKind = "proxyLock"
-	RouteShadowrocket  RouteKind = "shadowrocketTUN"
-	RouteATrust        RouteKind = "aTrust"
-	RouteTailscale     RouteKind = "tailscale"
-	RouteLocalIPC      RouteKind = "localIPC"
-	RouteDirectLeak    RouteKind = "directLeak"
-	RouteUnknown       RouteKind = "unknown"
+	RouteProxyLock    RouteKind = "proxyLock"
+	RouteShadowrocket RouteKind = "shadowrocketTUN"
+	RouteATrust       RouteKind = "aTrust"
+	RouteTailscale    RouteKind = "tailscale"
+	RouteLocalIPC     RouteKind = "localIPC"
+	RouteDirectLeak   RouteKind = "directLeak"
+	RouteUnknown      RouteKind = "unknown"
 )
 
 func (r RouteKind) DisplayName() string {
@@ -202,25 +202,60 @@ type TunnelInfo struct {
 	IPs       []string `json:"ips"`
 }
 
+// InterfaceRole 描述网卡在路由表里扮演的角色：判断连接走哪条路，看本机地址属于哪张网卡，
+// 而不是猜对端 IP 落在哪个网段。
+type InterfaceRole string
+
+const (
+	// RoleFullTunnel 接管了默认出口的隧道（Clash / Mihomo / sing-box TUN、全局 VPN）
+	RoleFullTunnel InterfaceRole = "fullTunnel"
+	// RoleSplitTunnel 只接管部分网段的隧道（企业 VPN），即真正的“内网”
+	RoleSplitTunnel InterfaceRole = "splitTunnel"
+	// RoleMesh Tailscale 等 Mesh 组网
+	RoleMesh InterfaceRole = "mesh"
+	// RolePhysical 物理网卡：去公网就是直连
+	RolePhysical InterfaceRole = "physical"
+)
+
+// IPv4Subnet 物理网卡所在的真实子网。
+type IPv4Subnet struct {
+	Network   uint32 `json:"network"`
+	PrefixLen int    `json:"prefixLength"`
+}
+
+// Contains 判断 IPv4（主机序）是否落在该子网内。
+func (s IPv4Subnet) Contains(ip uint32) bool {
+	if s.PrefixLen <= 0 {
+		return true
+	}
+	if s.PrefixLen >= 32 {
+		return ip == s.Network
+	}
+	mask := ^uint32((1 << (32 - s.PrefixLen)) - 1)
+	return ip&mask == s.Network&mask
+}
+
 type TunnelHealth struct {
-	DetectedProxyHost    string       `json:"detectedProxyHost"`
-	DetectedProxyPort    int          `json:"detectedProxyPort"`
-	DetectedProxySource  string       `json:"detectedProxySource"`
-	ProxyPortOpen        bool         `json:"proxyPortOpen"`
-	DetectedProxyAppName string       `json:"detectedProxyAppName,omitempty"`
-	DetectedProxyAppPath string       `json:"detectedProxyAppPath,omitempty"`
-	ShadowrocketTunnelUp bool         `json:"shadowrocketTunnelUp"`
-	ShadowrocketIface    string       `json:"shadowrocketInterface,omitempty"`
-	ShadowrocketIPs      map[string]bool `json:"shadowrocketIPs,omitempty"`
-	ATrustTunnelUp       bool         `json:"aTrustTunnelUp"`
-	ATrustIface          string       `json:"aTrustInterface,omitempty"`
-	ATrustIPs            map[string]bool `json:"aTrustIPs,omitempty"`
-	TailscaleTunnelUp    bool         `json:"tailscaleTunnelUp"`
-	TailscaleIface       string       `json:"tailscaleInterface,omitempty"`
-	TailscaleIPs         map[string]bool `json:"tailscaleIPs,omitempty"`
-	ActiveTunnels        []TunnelInfo `json:"activeTunnels"`
-	ClaudeSettingsBound  bool         `json:"claudeSettingsBound"`
-	ClaudeBaseURL        string       `json:"claudeBaseURL,omitempty"`
+	LocalIPRoles         map[string]InterfaceRole `json:"localIPRoles,omitempty"`
+	LocalSubnets         []IPv4Subnet             `json:"localSubnets,omitempty"`
+	DetectedProxyHost    string                   `json:"detectedProxyHost"`
+	DetectedProxyPort    int                      `json:"detectedProxyPort"`
+	DetectedProxySource  string                   `json:"detectedProxySource"`
+	ProxyPortOpen        bool                     `json:"proxyPortOpen"`
+	DetectedProxyAppName string                   `json:"detectedProxyAppName,omitempty"`
+	DetectedProxyAppPath string                   `json:"detectedProxyAppPath,omitempty"`
+	ShadowrocketTunnelUp bool                     `json:"shadowrocketTunnelUp"`
+	ShadowrocketIface    string                   `json:"shadowrocketInterface,omitempty"`
+	ShadowrocketIPs      map[string]bool          `json:"shadowrocketIPs,omitempty"`
+	ATrustTunnelUp       bool                     `json:"aTrustTunnelUp"`
+	ATrustIface          string                   `json:"aTrustInterface,omitempty"`
+	ATrustIPs            map[string]bool          `json:"aTrustIPs,omitempty"`
+	TailscaleTunnelUp    bool                     `json:"tailscaleTunnelUp"`
+	TailscaleIface       string                   `json:"tailscaleInterface,omitempty"`
+	TailscaleIPs         map[string]bool          `json:"tailscaleIPs,omitempty"`
+	ActiveTunnels        []TunnelInfo             `json:"activeTunnels"`
+	ClaudeSettingsBound  bool                     `json:"claudeSettingsBound"`
+	ClaudeBaseURL        string                   `json:"claudeBaseURL,omitempty"`
 }
 
 type ConnectionRecord struct {

@@ -119,19 +119,23 @@ func IsTailscaleCGNAT(ip string) bool {
 	return MatchesCIDR(v4, IPv4(100, 64, 0, 0), 10)
 }
 
+// IsPrivateOrATrustRange 私有地址段（RFC 1918 / 链路本地 / IPv6 ULA）。
+// 只在连接走物理网卡时用来区分“局域网”与“直连公网”；198.18/15 是 fake-ip 段，不在此列。
 func IsPrivateOrATrustRange(ip string) bool {
 	clean := strings.ToLower(StripIPv6Scope(strings.TrimSpace(ip)))
 	if v4, ok := ParseIPv4(clean); ok {
 		return MatchesCIDR(v4, IPv4(10, 0, 0, 0), 8) ||
 			MatchesCIDR(v4, IPv4(172, 16, 0, 0), 12) ||
 			MatchesCIDR(v4, IPv4(192, 168, 0, 0), 16) ||
-			MatchesCIDR(v4, IPv4(198, 18, 0, 0), 15) ||
 			MatchesCIDR(v4, IPv4(169, 254, 0, 0), 16)
 	}
 	return strings.HasPrefix(clean, "fc") || strings.HasPrefix(clean, "fd")
 }
 
 // Classify categorizes a socket connection into a RouteKind. Returns "" for noise/multicast.
+//
+// 主判断：本机地址是系统按路由表选出来的出口网卡地址，网卡角色就是这条连接真正走的路；
+// 本机地址对不上任何网卡时，才退回按地址段推断。
 func Classify(
 	localIP string,
 	remoteIP string,
@@ -154,6 +158,20 @@ func Classify(
 		return models.RouteLocalIPC
 	}
 
+	if role, ok := health.LocalIPRoles[cleanLocal]; ok {
+		switch role {
+		case models.RoleFullTunnel:
+			return models.RouteShadowrocket
+		case models.RoleMesh:
+			return models.RouteTailscale
+		case models.RoleSplitTunnel:
+			return models.RouteATrust
+		case models.RolePhysical:
+			return classifyOverPhysical(cleanRemote, health)
+		}
+	}
+
+	// 兜底：采集失败或地址刚变时按地址段推断。
 	if health.ShadowrocketIPs[cleanLocal] || IsFakeIP28(cleanRemote) || IsFakeIP28(cleanLocal) ||
 		(health.ShadowrocketTunnelUp && (IsFakeIP198(cleanRemote) || IsFakeIP198(cleanLocal))) {
 		return models.RouteShadowrocket
@@ -167,10 +185,29 @@ func Classify(
 		return models.RouteTailscale
 	}
 
-	if IsPrivateOrATrustRange(cleanRemote) {
+	if IsPrivateOrATrustRange(cleanRemote) || IsFakeIP198(cleanRemote) {
 		return models.RouteATrust
 	}
 
+	return models.RouteDirectLeak
+}
+
+// classifyOverPhysical 走物理网卡的连接：对端在本机子网或私有地址段里算局域网，其余都是直连公网。
+func classifyOverPhysical(remote string, health models.TunnelHealth) models.RouteKind {
+	if v4, ok := ParseIPv4(remote); ok {
+		for _, sn := range health.LocalSubnets {
+			if sn.Contains(v4) {
+				return models.RouteATrust
+			}
+		}
+		// 198.18/15 是基准测试保留段，公网上不存在，走物理网卡时不会是外网。
+		if IsFakeIP198(remote) {
+			return models.RouteATrust
+		}
+	}
+	if IsPrivateOrATrustRange(remote) {
+		return models.RouteATrust
+	}
 	return models.RouteDirectLeak
 }
 

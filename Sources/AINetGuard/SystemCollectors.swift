@@ -252,19 +252,34 @@ enum SystemCollectors {
         return (settings.proxyHost, settings.proxyPort, false, "未检测到本地代理", nil, nil)
     }
 
-    private static func defaultRouteInterface() -> String? {
+    /// 读取 IPv4 路由表，按网卡汇总“非网卡作用域”的路由。
+    /// 带 `I`（IFSCOPE）标志的路由只对绑定了该网卡的 socket 生效，不代表系统默认出口，所以跳过。
+    private static func routesByInterface() -> [String: [IPv4Subnet]] {
         let out = runTool("/usr/sbin/netstat", args: ["-rn", "-f", "inet"], timeout: 2.5)
+        return parseRoutingTable(out)
+    }
+
+    static func parseRoutingTable(_ out: String) -> [String: [IPv4Subnet]] {
+        var result: [String: [IPv4Subnet]] = [:]
         for rawLine in out.split(separator: "\n") {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("default ") || line.hasPrefix("default\t") else { continue }
-            let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            if let netif = cols.last {
-                let name = String(netif)
-                if name.hasPrefix("utun") {
-                    return name
-                }
-            }
-            break
+            let cols = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard cols.count >= 4 else { continue }
+            let flags = cols[2]
+            let netif = cols[3]
+            if flags.contains("I") { continue }
+            guard let subnet = NetworkClassifier.parseRouteDestination(cols[0]) else { continue }
+            result[netif, default: []].append(subnet)
+        }
+        return result
+    }
+
+    private static func netmaskPrefixLength(_ raw: String) -> Int? {
+        let hex = raw.lowercased().hasPrefix("0x") ? String(raw.dropFirst(2)) : raw
+        if let mask = UInt32(hex, radix: 16) {
+            return mask.nonzeroBitCount
+        }
+        if let dotted = NetworkClassifier.parseIPv4(raw) {
+            return dotted.nonzeroBitCount
         }
         return nil
     }
@@ -279,27 +294,33 @@ enum SystemCollectors {
         health.detectedProxyAppName = proxyInfo.appName
         health.detectedProxyAppPath = proxyInfo.appPath
 
-        let defaultUTun = defaultRouteInterface()
+        let routes = routesByInterface()
         let ifconfigOut = runTool("/sbin/ifconfig", args: [])
         var currentIface: String?
         var ifaceIPv4s: [String: [String]] = [:]
         var ifaceAllIPs: [String: Set<String>] = [:]
+        var ifaceSubnets: [String: [IPv4Subnet]] = [:]
 
         for rawLine in ifconfigOut.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(rawLine)
             if !line.hasPrefix("\t") && !line.hasPrefix(" "), let colonIdx = line.firstIndex(of: ":") {
                 let name = String(line[..<colonIdx])
-                currentIface = name.hasPrefix("utun") ? name : nil
+                currentIface = name.hasPrefix("lo") ? nil : name
                 continue
             }
             guard let iface = currentIface else { continue }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("inet ") {
-                let tokens = trimmed.split(separator: " ")
+                let tokens = trimmed.split(separator: " ").map(String.init)
                 if tokens.count >= 2 {
-                    let ip = String(tokens[1])
+                    let ip = tokens[1]
                     ifaceIPv4s[iface, default: []].append(ip)
                     ifaceAllIPs[iface, default: []].insert(ip)
+                    if let maskIdx = tokens.firstIndex(of: "netmask"), maskIdx + 1 < tokens.count,
+                       let prefix = netmaskPrefixLength(tokens[maskIdx + 1]),
+                       let v4 = NetworkClassifier.parseIPv4(ip) {
+                        ifaceSubnets[iface, default: []].append(IPv4Subnet(network: v4, prefixLength: prefix))
+                    }
                 }
             } else if trimmed.hasPrefix("inet6 ") {
                 let tokens = trimmed.split(separator: " ")
@@ -312,31 +333,48 @@ enum SystemCollectors {
             }
         }
 
+        // 每张网卡的角色由它在路由表里接管了什么决定，不看它的地址长什么样。
         var tunnels: [TunnelInfo] = []
         for (iface, v4s) in ifaceIPv4s.sorted(by: { $0.key < $1.key }) {
             let allIPs = ifaceAllIPs[iface] ?? []
-            let isFake28 = v4s.contains(where: { NetworkClassifier.isFakeIP28($0) })
-            let isTailscale = v4s.contains(where: { NetworkClassifier.isTailscaleCGNAT($0) })
-            let isDefaultVPN = (iface == defaultUTun) && !isTailscale
+            let isTunnelIface = iface.hasPrefix("utun") || iface.hasPrefix("ipsec") || iface.hasPrefix("ppp") || iface.hasPrefix("tun") || iface.hasPrefix("tap")
+            let ifaceRoutes = routes[iface] ?? []
 
-            if isFake28 || isDefaultVPN {
+            let role: InterfaceRole
+            if !isTunnelIface {
+                role = .physical
+                health.localSubnets.append(contentsOf: ifaceSubnets[iface] ?? [])
+            } else if v4s.contains(where: { NetworkClassifier.isTailscaleCGNAT($0) }) {
+                role = .mesh
+            } else if NetworkClassifier.isFullTunnel(routes: ifaceRoutes) {
+                role = .fullTunnel
+            } else {
+                role = .splitTunnel
+            }
+            for ip in allIPs {
+                health.localIPRoles[ip] = role
+            }
+
+            switch role {
+            case .physical:
+                break
+            case .fullTunnel:
+                let isFake28 = v4s.contains(where: { NetworkClassifier.isFakeIP28($0) })
                 health.shadowrocketTunnelUp = true
-                health.shadowrocketInterface = iface
+                if health.shadowrocketInterface == nil { health.shadowrocketInterface = iface }
                 health.shadowrocketIPs.formUnion(allIPs)
                 tunnels.append(TunnelInfo(interface: iface, label: isFake28 ? "SR" : "VPN", ips: Array(allIPs).sorted()))
-            } else if isTailscale {
+            case .mesh:
                 health.tailscaleTunnelUp = true
-                health.tailscaleInterface = iface
+                if health.tailscaleInterface == nil { health.tailscaleInterface = iface }
                 health.tailscaleIPs.formUnion(allIPs)
                 tunnels.append(TunnelInfo(interface: iface, label: "TS", ips: Array(allIPs).sorted()))
-            } else if v4s.contains(where: { ip in
-                guard let v4 = NetworkClassifier.parseIPv4(ip) else { return false }
-                return NetworkClassifier.matchesCIDR(v4, network: NetworkClassifier.ipv4(10, 0, 0, 0), prefixLength: 8)
-                    || NetworkClassifier.matchesCIDR(v4, network: NetworkClassifier.ipv4(172, 16, 0, 0), prefixLength: 12)
-                    || NetworkClassifier.matchesCIDR(v4, network: NetworkClassifier.ipv4(198, 18, 0, 0), prefixLength: 15)
-            }) {
+            case .splitTunnel:
+                // 没有任何网段路由的空闲隧道不展示，免得在状态栏里多一个“内网”。
+                guard ifaceRoutes.contains(where: { $0.prefixLength < 32 })
+                        || v4s.contains(where: { NetworkClassifier.isPrivateOrATrustRange($0) }) else { break }
                 health.aTrustTunnelUp = true
-                health.aTrustInterface = iface
+                if health.aTrustInterface == nil { health.aTrustInterface = iface }
                 health.aTrustIPs.formUnion(allIPs)
                 tunnels.append(TunnelInfo(interface: iface, label: "内网", ips: Array(allIPs).sorted()))
             }

@@ -4,6 +4,7 @@ enum SelfTest {
     static func runAllTests() -> Bool {
         var allPassed = true
         allPassed = runClassifierTests() && allPassed
+        allPassed = runRouteRoleTests() && allPassed
         allPassed = runGeoFenceTests() && allPassed
         allPassed = runExitIPDriftTests() && allPassed
         allPassed = runRuleGeneratorTests() && allPassed
@@ -31,7 +32,7 @@ enum SelfTest {
             ("proxyLock", "127.0.0.1", "127.0.0.1", 1087, .proxyLock),
             ("shadowrocketTUN", "28.0.0.1", "28.0.0.14", 443, .shadowrocketTUN),
             ("directLeak", "172.16.12.40", "160.79.104.10", 443, .directLeak),
-            ("aTrust", "172.16.12.40", "198.18.1.5", 443, .aTrust),
+            ("fakeIP198FallbackWithTunnel", "172.16.12.40", "198.18.1.5", 443, .shadowrocketTUN),
             ("tailscale", "100.96.187.25", "100.100.101.73", 22, .tailscale),
             ("multicastNoise", "172.16.12.40", "224.0.0.251", 5353, nil),
             ("localIPC", "127.0.0.1", "127.0.0.1", 61482, .localIPC)
@@ -54,6 +55,61 @@ enum SelfTest {
                 allPassed = false
             }
         }
+        return allPassed
+    }
+
+    /// 按路由推导网卡角色：Clash TUN（198.18 fake-ip + 0/1、128.0/1 拆分路由）必须判为 VPN TUN，不能是内网。
+    static func runRouteRoleTests() -> Bool {
+        var allPassed = true
+        func expect(_ label: String, _ ok: Bool) {
+            print(ok ? "PASS [\(label)]" : "FAIL [\(label)]")
+            if !ok { allPassed = false }
+        }
+
+        let table = """
+        Destination        Gateway            Flags               Netif Expire
+        default            172.16.100.254     UGScg                 en0
+        default            link#36            UCSIg               utun4
+        0/1                198.18.0.1         UGSc                utun9
+        128.0/1            198.18.0.1         UGSc                utun9
+        1                  link#40            UCS                 utun7
+        2/7                link#40            UCS                 utun7
+        4/6                link#40            UCS                 utun7
+        8/5                link#40            UCS                 utun7
+        16/4               link#40            UCS                 utun7
+        32/3               link#40            UCS                 utun7
+        64/2               link#40            UCS                 utun7
+        128.0/1            link#40            UCS                 utun7
+        10.74/16           10.74.17.108       UGSc               utun11
+        100.64/10          link#36            UCSI                utun4
+        """
+        let routes = SystemCollectors.parseRoutingTable(table)
+        expect("clashSplitRoutesFullTunnel", NetworkClassifier.isFullTunnel(routes: routes["utun9"] ?? []))
+        expect("mihomoStairRoutesFullTunnel", NetworkClassifier.isFullTunnel(routes: routes["utun7"] ?? []))
+        expect("corporateVPNIsSplit", !NetworkClassifier.isFullTunnel(routes: routes["utun11"] ?? []))
+        expect("ifscopedDefaultIgnored", !NetworkClassifier.isFullTunnel(routes: routes["utun4"] ?? []))
+        expect("parseShortDest", NetworkClassifier.parseRouteDestination("10.74.17") == IPv4Subnet(network: NetworkClassifier.ipv4(10, 74, 17, 0), prefixLength: 24))
+
+        var health = TunnelHealth()
+        health.shadowrocketTunnelUp = true
+        health.localIPRoles = [
+            "198.18.0.1": .fullTunnel,
+            "10.74.17.108": .splitTunnel,
+            "100.96.187.25": .mesh,
+            "192.168.1.20": .physical
+        ]
+        health.localSubnets = [IPv4Subnet(network: NetworkClassifier.ipv4(192, 168, 1, 0), prefixLength: 24)]
+        func route(_ local: String, _ remote: String) -> RouteKind? {
+            NetworkClassifier.classify(localIP: local, remoteIP: remote, remotePort: 443,
+                                       proxyHost: "127.0.0.1", proxyPort: 7897, tunnelHealth: health)
+        }
+        expect("clashTunFakeIPIsTUN", route("198.18.0.1", "198.18.3.7") == .shadowrocketTUN)
+        expect("clashTunRealIPIsTUN", route("198.18.0.1", "160.79.104.10") == .shadowrocketTUN)
+        expect("corporateVPNIsIntranet", route("10.74.17.108", "10.74.3.3") == .aTrust)
+        expect("meshIsTailscale", route("100.96.187.25", "100.100.101.73") == .tailscale)
+        expect("lanPeerIsIntranet", route("192.168.1.20", "192.168.1.1") == .aTrust)
+        expect("physicalPublicIsLeak", route("192.168.1.20", "160.79.104.10") == .directLeak)
+        expect("benchmarkRangeOverPhysical", route("192.168.1.20", "198.18.1.5") == .aTrust)
         return allPassed
     }
 

@@ -42,6 +42,36 @@ func TestClassifyRoutes(t *testing.T) {
 	}
 }
 
+// 按网卡角色分类：Clash TUN（198.18 fake-ip）必须是 TUN，不能是内网；物理网卡去公网是直连。
+func TestClassifyByInterfaceRole(t *testing.T) {
+	health := models.TunnelHealth{
+		LocalIPRoles: map[string]models.InterfaceRole{
+			"198.18.0.1":   models.RoleFullTunnel,
+			"10.8.0.5":     models.RoleSplitTunnel,
+			"100.64.1.2":   models.RoleMesh,
+			"192.168.1.20": models.RolePhysical,
+		},
+		LocalSubnets: []models.IPv4Subnet{{Network: IPv4(192, 168, 1, 0), PrefixLen: 24}},
+	}
+	cases := []struct {
+		name, local, remote string
+		want                models.RouteKind
+	}{
+		{"clashFakeIP", "198.18.0.1", "198.18.3.7", models.RouteShadowrocket},
+		{"clashRealIP", "198.18.0.1", "160.79.104.10", models.RouteShadowrocket},
+		{"corporateVPN", "10.8.0.5", "10.20.30.40", models.RouteATrust},
+		{"mesh", "100.64.1.2", "100.120.224.18", models.RouteTailscale},
+		{"lanPeer", "192.168.1.20", "192.168.1.1", models.RouteATrust},
+		{"physicalPublic", "192.168.1.20", "160.79.104.10", models.RouteDirectLeak},
+		{"benchmarkOverPhysical", "192.168.1.20", "198.18.1.5", models.RouteATrust},
+	}
+	for _, c := range cases {
+		if got := Classify(c.local, c.remote, 443, "127.0.0.1", 7897, health); got != c.want {
+			t.Fatalf("%s: expected %q, got %q", c.name, c.want, got)
+		}
+	}
+}
+
 func TestGeoFenceAndDrift(t *testing.T) {
 	if msg := EvaluateGeoFence("JP,SG", "", "1.2.3.4", "JP"); msg != "" {
 		t.Fatalf("unexpected geo violation: %s", msg)

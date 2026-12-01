@@ -575,9 +575,17 @@ func CollectTunnels(health *models.TunnelHealth) {
 		return
 	}
 
-	var bestIfIndex uint32
-	// 8.8.8.8 in network byte order = 0x08080808
-	_, _, _ = procGetBestInterface.Call(0x08080808, uintptr(unsafe.Pointer(&bestIfIndex)))
+	// 系统去公网会走哪张网卡：用几个公网地址问 GetBestInterface。
+	// Clash / Mihomo TUN 的 0/1 + 128/1 拆分路由、全局 VPN 都会让这里返回隧道网卡。
+	bestIfIndexes := map[uint32]bool{}
+	for _, probe := range [][4]byte{{8, 8, 8, 8}, {1, 1, 1, 1}, {208, 67, 222, 222}} {
+		var idx uint32
+		// IPAddr 参数要求网络字节序：内存里依次是 a.b.c.d
+		dw := uint32(probe[0]) | uint32(probe[1])<<8 | uint32(probe[2])<<16 | uint32(probe[3])<<24
+		if r, _, _ := procGetBestInterface.Call(uintptr(dw), uintptr(unsafe.Pointer(&idx))); r == 0 && idx != 0 {
+			bestIfIndexes[idx] = true
+		}
+	}
 
 	ifDescrByIndex := map[uint32]string{}
 	ifTypeByIndex := map[uint32]uint32{}
@@ -598,6 +606,9 @@ func CollectTunnels(health *models.TunnelHealth) {
 	if health.TailscaleIPs == nil {
 		health.TailscaleIPs = map[string]bool{}
 	}
+	if health.LocalIPRoles == nil {
+		health.LocalIPRoles = map[string]models.InterfaceRole{}
+	}
 
 	var tunnels []models.TunnelInfo
 	for _, iface := range ifaces {
@@ -610,6 +621,7 @@ func CollectTunnels(health *models.TunnelHealth) {
 		}
 
 		var v4s []string
+		var subnets []models.IPv4Subnet
 		allIPSet := map[string]bool{}
 		for _, a := range addrs {
 			ipNet, ok := a.(*net.IPNet)
@@ -623,6 +635,11 @@ func CollectTunnels(health *models.TunnelHealth) {
 			allIPSet[ipStr] = true
 			if v4 := ipNet.IP.To4(); v4 != nil {
 				v4s = append(v4s, v4.String())
+				if ones, bits := ipNet.Mask.Size(); bits == 32 {
+					if n, ok := classifier.ParseIPv4(v4.String()); ok {
+						subnets = append(subnets, models.IPv4Subnet{Network: n, PrefixLen: ones})
+					}
+				}
 			}
 		}
 		if len(v4s) == 0 {
@@ -662,8 +679,25 @@ func CollectTunnels(health *models.TunnelHealth) {
 			}
 		}
 
-		isDefaultRoute := uint32(iface.Index) == bestIfIndex
-		if !isVirtual && !isFakeIP && !isTailscale {
+		isDefaultRoute := bestIfIndexes[uint32(iface.Index)]
+
+		// 网卡角色由路由决定：接管公网出口的隧道是 TUN，其余隧道是内网，物理网卡去公网就是直连。
+		var role models.InterfaceRole
+		switch {
+		case isTailscale:
+			role = models.RoleMesh
+		case isFakeIP || (isDefaultRoute && isVirtual):
+			role = models.RoleFullTunnel
+		case isVirtual:
+			role = models.RoleSplitTunnel
+		default:
+			role = models.RolePhysical
+		}
+		for ip := range allIPSet {
+			health.LocalIPRoles[ip] = role
+		}
+		if role == models.RolePhysical {
+			health.LocalSubnets = append(health.LocalSubnets, subnets...)
 			continue
 		}
 
@@ -706,12 +740,9 @@ func CollectTunnels(health *models.TunnelHealth) {
 		} else {
 			isPrivate := false
 			for _, ip := range v4s {
-				if v4, ok := classifier.ParseIPv4(ip); ok {
-					if classifier.MatchesCIDR(v4, classifier.IPv4(10, 0, 0, 0), 8) ||
-						classifier.MatchesCIDR(v4, classifier.IPv4(172, 16, 0, 0), 12) {
-						isPrivate = true
-						break
-					}
+				if classifier.IsPrivateOrATrustRange(ip) {
+					isPrivate = true
+					break
 				}
 			}
 			if isPrivate {

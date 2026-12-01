@@ -65,13 +65,19 @@ enum NetworkClassifier {
         return matchesCIDR(v4, network: ipv4(100, 64, 0, 0), prefixLength: 10)
     }
 
+    /// Clash / Mihomo / Surge / Stash / sing-box 默认的 fake-ip 段，也是 RFC 2544 基准测试保留段。
+    static func isFakeIP198(_ ip: String) -> Bool {
+        guard let v4 = parseIPv4(ip) else { return false }
+        return matchesCIDR(v4, network: ipv4(198, 18, 0, 0), prefixLength: 15)
+    }
+
+    /// 私有地址段（RFC 1918 / 链路本地 / IPv6 ULA）。只在连接走物理网卡时用来区分“局域网”与“直连公网”。
     static func isPrivateOrATrustRange(_ ip: String) -> Bool {
         let clean = stripIPv6Scope(ip).lowercased()
         if let v4 = parseIPv4(clean) {
             return matchesCIDR(v4, network: ipv4(10, 0, 0, 0), prefixLength: 8)
                 || matchesCIDR(v4, network: ipv4(172, 16, 0, 0), prefixLength: 12)
                 || matchesCIDR(v4, network: ipv4(192, 168, 0, 0), prefixLength: 16)
-                || matchesCIDR(v4, network: ipv4(198, 18, 0, 0), prefixLength: 15)
                 || matchesCIDR(v4, network: ipv4(169, 254, 0, 0), prefixLength: 16)
         }
         if clean.hasPrefix("fc") || clean.hasPrefix("fd") {
@@ -79,6 +85,56 @@ enum NetworkClassifier {
         }
         return false
     }
+
+    // MARK: - 路由表解析
+
+    /// 解析 `netstat -rn -f inet` 的 Destination 列：`default`、`1`、`2/7`、`128.0/1`、`10.74.17`、`8.8.8.8`。
+    /// 省略的八位组补 0，没写前缀时按写出的八位组数推断（`10` = /8，`10.74.17` = /24）。
+    static func parseRouteDestination(_ raw: String) -> IPv4Subnet? {
+        let dest = raw.trimmingCharacters(in: .whitespaces)
+        if dest == "default" { return IPv4Subnet(network: 0, prefixLength: 0) }
+        let pieces = dest.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let addrPart = pieces.first, !addrPart.isEmpty else { return nil }
+        let octets = addrPart.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(octets.count) else { return nil }
+        var value: UInt32 = 0
+        for i in 0..<4 {
+            var byte: UInt32 = 0
+            if i < octets.count {
+                guard let b = UInt32(octets[i]), b <= 255 else { return nil }
+                byte = b
+            }
+            value = (value << 8) | byte
+        }
+        let prefix: Int
+        if pieces.count == 2 {
+            guard let p = Int(pieces[1]), (0...32).contains(p) else { return nil }
+            prefix = p
+        } else {
+            prefix = octets.count * 8
+        }
+        return IPv4Subnet(network: value, prefixLength: prefix)
+    }
+
+    /// 一组路由覆盖了多少 IPv4 地址空间（0…1）。重叠的路由按包含关系去重。
+    static func ipv4Coverage(_ routes: [IPv4Subnet]) -> Double {
+        let sorted = routes.sorted { $0.prefixLength < $1.prefixLength }
+        var kept: [IPv4Subnet] = []
+        for r in sorted where !kept.contains(where: { $0.contains(r.network) }) {
+            kept.append(r)
+        }
+        let total = kept.reduce(0.0) { $0 + pow(2.0, Double(32 - $1.prefixLength)) }
+        return min(1.0, total / pow(2.0, 32))
+    }
+
+    /// 隧道是否接管了默认出口：有非网卡作用域的 default，或拆分路由覆盖了至少 1/4 地址空间
+    /// （Clash 的 0/1 + 128.0/1、Mihomo 的 1/8 … 128/1 都满足）。
+    static func isFullTunnel(routes: [IPv4Subnet]) -> Bool {
+        if routes.contains(where: { $0.prefixLength == 0 }) { return true }
+        return ipv4Coverage(routes) >= 0.25
+    }
+
+    // MARK: - 连接分类
 
     static func classify(
         localIP: String,
@@ -102,7 +158,25 @@ enum NetworkClassifier {
             return .localIPC
         }
 
+        // 主判断：本机地址是系统按路由表选出来的出口网卡地址，网卡角色就是这条连接真正走的路。
+        if let role = tunnelHealth.localIPRoles[cleanLocal] {
+            switch role {
+            case .fullTunnel:
+                return .shadowrocketTUN
+            case .mesh:
+                return .tailscale
+            case .splitTunnel:
+                return .aTrust
+            case .physical:
+                return classifyOverPhysical(remote: cleanRemote, tunnelHealth: tunnelHealth)
+            }
+        }
+
+        // 兜底：本机地址对不上任何网卡（采集失败、地址刚变）时，退回按地址段推断。
         if tunnelHealth.shadowrocketIPs.contains(cleanLocal) || isFakeIP28(cleanRemote) || isFakeIP28(cleanLocal) {
+            return .shadowrocketTUN
+        }
+        if tunnelHealth.shadowrocketTunnelUp && (isFakeIP198(cleanRemote) || isFakeIP198(cleanLocal)) {
             return .shadowrocketTUN
         }
 
@@ -114,10 +188,27 @@ enum NetworkClassifier {
             return .tailscale
         }
 
-        if isPrivateOrATrustRange(cleanRemote) {
+        if isPrivateOrATrustRange(cleanRemote) || isFakeIP198(cleanRemote) {
             return .aTrust
         }
 
+        return .directLeak
+    }
+
+    /// 走物理网卡的连接：对端在本机子网或私有地址段里算局域网，其余都是直连公网。
+    private static func classifyOverPhysical(remote: String, tunnelHealth: TunnelHealth) -> RouteKind {
+        if let v4 = parseIPv4(remote) {
+            if tunnelHealth.localSubnets.contains(where: { $0.contains(v4) }) {
+                return .aTrust
+            }
+            // 198.18/15 是基准测试保留段，公网上不存在，走物理网卡时不会是外网。
+            if isFakeIP198(remote) {
+                return .aTrust
+            }
+        }
+        if isPrivateOrATrustRange(remote) {
+            return .aTrust
+        }
         return .directLeak
     }
 
