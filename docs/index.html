@@ -1,0 +1,2034 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI NetGuard — 看清并守住每一个 AI 应用的出口流量</title>
+  <meta name="description" content="面向 macOS 的原生 AI 客户端出站网络观测、WebRTC 防漏与 Kill Switch 断网保护菜单栏工具。零第三方依赖，一键保护 Claude、Antigravity、Cursor 与 ChatGPT。" />
+  <link rel="icon" type="image/png" href="./app-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Mona+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #E5E5E5;
+      --bg-surface: #F7F7F8;
+      --bg-card-silver: #DBDBDB;
+      --ink: rgba(0, 0, 0, 0.88);
+      --ink-secondary: #5E6470;
+      --ink-muted: #848B96;
+      --cobalt-heading: #1B439E;
+      --cobalt-bright: #1A6BFF;
+      --teal-safe: #0F766E;
+      --safe-bright: #10B981;
+      --danger: #DC2626;
+      --amber: #D97706;
+      --border-soft: rgba(0, 0, 0, 0.08);
+      --shadow-window: 0 24px 64px -18px rgba(10, 26, 68, 0.16), 0 4px 16px rgba(0, 0, 0, 0.05);
+      --font-sans: "Mona Sans", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+      --radius-lg: 18px;
+      --radius-md: 12px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg-canvas);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Sticky Top Navigation (matching lite.ego.app) */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 60;
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      transition: background 0.28s ease, backdrop-filter 0.28s ease, border-color 0.28s ease;
+      border-bottom: 1px solid transparent;
+    }
+    .topbar.scrolled {
+      background: rgba(7, 20, 61, 0.78);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom-color: rgba(255, 255, 255, 0.10);
+    }
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-link {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      text-decoration: none;
+      color: #fff;
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+    .brand-link img {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+    .pill-download-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.94);
+      color: #0B1F5B;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: transform 0.16s ease, background 0.16s ease;
+    }
+    .pill-download-nav:hover {
+      background: #fff;
+      transform: translateY(-1px);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+    .nav-links a {
+      color: rgba(255, 255, 255, 0.84);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 0.15s ease;
+    }
+    .nav-links a:hover { color: #fff; }
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .nav-gh {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: rgba(255, 255, 255, 0.88);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      transition: background 0.15s ease;
+    }
+    .nav-gh:hover { background: rgba(255, 255, 255, 0.18); }
+    .lang-btn {
+      cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.10);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-family: var(--font-sans);
+      transition: background 0.15s ease;
+    }
+    .lang-btn:hover { background: rgba(255, 255, 255, 0.20); }
+
+    /* Atmospheric Horizon Hero */
+    .hero-sky {
+      position: relative;
+      padding: 138px 24px 0;
+      background:
+        radial-gradient(110% 85% at 50% 108%, rgba(229, 229, 229, 1) 0%, rgba(229, 229, 229, 0.96) 29%, rgba(164, 200, 245, 0.58) 43%, rgba(33, 102, 232, 0.88) 57%, rgba(12, 42, 126, 0.96) 72%, #061136 100%);
+      overflow: hidden;
+    }
+    .horizon-dome {
+      position: absolute;
+      left: 50%;
+      top: 195px;
+      width: min(1720px, 140vw);
+      height: 1120px;
+      transform: translateX(-50%);
+      border-radius: 50%;
+      pointer-events: none;
+      background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.18) 2%, rgba(92, 159, 255, 0.14) 7%, rgba(229, 229, 229, 0) 42%);
+      box-shadow:
+        inset 0 2.5px 10px rgba(255, 255, 255, 0.92),
+        0 -8px 46px rgba(96, 168, 255, 0.52),
+        0 0 110px rgba(32, 104, 240, 0.35);
+    }
+    .horizon-glint {
+      position: absolute;
+      left: 62%;
+      top: 201px;
+      width: 140px;
+      height: 10px;
+      border-radius: 50%;
+      background: radial-gradient(closest-side, rgba(255, 255, 255, 0.98), rgba(180, 225, 255, 0.5), transparent);
+      transform: rotate(10deg);
+      filter: blur(1px);
+      pointer-events: none;
+    }
+
+    .hero-inner {
+      position: relative;
+      z-index: 4;
+      max-width: 1080px;
+      margin: 0 auto;
+      text-align: center;
+    }
+    .hero-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      backdrop-filter: blur(10px);
+      color: rgba(255, 255, 255, 0.94);
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 18px;
+    }
+    .hero-pill-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: #34D399;
+      box-shadow: 0 0 8px #34D399;
+    }
+    .hero-title {
+      margin: 0 auto 14px;
+      max-width: 780px;
+      color: #fff;
+      font-size: clamp(28px, 4.2vw, 46px);
+      font-weight: 700;
+      line-height: 1.12;
+      letter-spacing: -0.032em;
+      text-shadow: 0 2px 24px rgba(4, 15, 52, 0.35);
+    }
+    .hero-sub {
+      margin: 0 auto 26px;
+      max-width: 620px;
+      color: rgba(255, 255, 255, 0.88);
+      font-size: clamp(14px, 1.5vw, 17px);
+      font-weight: 400;
+      line-height: 1.55;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 44px;
+    }
+    .cta-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #0D5EFF 0%, #0946D0 100%);
+      color: #fff;
+      font-size: 14.5px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 12px 30px rgba(9, 70, 208, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .cta-primary:hover {
+      transform: translateY(-1.5px);
+      box-shadow: 0 16px 36px rgba(9, 70, 208, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    .cta-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 12px 20px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.15);
+      backdrop-filter: blur(12px);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      transition: background 0.16s ease;
+    }
+    .cta-secondary:hover { background: rgba(255, 255, 255, 0.24); }
+    .hero-meta {
+      margin-top: -30px;
+      margin-bottom: 34px;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.72);
+      font-family: var(--font-mono);
+    }
+
+    /* Interactive Peeking macOS Window (Hero Stage) */
+    .stage-window {
+      position: relative;
+      z-index: 5;
+      max-width: 1020px;
+      margin: 0 auto;
+      background: rgba(250, 250, 252, 0.95);
+      backdrop-filter: blur(20px);
+      border-radius: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      box-shadow: var(--shadow-window);
+      text-align: left;
+      overflow: hidden;
+    }
+    .win-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 13px 18px;
+      background: rgba(244, 245, 248, 0.9);
+      border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .tl { width: 11px; height: 11px; border-radius: 50%; }
+    .tl-red { background: #FF5F56; }
+    .tl-yellow { background: #FFBD2E; }
+    .tl-green { background: #27C93F; }
+    .win-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #1F2430;
+    }
+    .win-title img { width: 18px; height: 18px; border-radius: 4px; }
+    .demo-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .demo-btn {
+      cursor: pointer;
+      border: 1px solid rgba(0, 0, 0, 0.11);
+      background: #fff;
+      color: #1F2430;
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+    .demo-btn:hover { background: #EEF4FF; border-color: rgba(26, 107, 255, 0.35); color: #0E4FD6; }
+    .demo-btn.active-danger { background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C; }
+    .demo-btn.active-amber { background: #FEF3C7; border-color: #FCD34D; color: #B45309; }
+
+    .win-body {
+      padding: 18px 20px 20px;
+      display: grid;
+      gap: 14px;
+    }
+
+    /* Protection Hero Bar inside macOS preview */
+    .ks-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #fff;
+      border: 1px solid rgba(0, 0, 0, 0.07);
+      transition: border-color 0.2s ease, background 0.2s ease;
+      flex-wrap: wrap;
+    }
+    .ks-banner.leak-state {
+      background: #FEF2F2;
+      border-color: rgba(220, 38, 38, 0.35);
+    }
+    .ks-banner.paused-state {
+      background: #FFFBEB;
+      border-color: rgba(217, 119, 6, 0.35);
+    }
+    .ks-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ks-shield {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--teal-safe);
+      flex-shrink: 0;
+    }
+    .ks-banner.leak-state .ks-shield { background: rgba(220, 38, 38, 0.14); color: var(--danger); }
+    .ks-banner.paused-state .ks-shield { background: rgba(217, 119, 6, 0.14); color: var(--amber); }
+    .ks-headline {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #141821;
+    }
+    .ks-chip {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.15);
+      color: var(--teal-safe);
+    }
+    .ks-banner.leak-state .ks-chip { background: rgba(220, 38, 38, 0.14); color: var(--danger); }
+    .ks-banner.paused-state .ks-chip { background: rgba(217, 119, 6, 0.16); color: var(--amber); }
+    .ks-desc { font-size: 11.5px; color: var(--ink-secondary); margin-top: 2px; }
+    .ks-status-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .latency-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--teal-safe);
+    }
+
+    /* Interactive 3-Hop Route Map Card */
+    .route-card {
+      background: #fff;
+      border-radius: 14px;
+      border: 1px solid rgba(0, 0, 0, 0.07);
+      padding: 14px 16px;
+    }
+    .route-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .route-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .route-label { font-size: 12px; font-weight: 600; color: var(--ink-secondary); }
+    .route-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2.5px 9px;
+      border-radius: 999px;
+      background: rgba(26, 107, 255, 0.11);
+      color: #0E4FD6;
+    }
+    .route-reset {
+      cursor: pointer;
+      border: 0;
+      background: rgba(0, 0, 0, 0.06);
+      color: var(--ink-secondary);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2.5px 8px;
+      border-radius: 999px;
+      font-family: var(--font-sans);
+      display: none;
+    }
+    .route-reset.visible { display: inline-block; }
+    .route-hint { font-size: 11px; color: var(--ink-muted); }
+
+    .topology-grid {
+      display: grid;
+      grid-template-columns: 168px 1fr 148px 1fr 178px;
+      align-items: center;
+      gap: 6px;
+    }
+    .lane-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .node-item {
+      cursor: pointer;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      transition: opacity 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+      user-select: none;
+    }
+    .node-item:hover { background: rgba(26, 107, 255, 0.05); }
+    .node-item.dimmed { opacity: 0.22; }
+    .node-item.highlighted { background: rgba(26, 107, 255, 0.09); border-color: rgba(26, 107, 255, 0.35); }
+    .node-item.highlighted[data-lane="1"] { background: rgba(16, 185, 129, 0.09); border-color: rgba(16, 185, 129, 0.35); }
+    .node-item.highlighted[data-lane="2"] { background: rgba(124, 58, 237, 0.09); border-color: rgba(124, 58, 237, 0.35); }
+    .node-item.leak { background: rgba(220, 38, 38, 0.09); border-color: rgba(220, 38, 38, 0.42); }
+    .lane-bar {
+      width: 3px;
+      height: 22px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .app-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .node-meta { min-width: 0; flex: 1; }
+    .node-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: #141821;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+    }
+    .star { color: #D97706; font-size: 9px; }
+    .node-sub {
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+    .node-item.leak .node-sub { color: var(--danger); font-weight: 600; }
+
+    .exit-item { justify-content: flex-end; text-align: right; }
+    .flag-emoji { font-size: 19px; flex-shrink: 0; }
+
+    .route-canvas-wrap {
+      width: 100%;
+      height: 148px;
+      display: block;
+    }
+    .route-canvas-wrap svg {
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+
+    /* Center Proxy Pill (compact, floating, with sweeping sheen) */
+    .proxy-pill {
+      position: relative;
+      height: 48px;
+      border-radius: 10px;
+      background: rgba(26, 107, 255, 0.08);
+      border: 1px solid rgba(26, 107, 255, 0.28);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 11px;
+      overflow: hidden;
+      transition: border-color 0.2s ease, opacity 0.2s ease;
+    }
+    .proxy-pill.bypassed {
+      opacity: 0.55;
+      border-style: dashed;
+      border-color: rgba(220, 38, 38, 0.45);
+      background: rgba(220, 38, 38, 0.06);
+    }
+    .proxy-sweep {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 44px;
+      left: -46px;
+      background: linear-gradient(90deg, transparent, rgba(26, 107, 255, 0.28), transparent);
+      pointer-events: none;
+    }
+    .proxy-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, #2563EB, #0EA5E9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 13px;
+      flex-shrink: 0;
+      z-index: 1;
+    }
+    .proxy-info { z-index: 1; min-width: 0; }
+    .proxy-name { font-size: 11.5px; font-weight: 700; color: #141821; white-space: nowrap; }
+    .proxy-sub {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      font-family: var(--font-mono);
+      color: var(--teal-safe);
+      white-space: nowrap;
+    }
+    .pulse-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--safe-bright);
+      animation: pulseDot 1.6s ease-in-out infinite;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 0.45; transform: scale(0.9); }
+      50% { opacity: 1; transform: scale(1.15); }
+    }
+
+    .demo-foot-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 14px;
+      background: #fff;
+      border-radius: 10px;
+      border: 1px solid rgba(0, 0, 0, 0.06);
+      font-size: 11px;
+      color: var(--ink-secondary);
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .check-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .check-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; }
+    .check-dot { color: var(--safe-bright); font-weight: 700; }
+    .check-dot.warn { color: var(--danger); }
+
+    /* Main Content Container on #E5E5E5 Canvas */
+    .main-wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 96px 28px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 112px;
+    }
+    .sec-head {
+      max-width: 780px;
+      margin-bottom: 36px;
+    }
+    .sec-title {
+      margin: 0 0 10px;
+      color: var(--cobalt-heading);
+      font-size: clamp(26px, 3.2vw, 40px);
+      font-weight: 700;
+      letter-spacing: -0.032em;
+      line-height: 1.1;
+    }
+    .sec-sub {
+      margin: 0;
+      color: var(--ink-secondary);
+      font-size: 16px;
+      line-height: 1.55;
+    }
+
+    /* Two-column Feature Showcase (matching ego(lite) "All the hard parts") */
+    .split-grid {
+      display: grid;
+      grid-template-columns: 0.92fr 1.15fr;
+      gap: 38px;
+      align-items: start;
+    }
+    .feature-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .feat-tab {
+      cursor: pointer;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      transition: opacity 0.2s ease;
+    }
+    .feat-title {
+      font-size: clamp(19px, 2vw, 24px);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.24;
+      color: rgba(0, 0, 0, 0.78);
+      transition: color 0.18s ease;
+    }
+    .feat-tab:hover .feat-title { color: rgba(0, 0, 0, 0.95); }
+    .feat-tab.active .feat-title { color: var(--cobalt-bright); }
+    .feat-desc {
+      display: none;
+      margin-top: 8px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+    .feat-tab.active .feat-desc { display: block; }
+
+    .feature-stage {
+      background: var(--bg-surface);
+      border-radius: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.9);
+      box-shadow: var(--shadow-window);
+      overflow: hidden;
+      min-height: 410px;
+      display: flex;
+      flex-direction: column;
+    }
+    .feature-stage-inner {
+      padding: 22px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 14px;
+    }
+    .mock-card {
+      background: #fff;
+      border-radius: 12px;
+      border: 1px solid rgba(0, 0, 0, 0.07);
+      padding: 14px 16px;
+    }
+    .mock-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+      font-size: 12.5px;
+    }
+    .mock-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .mock-row:first-child { padding-top: 0; }
+    .mono { font-family: var(--font-mono); }
+
+    /* Compatibility & Zero-Dependency Proof Cards */
+    .proof-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .metric-card {
+      background: var(--bg-surface);
+      border-radius: 16px;
+      padding: 22px 20px;
+      border: 1px solid rgba(255, 255, 255, 0.8);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.04);
+    }
+    .metric-val {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--cobalt-heading);
+      margin-bottom: 6px;
+    }
+    .metric-label { font-size: 13.5px; color: var(--ink-secondary); line-height: 1.45; }
+
+    .clients-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .client-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 15px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid rgba(0, 0, 0, 0.07);
+      font-size: 13px;
+      font-weight: 600;
+      color: #1F2430;
+    }
+    .client-ext {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+
+    /* CLI & MCP Quickstart */
+    .cli-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 18px;
+    }
+    .terminal-card {
+      background: #0B1224;
+      color: #E5E7EB;
+      border-radius: 16px;
+      padding: 18px 20px;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 18px 44px rgba(7, 17, 46, 0.18);
+    }
+    .term-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      font-size: 12px;
+      color: #9CA3AF;
+    }
+    .cmd-list { display: flex; flex-direction: column; gap: 10px; }
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 10px;
+      padding: 9px 12px;
+    }
+    .cmd-text {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #93C5FD;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .cmd-comment { color: #6B7280; }
+    .copy-btn {
+      cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: #F3F4F6;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--font-sans);
+      flex-shrink: 0;
+      transition: background 0.15s ease;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+    .mcp-card {
+      background: var(--bg-surface);
+      border-radius: 16px;
+      padding: 22px;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .mcp-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mcp-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: rgba(27, 67, 158, 0.08);
+      color: var(--cobalt-heading);
+      font-weight: 500;
+    }
+
+    /* FAQ Accordion (ego(lite) rounded neutral cards) */
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .faq-item {
+      background: var(--bg-surface);
+      border-radius: 14px;
+      border: 1px solid rgba(0, 0, 0, 0.06);
+      overflow: hidden;
+    }
+    .faq-q {
+      width: 100%;
+      cursor: pointer;
+      border: 0;
+      background: transparent;
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      text-align: left;
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      font-weight: 600;
+      color: #141821;
+    }
+    .faq-plus {
+      font-size: 18px;
+      color: var(--ink-secondary);
+      transition: transform 0.18s ease;
+    }
+    .faq-item.open .faq-plus { transform: rotate(45deg); }
+    .faq-a {
+      display: none;
+      padding: 0 20px 18px;
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+    }
+    .faq-item.open .faq-a { display: block; }
+    .inline-code-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 7px 11px;
+      background: #0F172A;
+      color: #E2E8F0;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* Bottom Silver CTA Banner (matching lite.ego.app #DBDBDB rounded box) */
+    .bottom-cta {
+      position: relative;
+      background: linear-gradient(180deg, #D8DCE3 0%, #DBDBDB 100%);
+      border-radius: 20px;
+      padding: 64px 28px;
+      text-align: center;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 12px 32px rgba(0, 0, 0, 0.06);
+      overflow: hidden;
+    }
+    .bottom-cta-glow {
+      position: absolute;
+      left: 50%;
+      top: -120px;
+      width: 680px;
+      height: 240px;
+      transform: translateX(-50%);
+      background: radial-gradient(closest-side, rgba(26, 107, 255, 0.16), transparent);
+      pointer-events: none;
+    }
+    .bottom-cta h2 {
+      position: relative;
+      margin: 0 0 12px;
+      color: var(--cobalt-heading);
+      font-size: clamp(26px, 3.2vw, 38px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+    .bottom-cta p {
+      position: relative;
+      margin: 0 auto 26px;
+      max-width: 540px;
+      color: var(--ink-secondary);
+      font-size: 15px;
+      line-height: 1.55;
+    }
+    .cta-dark-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 12px 20px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      color: #141821;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid rgba(0, 0, 0, 0.12);
+    }
+    .cta-dark-outline:hover { background: #fff; }
+
+    footer {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 28px 42px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--ink-muted);
+    }
+    footer a { color: var(--ink-secondary); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 960px) {
+      .nav-links { display: none; }
+      .topology-grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .route-canvas-wrap { height: 28px; }
+      .split-grid, .cli-grid { grid-template-columns: 1fr; }
+      .proof-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 560px) {
+      .proof-grid { grid-template-columns: 1fr; }
+      .topbar { padding: 0 14px; }
+      .main-wrap { padding: 72px 16px 48px; gap: 76px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="brand-group">
+      <a class="brand-link" href="#">
+        <img src="./app-icon.png" alt="AI NetGuard Icon" />
+        <span>AI NetGuard</span>
+      </a>
+      <a class="pill-download-nav release-dl-link" href="https://github.com/Denszh/ai-net-guard/releases/latest">
+        <span data-i18n="navDownload">下载</span> ↓
+      </a>
+    </div>
+    <nav class="nav-links">
+      <a href="#route-demo" data-i18n="navRoute">路线演示</a>
+      <a href="#features" data-i18n="navFeatures">核心能力</a>
+      <a href="#compat" data-i18n="navCompat">兼容生态</a>
+      <a href="#cli-mcp" data-i18n="navCli">CLI &amp; MCP</a>
+      <a href="#faq" data-i18n="navFaq">常见问题</a>
+    </nav>
+    <div class="nav-right">
+      <a class="nav-gh" href="https://github.com/Denszh/ai-net-guard" target="_blank" rel="noopener">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 005.47 7.59c.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 014 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <button class="lang-btn" id="langToggle" type="button">EN</button>
+    </div>
+  </header>
+
+  <section class="hero-sky" id="route-demo">
+    <div class="horizon-dome"></div>
+    <div class="horizon-glint"></div>
+
+    <div class="hero-inner">
+      <div class="hero-pill">
+        <span class="hero-pill-dot"></span>
+        <span data-i18n="heroBadge">macOS 14+ 原生菜单栏防封卫士 · 零第三方依赖 · 43 项内置自检</span>
+      </div>
+      <h1 class="hero-title" data-i18n="heroTitle">看清并守住每一个 AI 应用的出口流量</h1>
+      <p class="hero-sub" data-i18n="heroSub">实时追踪 Claude、Antigravity、Cursor 与 ChatGPT 的真实分流出口、WebRTC 泄漏与节点漂移。一旦代理闪断或偷走直连，毫秒级冻结或退出进程保账号。</p>
+
+      <div class="hero-actions">
+        <a class="cta-primary release-dl-link" href="https://github.com/Denszh/ai-net-guard/releases/latest">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M11.18 8.53c-.02-1.85 1.51-2.74 1.58-2.78-.86-1.26-2.2-1.43-2.67-1.45-1.13-.12-2.22.67-2.8.67-.58 0-1.47-.66-2.42-.64-1.24.02-2.39.73-3.03 1.84-1.3 2.25-.33 5.58.92 7.4.62.9 1.35 1.9 2.31 1.86.93-.04 1.29-.6 2.41-.6 1.12 0 1.44.6 2.42.58 1-.02 1.63-.9 2.24-1.8.71-1.04 1-2.05 1.02-2.1-.02-.01-1.95-.75-1.98-2.98zM9.35 3.1c.51-.62.86-1.48.76-2.35-.74.03-1.64.5-2.17 1.11-.47.54-.89 1.42-.78 2.26.83.06 1.68-.42 2.19-1.02z"/></svg>
+          <span data-i18n="heroCtaPrimary">下载 macOS 版 · </span><span class="release-ver-text">v1.3.0</span> ↓
+        </a>
+        <a class="cta-secondary" href="https://github.com/Denszh/ai-net-guard" target="_blank" rel="noopener" data-i18n="heroCtaGithub">查看 GitHub 源码</a>
+      </div>
+      <div class="hero-meta">Apple Silicon (arm64) · SwiftUI + AppKit · MIT Open Source</div>
+
+      <!-- Interactive macOS Console Preview -->
+      <div class="stage-window">
+        <div class="win-chrome">
+          <div class="traffic-lights">
+            <span class="tl tl-red"></span>
+            <span class="tl tl-yellow"></span>
+            <span class="tl tl-green"></span>
+          </div>
+          <div class="win-title">
+            <img src="./app-icon.png" alt="AI NetGuard" />
+            <span>AI NetGuard</span>
+            <span style="color:#6B7280;font-weight:500;font-size:11px;" data-i18n="demoSubtitle">实时交互路线演示（点击应用可高亮追踪）</span>
+          </div>
+          <div class="demo-toolbar">
+            <button class="demo-btn" id="simLeakBtn" type="button" data-i18n="btnSimLeak">⚡ 模拟直连泄漏</button>
+            <button class="demo-btn" id="simPauseBtn" type="button" data-i18n="btnSimPause">⏸ 暂停保护 5m</button>
+          </div>
+        </div>
+
+        <div class="win-body">
+          <div class="ks-banner" id="ksBanner">
+            <div class="ks-left">
+              <div class="ks-shield" id="ksShieldIcon">🛡️</div>
+              <div>
+                <div class="ks-headline">
+                  <span id="ksTitle" data-i18n="ksOn">安全保护已开启</span>
+                  <span class="ks-chip" id="ksChip" data-i18n="ksChipFreeze">冻结防漏 SIGSTOP</span>
+                </div>
+                <div class="ks-desc" id="ksDesc" data-i18n="ksDescOn">代理断开、偷偷直连或出口 IP 突然变动时，将自动冻结进程保留上下文防封号。</div>
+              </div>
+            </div>
+            <div class="ks-status-tags">
+              <span class="latency-badge" id="heroLatencyBadge">● 142ms · <span data-i18n="latFast">流畅</span></span>
+            </div>
+          </div>
+
+          <div class="route-card">
+            <div class="route-head">
+              <div class="route-head-left">
+                <span class="route-label" data-i18n="routePathLabel">连接路径</span>
+                <span class="route-pill" id="routeFocusPill" data-i18n="routeMultiPill">3 条实时分流</span>
+                <button class="route-reset" id="routeResetBtn" type="button" data-i18n="routeReset">显示全部</button>
+              </div>
+              <span class="route-hint" data-i18n="routeHint">点击左侧应用或右侧出口高亮单条完整链路</span>
+            </div>
+
+            <div class="topology-grid" id="topologyGrid">
+              <!-- Left: Apps -->
+              <div class="lane-col" id="leftAppsCol">
+                <div class="node-item" data-lane="0" data-app="antigravity">
+                  <span class="lane-bar" style="background:#1A6BFF"></span>
+                  <div class="app-avatar" style="background:linear-gradient(135deg,#2563EB,#38BDF8)">A</div>
+                  <div class="node-meta">
+                    <div class="node-name">Antigravity <span class="star">★</span></div>
+                    <div class="node-sub" id="sub-0">7 连接 · utun7</div>
+                  </div>
+                </div>
+                <div class="node-item" data-lane="1" data-app="claude">
+                  <span class="lane-bar" style="background:#10B981"></span>
+                  <div class="app-avatar" style="background:linear-gradient(135deg,#EA580C,#F97316)">✳</div>
+                  <div class="node-meta">
+                    <div class="node-name">Claude <span class="star">★</span></div>
+                    <div class="node-sub" id="sub-1">8 连接 · :1087</div>
+                  </div>
+                </div>
+                <div class="node-item" data-lane="2" data-app="cursor">
+                  <span class="lane-bar" style="background:#7C3AED"></span>
+                  <div class="app-avatar" style="background:linear-gradient(135deg,#4F46E5,#8B5CF6)">⌘</div>
+                  <div class="node-meta">
+                    <div class="node-name">Cursor <span class="star">★</span></div>
+                    <div class="node-sub" id="sub-2">5 连接 · :1087</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Left Bezier Canvas -->
+              <div class="route-canvas-wrap">
+                <svg id="svgLeft" viewBox="0 0 180 148" preserveAspectRatio="none"></svg>
+              </div>
+
+              <!-- Center Proxy Node -->
+              <div class="proxy-pill" id="proxyPill">
+                <div class="proxy-sweep" id="proxySweep"></div>
+                <div class="proxy-icon">🚀</div>
+                <div class="proxy-info">
+                  <div class="proxy-name">Shadowrocket</div>
+                  <div class="proxy-sub" id="proxySub"><span class="pulse-dot"></span><span>:1087 · utun7</span></div>
+                </div>
+              </div>
+
+              <!-- Right Bezier Canvas -->
+              <div class="route-canvas-wrap">
+                <svg id="svgRight" viewBox="0 0 180 148" preserveAspectRatio="none"></svg>
+              </div>
+
+              <!-- Right: Exits (RFC 5737 Documentation IPs) -->
+              <div class="lane-col" id="rightExitsCol">
+                <div class="node-item exit-item" data-lane="0" data-app="antigravity">
+                  <div class="node-meta">
+                    <div class="node-name" style="justify-content:flex-end">US/SEA</div>
+                    <div class="node-sub" id="exit-0">203.0.113.88</div>
+                  </div>
+                  <span class="flag-emoji">🇺🇸</span>
+                  <span class="lane-bar" style="background:#1A6BFF"></span>
+                </div>
+                <div class="node-item exit-item" data-lane="1" data-app="claude">
+                  <div class="node-meta">
+                    <div class="node-name" style="justify-content:flex-end">JP/NRT</div>
+                    <div class="node-sub" id="exit-1">198.51.100.42</div>
+                  </div>
+                  <span class="flag-emoji">🇯🇵</span>
+                  <span class="lane-bar" style="background:#10B981"></span>
+                </div>
+                <div class="node-item exit-item" data-lane="2" data-app="cursor">
+                  <div class="node-meta">
+                    <div class="node-name" style="justify-content:flex-end">SG/SIN</div>
+                    <div class="node-sub" id="exit-2">192.0.2.64</div>
+                  </div>
+                  <span class="flag-emoji">🇸🇬</span>
+                  <span class="lane-bar" style="background:#7C3AED"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="demo-foot-strip">
+            <div class="check-row">
+              <span class="check-item"><span class="check-dot" id="chkKill">✓</span> <span data-i18n="stripKill">断网防直连</span></span>
+              <span class="check-item"><span class="check-dot">✓</span> <span data-i18n="stripPin">固定出口 IP</span></span>
+              <span class="check-item"><span class="check-dot" id="chkWebrtc">✓</span> <span data-i18n="stripWebrtc">WebRTC 防漏</span></span>
+              <span class="check-item"><span class="check-dot">✓</span> <span data-i18n="stripWake">休眠切网护航</span></span>
+            </div>
+            <span class="mono" style="font-size:10.5px;color:#6B7280;" data-i18n="stripSampleIp">演示采用 RFC 5737 示例 IP</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="main-wrap">
+    <!-- Interactive 2-Column Feature Showcase (ego(lite) signature block) -->
+    <section id="features">
+      <div class="sec-head">
+        <h2 class="sec-title" data-i18n="featHeading">所有防封难题，一次替你兜底</h2>
+        <p class="sec-sub" data-i18n="featSub">不用再靠“感觉”猜 Claude 或 Cursor 到底走了哪个节点、有没有偷偷直连。从进程、Socket、STUN 到系统休眠全链路守卫。</p>
+      </div>
+
+      <div class="split-grid">
+        <div class="feature-tabs" id="featureTabs">
+          <button class="feat-tab active" data-tab="0" type="button">
+            <div class="feat-title" data-i18n="f1Title">所有星标应用同屏分流，点击整条高亮</div>
+            <div class="feat-desc" data-i18n="f1Desc">Claude 走日本静态 ISP、Antigravity 走美国、Cursor 走新加坡——同一张极细贝塞尔拓扑图实时流转，点选任意应用即可逐跳跟踪并核对剔除 TLS 握手后的真实 1-RTT 延迟。</div>
+          </button>
+          <button class="feat-tab" data-tab="1" type="button">
+            <div class="feat-title" data-i18n="f2Title">断网冻结保会话，临时切节点免误杀</div>
+            <div class="feat-desc" data-i18n="f2Desc">一旦直连、代理离线或同区 IP 漂移（如住宅 IP 切到机房 IP），毫秒级发送 SIGSTOP 冻结进程保留上下文，代理恢复自动 SIGCONT 解冻；切节点时可点「暂停 5 分钟」倒计时护航。</div>
+          </button>
+          <button class="feat-tab" data-tab="2" type="button">
+            <div class="feat-title" data-i18n="f3Title">WebRTC / STUN 主动防泄漏与 7 项安全体检</div>
+            <div class="feat-desc" data-i18n="f3Desc">实时捕获直连 STUN/TURN 端口及公网 UDP 套接字，同时以纯 Swift 发送 RFC 5389 STUN Binding 请求核对真实公网 IP，纳入 100 分体检与桌面通知告警。</div>
+          </button>
+          <button class="feat-tab" data-tab="3" type="button">
+            <div class="feat-title" data-i18n="f4Title">合盖唤醒与切网瞬间高频护航</div>
+            <div class="feat-desc" data-i18n="f4Desc">macOS 合盖唤醒或切换 Wi-Fi 的前几秒是 TUN 尚未拉起的重灾区。AI NetGuard 监听 didWakeNotification 与 NWPathMonitor，第一时间三连核验代理与出口。</div>
+          </button>
+          <button class="feat-tab" data-tab="4" type="button">
+            <div class="feat-title" data-i18n="f5Title">单二进制内置 TUI、CLI 与 MCP 2025 Server</div>
+            <div class="feat-desc" data-i18n="f5Desc">无需任何运行库：在终端敲 ai-netguard 进入零闪烁全屏看板，或直接通过 9 个 MCP 工具让 Claude Code / Cursor / Antigravity 自检、生成规则与自动修复。</div>
+          </button>
+        </div>
+
+        <div class="feature-stage">
+          <div class="win-chrome">
+            <div class="traffic-lights">
+              <span class="tl tl-red"></span>
+              <span class="tl tl-yellow"></span>
+              <span class="tl tl-green"></span>
+            </div>
+            <div class="win-title" id="stageTabTitle">AI NetGuard · 多应用分流追踪</div>
+            <span class="mono" style="font-size:11px;color:#6B7280;" id="stageTabBadge">LIVE TOPOLOGY</span>
+          </div>
+          <div class="feature-stage-inner" id="stagePanelBody"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engineering & Compatibility Grid -->
+    <section id="compat">
+      <div class="sec-head">
+        <h2 class="sec-title" data-i18n="compatHeading">零第三方依赖，适配你现有的每一款代理软件</h2>
+        <p class="sec-sub" data-i18n="compatSub">不接管流量、不需要系统扩展授权、不绑定某家VPN客户端——纯 SwiftUI + AppKit + POSIX 底层采集打造，几秒钟融入现有工作流。</p>
+      </div>
+
+      <div class="proof-grid">
+        <div class="metric-card">
+          <div class="metric-val">0</div>
+          <div class="metric-label" data-i18n="m1Label">第三方依赖（无 Electron / Node / Sparkle，原生秒开）</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">7</div>
+          <div class="metric-label" data-i18n="m2Label">主流代理客户端分流与防 QUIC 规则一键生成导出</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">43 / 43</div>
+          <div class="metric-label" data-i18n="m3Label">内置自动化自检用例（含 STUN 编解码 / 围栏 / 自更新）</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">SHA-256</div>
+          <div class="metric-label" data-i18n="m4Label">GitHub Releases 每 6 小时静默检查 + 校验原子自更新</div>
+        </div>
+      </div>
+
+      <div class="clients-bar">
+        <div class="client-pill">Shadowrocket <span class="client-ext">.module</span></div>
+        <div class="client-pill">Clash / FlClash / Stash <span class="client-ext">.yaml</span></div>
+        <div class="client-pill">Surge <span class="client-ext">.sgmodule</span></div>
+        <div class="client-pill">Quantumult X <span class="client-ext">.list</span></div>
+        <div class="client-pill">Loon <span class="client-ext">.plugin</span></div>
+        <div class="client-pill">Surfboard <span class="client-ext">.conf</span></div>
+        <div class="client-pill">sing-box / V2Ray <span class="client-ext">.json</span></div>
+      </div>
+    </section>
+
+    <!-- CLI & MCP Section -->
+    <section id="cli-mcp">
+      <div class="sec-head">
+        <h2 class="sec-title" data-i18n="cliHeading">人类用菜单栏和独立控制台，Agent 直接调 CLI 与 MCP</h2>
+        <p class="sec-sub" data-i18n="cliSub">所有配置修改前都会自动快照备份至本地 backups 目录，支持随时一行撤销回滚。</p>
+      </div>
+
+      <div class="cli-grid">
+        <div class="terminal-card">
+          <div class="term-head">
+            <span>Terminal · zsh</span>
+            <span>~/.local/bin/ai-netguard</span>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <code class="cmd-text">/Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli</code>
+              <button class="copy-btn" data-copy="/Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli" type="button" data-i18n="copy">复制</button>
+            </div>
+            <div class="cmd-row">
+              <code class="cmd-text">ai-netguard setup claude --yes --policy "PROXY" <span class="cmd-comment"># ISP 预检+防封配置</span></code>
+              <button class="copy-btn" data-copy='ai-netguard setup claude --yes --policy "PROXY"' type="button" data-i18n="copy">复制</button>
+            </div>
+            <div class="cmd-row">
+              <code class="cmd-text">ai-netguard audit --fix <span class="cmd-comment"># 7 项 100 分体检与自动修复</span></code>
+              <button class="copy-btn" data-copy="ai-netguard audit --fix" type="button" data-i18n="copy">复制</button>
+            </div>
+            <div class="cmd-row">
+              <code class="cmd-text">ai-netguard mcp install --client claude <span class="cmd-comment"># 一键接入 MCP 2025</span></code>
+              <button class="copy-btn" data-copy="ai-netguard mcp install --client claude" type="button" data-i18n="copy">复制</button>
+            </div>
+            <div class="cmd-row">
+              <code class="cmd-text">ai-netguard update --check <span class="cmd-comment"># 检查 GitHub Releases 最新版</span></code>
+              <button class="copy-btn" data-copy="ai-netguard update --check" type="button" data-i18n="copy">复制</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mcp-card">
+          <div>
+            <h3 style="margin:0 0 8px;font-size:19px;font-weight:700;color:var(--cobalt-heading);" data-i18n="mcpTitle">MCP 2025 (stdio) · 9 个内置工具</h3>
+            <p style="margin:0 0 14px;font-size:13.5px;line-height:1.6;color:var(--ink-secondary);" data-i18n="mcpDesc">遵循 2025-03-26 MCP 规范，内置结构化输出与工具安全标注（readOnlyHint / destructiveHint），Claude Code、Cursor、Antigravity 均可直接调用诊断并热更新菜单栏。</p>
+            <div class="mcp-tools">
+              <span class="mcp-tag">setup_claude_guard</span>
+              <span class="mcp-tag">get_network_status</span>
+              <span class="mcp-tag">run_health_audit</span>
+              <span class="mcp-tag">apply_fix</span>
+              <span class="mcp-tag">undo_last_fix</span>
+              <span class="mcp-tag">generate_proxy_rules</span>
+              <span class="mcp-tag">run_kill_switch_dry_run</span>
+              <span class="mcp-tag">get_config</span>
+              <span class="mcp-tag">get_traffic_stats</span>
+            </div>
+          </div>
+          <div>
+            <a class="cta-dark-outline" href="https://github.com/Denszh/ai-net-guard/blob/main/AGENTS.md" target="_blank" rel="noopener" data-i18n="mcpAgentsLink">查看 Agent 标准协作指南 (AGENTS.md) →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq">
+      <div class="sec-head">
+        <h2 class="sec-title" data-i18n="faqHeading">常见问题</h2>
+      </div>
+      <div class="faq-list">
+        <div class="faq-item open">
+          <button class="faq-q" type="button">
+            <span data-i18n="q1">首次下载打开提示「无法验证开发者 / 已损坏」怎么办？</span>
+            <span class="faq-plus">+</span>
+          </button>
+          <div class="faq-a">
+            <div data-i18n="a1">发布包使用 Ad-hoc 本地签名且暂未经过 Apple 公证，拖入 /Applications 后执行一次隔离属性清理即可正常打开（后续应用内一键自更新会自动清理隔离属性，无需重复操作）：</div>
+            <div class="inline-code-copy">
+              <code>xattr -dr com.apple.quarantine /Applications/AINetGuard.app && open /Applications/AINetGuard.app</code>
+              <button class="copy-btn" data-copy="xattr -dr com.apple.quarantine /Applications/AINetGuard.app && open /Applications/AINetGuard.app" type="button" data-i18n="copy">复制</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="faq-item">
+          <button class="faq-q" type="button">
+            <span data-i18n="q2">AI NetGuard 会修改我的代理配置或替代 Shadowrocket / Clash 吗？</span>
+            <span class="faq-plus">+</span>
+          </button>
+          <div class="faq-a" data-i18n="a2">不会。AI NetGuard 是零侵入的网络监控、规则辅助与断网防漏工具，底层由你熟悉的 Shadowrocket、Clash、FlClash、Surge 或 sing-box 负责实际转发；我们只帮你确认每个 AI 进程是否真正走了代理、出口 IP 是否纯净稳定，并在泄漏发生时冻结拦截。</div>
+        </div>
+
+        <div class="faq-item">
+          <button class="faq-q" type="button">
+            <span data-i18n="q3">为什么 AI NetGuard 里测到的延迟和代理软件列表里看到的不同？</span>
+            <span class="faq-plus">+</span>
+          </button>
+          <div class="faq-a" data-i18n="a3">代理软件列表测的多是到代理入口服务器的 TCP 连通耗时（例如 40~80ms），而 AI NetGuard 从 v1.3.0 起统计的是「本机 → 代理节点 → 远端 AI / Cloudflare → 返回」的完整 1-RTT 端到端响应延迟（已自动剔除首次 TLS 握手开销），因此更贴近真实的 AI 对话体感速度。</div>
+        </div>
+
+        <div class="faq-item">
+          <button class="faq-q" type="button">
+            <span data-i18n="q4">想让某个应用单独走 US 节点而 Claude 继续锁死日本静态 IP，如何配置？</span>
+            <span class="faq-plus">+</span>
+          </button>
+          <div class="faq-a" data-i18n="a4">在代理软件里将该应用的域名或进程规则指向 US 节点（可用 AI NetGuard 的「工具 → 规则」按应用生成配置），然后在 AI NetGuard「设置 → 监控应用」中可为每个应用单独设置允许国家或独立端口，互不干扰。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Silver CTA Card (ego(lite) footer style) -->
+    <section class="bottom-cta">
+      <div class="bottom-cta-glow"></div>
+      <h2 data-i18n="bottomTitle">今天就开始守护你的 AI 出口</h2>
+      <p data-i18n="bottomSub">免费开源、零依赖、完全在本地运行。几秒钟为 Claude、Antigravity 与 Cursor 加上最后一道安全防线。</p>
+      <div class="hero-actions" style="margin-bottom:0;">
+        <a class="cta-primary release-dl-link" href="https://github.com/Denszh/ai-net-guard/releases/latest">
+          <span data-i18n="heroCtaPrimary">下载 macOS 版 · </span><span class="release-ver-text">v1.3.0</span> ↓
+        </a>
+        <a class="cta-dark-outline" href="https://github.com/Denszh/ai-net-guard#readme" target="_blank" rel="noopener" data-i18n="bottomDocs">阅读完整文档</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>AI NetGuard · Native macOS Liquid Glass Utility · MIT License</span>
+    <div style="display:flex;gap:18px;">
+      <a href="https://github.com/Denszh/ai-net-guard" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/Denszh/ai-net-guard/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Denszh/ai-net-guard/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const topbar = document.getElementById("topbar");
+      window.addEventListener("scroll", () => {
+        topbar.classList.toggle("scrolled", window.scrollY > 24);
+      }, { passive: true });
+
+      // Bilingual Dictionary (ZH / EN)
+      const dict = {
+        zh: {
+          navDownload: "下载",
+          navRoute: "路线演示",
+          navFeatures: "核心能力",
+          navCompat: "兼容生态",
+          navCli: "CLI & MCP",
+          navFaq: "常见问题",
+          heroBadge: "macOS 14+ 原生菜单栏防封卫士 · 零第三方依赖 · 43 项内置自检",
+          heroTitle: "看清并守住每一个 AI 应用的出口流量",
+          heroSub: "实时追踪 Claude、Antigravity、Cursor 与 ChatGPT 的真实分流出口、WebRTC 泄漏与节点漂移。一旦代理闪断或偷走直连，毫秒级冻结或退出进程保账号。",
+          heroCtaPrimary: "下载 macOS 版 · ",
+          heroCtaGithub: "查看 GitHub 源码",
+          demoSubtitle: "实时交互路线演示（点击应用可高亮追踪）",
+          btnSimLeak: "⚡ 模拟直连泄漏",
+          btnSimLeakStop: "✓ 恢复安全状态",
+          btnSimPause: "⏸ 暂停保护 5m",
+          ksOn: "安全保护已开启",
+          ksChipFreeze: "冻结防漏 SIGSTOP",
+          ksDescOn: "代理断开、偷偷直连或出口 IP 突然变动时，将自动冻结进程保留上下文防封号。",
+          latFast: "流畅",
+          routePathLabel: "连接路径",
+          routeMultiPill: "3 条实时分流",
+          routeReset: "显示全部",
+          routeHint: "点击左侧应用或右侧出口高亮单条完整链路",
+          stripKill: "断网防直连",
+          stripPin: "固定出口 IP",
+          stripWebrtc: "WebRTC 防漏",
+          stripWake: "休眠切网护航",
+          stripSampleIp: "演示采用 RFC 5737 示例 IP",
+          featHeading: "所有防封难题，一次替你兜底",
+          featSub: "不用再靠“感觉”猜 Claude 或 Cursor 到底走了哪个节点、有没有偷偷直连。从进程、Socket、STUN 到系统休眠全链路守卫。",
+          f1Title: "所有星标应用同屏分流，点击整条高亮",
+          f1Desc: "Claude 走日本静态 ISP、Antigravity 走美国、Cursor 走新加坡——同一张极细贝塞尔拓扑图实时流转，点选任意应用即可逐跳跟踪并核对剔除 TLS 握手后的真实 1-RTT 延迟。",
+          f2Title: "断网冻结保会话，临时切节点免误杀",
+          f2Desc: "一旦直连、代理离线或同区 IP 漂移（如住宅 IP 切到机房 IP），毫秒级发送 SIGSTOP 冻结进程保留上下文，代理恢复自动 SIGCONT 解冻；切节点时可点「暂停 5 分钟」倒计时护航。",
+          f3Title: "WebRTC / STUN 主动防泄漏与 7 项安全体检",
+          f3Desc: "实时捕获直连 STUN/TURN 端口及公网 UDP 套接字，同时以纯 Swift 发送 RFC 5389 STUN Binding 请求核对真实公网 IP，纳入 100 分体检与桌面通知告警。",
+          f4Title: "合盖唤醒与切网瞬间高频护航",
+          f4Desc: "macOS 合盖唤醒或切换 Wi-Fi 的前几秒是 TUN 尚未拉起的重灾区。AI NetGuard 监听 didWakeNotification 与 NWPathMonitor，第一时间三连核验代理与出口。",
+          f5Title: "单二进制内置 TUI、CLI 与 MCP 2025 Server",
+          f5Desc: "无需任何运行库：在终端敲 ai-netguard 进入零闪烁全屏看板，或直接通过 9 个 MCP 工具让 Claude Code / Cursor / Antigravity 自检、生成规则与自动修复。",
+          compatHeading: "零第三方依赖，适配你现有的每一款代理软件",
+          compatSub: "不接管流量、不需要系统扩展授权、不绑定某家VPN客户端——纯 SwiftUI + AppKit + POSIX 底层采集打造，几秒钟融入现有工作流。",
+          m1Label: "第三方依赖（无 Electron / Node / Sparkle，原生秒开）",
+          m2Label: "主流代理客户端分流与防 QUIC 规则一键生成导出",
+          m3Label: "内置自动化自检用例（含 STUN 编解码 / 围栏 / 自更新）",
+          m4Label: "GitHub Releases 每 6 小时静默检查 + 校验原子自更新",
+          cliHeading: "人类用菜单栏和独立控制台，Agent 直接调 CLI 与 MCP",
+          cliSub: "所有配置修改前都会自动快照备份至本地 backups 目录，支持随时一行撤销回滚。",
+          copy: "复制",
+          copied: "已复制 ✓",
+          mcpTitle: "MCP 2025 (stdio) · 9 个内置工具",
+          mcpDesc: "遵循 2025-03-26 MCP 规范，内置结构化输出与工具安全标注（readOnlyHint / destructiveHint），Claude Code、Cursor、Antigravity 均可直接调用诊断并热更新菜单栏。",
+          mcpAgentsLink: "查看 Agent 标准协作指南 (AGENTS.md) →",
+          faqHeading: "常见问题",
+          q1: "首次下载打开提示「无法验证开发者 / 已损坏」怎么办？",
+          a1: "发布包使用 Ad-hoc 本地签名且暂未经过 Apple 公证，拖入 /Applications 后执行一次隔离属性清理即可正常打开（后续应用内一键自更新会自动清理隔离属性，无需重复操作）：",
+          q2: "AI NetGuard 会修改我的代理配置或替代 Shadowrocket / Clash 吗？",
+          a2: "不会。AI NetGuard 是零侵入的网络监控、规则辅助与断网防漏工具，底层由你熟悉的 Shadowrocket、Clash、FlClash、Surge 或 sing-box 负责实际转发；我们只帮你确认每个 AI 进程是否真正走了代理、出口 IP 是否纯净稳定，并在泄漏发生时冻结拦截。",
+          q3: "为什么 AI NetGuard 里测到的延迟和代理软件列表里看到的不同？",
+          a3: "代理软件列表测的多是到代理入口服务器的 TCP 连通耗时（例如 40~80ms），而 AI NetGuard 从 v1.3.0 起统计的是「本机 → 代理节点 → 远端 AI / Cloudflare → 返回」的完整 1-RTT 端到端响应延迟（已自动剔除首次 TLS 握手开销），因此更贴近真实的 AI 对话体感速度。",
+          q4: "想让某个应用单独走 US 节点而 Claude 继续锁死日本静态 IP，如何配置？",
+          a4: "在代理软件里将该应用的域名或进程规则指向 US 节点（可用 AI NetGuard 的「工具 → 规则」按应用生成配置），然后在 AI NetGuard「设置 → 监控应用」中可为每个应用单独设置允许国家或独立端口，互不干扰。",
+          bottomTitle: "今天就开始守护你的 AI 出口",
+          bottomSub: "免费开源、零依赖、完全在本地运行。几秒钟为 Claude、Antigravity 与 Cursor 加上最后一道安全防线。",
+          bottomDocs: "阅读完整文档"
+        },
+        en: {
+          navDownload: "Download",
+          navRoute: "Route Demo",
+          navFeatures: "Features",
+          navCompat: "Compatibility",
+          navCli: "CLI & MCP",
+          navFaq: "FAQ",
+          heroBadge: "Native macOS 14+ AI Egress Guard · Zero Dependencies · 43 Self-Tests",
+          heroTitle: "See and lock every AI app's outbound exit IP",
+          heroSub: "Track real-time split routes, WebRTC/UDP leaks, and exit IP drift for Claude, Antigravity, Cursor, and ChatGPT. Freeze or halt leaked processes in milliseconds before accounts get flagged.",
+          heroCtaPrimary: "Download for macOS · ",
+          heroCtaGithub: "View on GitHub",
+          demoSubtitle: "Interactive Route Map Demo (click any app to spotlight)",
+          btnSimLeak: "⚡ Simulate Direct Leak",
+          btnSimLeakStop: "✓ Restore Safe State",
+          btnSimPause: "⏸ Pause Guard 5m",
+          ksOn: "Kill Switch Armed",
+          ksChipFreeze: "Freeze SIGSTOP",
+          ksDescOn: "Automatically freezes processes preserving session context on direct leak, proxy drop, or sudden exit IP drift.",
+          latFast: "Fast",
+          routePathLabel: "Route Path",
+          routeMultiPill: "3 Active Splits",
+          routeReset: "Show All",
+          routeHint: "Click any app or exit node to spotlight its end-to-end route",
+          stripKill: "Kill Switch",
+          stripPin: "Pinned Exit IP",
+          stripWebrtc: "WebRTC Safe",
+          stripWake: "Wake & Switch Guard",
+          stripSampleIp: "Demo uses RFC 5737 sample IPs",
+          featHeading: "All the anti-ban hard parts, already handled",
+          featSub: "Stop guessing which exit IP or country your AI apps and child processes actually use. Full visibility from POSIX sockets and STUN probes to macOS wake events.",
+          f1Title: "Multi-app converging topology with click-to-spotlight",
+          f1Desc: "Watch Claude on JP static ISP, Antigravity on US, and Cursor on SG simultaneously through hairline Bezier light-streaks. Click any row to spotlight its exact proxy hop and true 1-RTT latency.",
+          f2Title: "SIGSTOP Kill Switch & temporary pause timer for node switching",
+          f2Desc: "Freeze leaking processes with SIGSTOP without losing terminal or IDE context, auto-resuming via SIGCONT when the proxy recovers — or pause protection for 5–30 minutes while switching nodes.",
+          f3Title: "WebRTC / STUN UDP leak probe & 7-point 100-score audit",
+          f3Desc: "Detects unproxied STUN/TURN & UDP sockets in real time and sends pure-Swift RFC 5389 STUN Binding requests to confirm public UDP matches your proxy exits.",
+          f4Title: "Sleep-wake & network-switch rapid escort",
+          f4Desc: "The first 1–3 seconds after waking macOS or changing Wi-Fi are prime leak windows. Listeners on didWakeNotification and NWPathMonitor run an instant verification burst.",
+          f5Title: "Single binary with built-in TUI, CLI & MCP 2025 Server",
+          f5Desc: "Run ai-netguard in terminal for a flicker-free dashboard, or wire 9 MCP tools (2025-03-26 spec) directly into Claude Code, Cursor, or Antigravity.",
+          compatHeading: "Zero external dependencies. Works with your existing proxy client.",
+          compatSub: "No System Extension approvals, no traffic interception hijack — pure SwiftUI, AppKit, and POSIX inspection ready in seconds.",
+          m1Label: "Third-party dependencies (no Electron, Node, or Sparkle bloat)",
+          m2Label: "Proxy rule formats generated & exported with QUIC blocking",
+          m3Label: "Built-in self-tests covering STUN codec, geo-fences & self-updater",
+          m4Label: "GitHub Releases 6h background check + SHA-256 atomic self-update",
+          cliHeading: "Menu bar & standalone console for humans, CLI & MCP for agents",
+          cliSub: "Every automated config mutation creates an instant local backup snapshot with 1-command undo.",
+          copy: "Copy",
+          copied: "Copied ✓",
+          mcpTitle: "MCP 2025 (stdio) · 9 Built-in Tools",
+          mcpDesc: "Compliant with 2025-03-26 MCP annotations & structuredContent. Any coding agent can audit, generate per-app rules, and hot-reload the menu bar.",
+          mcpAgentsLink: "Read Agent Collaboration Guide (AGENTS.md) →",
+          faqHeading: "FAQ",
+          q1: "What if macOS shows an unverified developer prompt on first launch?",
+          a1: "Prebuilt releases use ad-hoc signing without paid Apple notarization. Clear the quarantine attribute once after moving AI NetGuard into /Applications (subsequent in-app self-updates do this automatically):",
+          q2: "Does AI NetGuard replace Shadowrocket, Clash, or Surge?",
+          a2: "No. AI NetGuard stays non-invasive alongside your preferred proxy client, verifying each AI process socket-by-socket, exporting per-app rules, and enforcing Kill Switch protection.",
+          q3: "Why does latency differ from TCP ping inside my proxy client?",
+          a3: "Proxy lists measure TCP handshake to the proxy server alone. AI NetGuard (v1.3+) measures real end-to-end 1-RTT HTTP response latency through the tunnel to AI/Cloudflare endpoints with cold TLS handshake stripped out.",
+          q4: "How do I route one app to US while keeping Claude pinned to JP?",
+          a4: "Point the app's domain or process rule to your US node inside your proxy client (using Tools → Rules presets), and optionally assign per-app allowed countries or an independent local proxy port in Settings → Monitored Apps.",
+          bottomTitle: "Start guarding your AI exits today",
+          bottomSub: "Free, open source, zero dependencies, 100% local on macOS.",
+          bottomDocs: "Read Full Docs"
+        }
+      };
+
+      let curLang = "zh";
+      function applyLang(lang) {
+        curLang = lang;
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.getElementById("langToggle").textContent = lang === "zh" ? "EN" : "中文";
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.getAttribute("data-i18n");
+          if (dict[lang][key] !== undefined) {
+            el.textContent = dict[lang][key];
+          }
+        });
+        renderDemoState();
+        renderFeatureStage(activeFeatureIdx);
+      }
+      document.getElementById("langToggle").addEventListener("click", () => {
+        applyLang(curLang === "zh" ? "en" : "zh");
+      });
+
+      // Interactive Route Map Demo State
+      const lanes = [
+        { app: "Antigravity", portLabel: "utun7", ip: "203.0.113.88", region: "US/SEA", color: "#1A6BFF", conns: 7 },
+        { app: "Claude", portLabel: ":1087", ip: "198.51.100.42", region: "JP/NRT", color: "#10B981", conns: 8 },
+        { app: "Cursor", portLabel: ":1087", ip: "192.0.2.64", region: "SG/SIN", color: "#7C3AED", conns: 5 }
+      ];
+      let highlightedIdx = null;
+      let leakSim = false;
+      let pauseCountdown = 0;
+      let pauseTimer = null;
+
+      function renderDemoState() {
+        const t = dict[curLang];
+        const ksBanner = document.getElementById("ksBanner");
+        const ksShield = document.getElementById("ksShieldIcon");
+        const ksTitle = document.getElementById("ksTitle");
+        const ksChip = document.getElementById("ksChip");
+        const ksDesc = document.getElementById("ksDesc");
+        const simLeakBtn = document.getElementById("simLeakBtn");
+        const simPauseBtn = document.getElementById("simPauseBtn");
+        const chkKill = document.getElementById("chkKill");
+        const chkWebrtc = document.getElementById("chkWebrtc");
+        const proxyPill = document.getElementById("proxyPill");
+        const proxySub = document.getElementById("proxySub");
+
+        ksBanner.classList.remove("leak-state", "paused-state");
+        simLeakBtn.classList.remove("active-danger");
+        simPauseBtn.classList.remove("active-amber");
+        proxyPill.classList.remove("bypassed");
+        chkKill.textContent = "✓";
+        chkKill.className = "check-dot";
+        chkWebrtc.textContent = "✓";
+        chkWebrtc.className = "check-dot";
+
+        if (leakSim) {
+          ksBanner.classList.add("leak-state");
+          simLeakBtn.classList.add("active-danger");
+          simLeakBtn.textContent = t.btnSimLeakStop;
+          ksShield.textContent = "🚨";
+          ksTitle.textContent = curLang === "zh" ? "检测到直连泄漏 · 已冻结 Claude！" : "Direct Leak Caught · Claude Frozen!";
+          ksChip.textContent = curLang === "zh" ? "SIGSTOP 已拦截" : "SIGSTOP Frozen";
+          ksDesc.textContent = curLang === "zh"
+            ? "拦截 Claude 绕过代理直连公网 (203.0.113.99)，已保留会话上下文等待代理恢复。"
+            : "Blocked unproxied socket from Claude cleanly via SIGSTOP while preserving IDE/CLI state.";
+          chkKill.textContent = "!";
+          chkKill.className = "check-dot warn";
+          chkWebrtc.textContent = "!";
+          chkWebrtc.className = "check-dot warn";
+          proxySub.innerHTML = `<span style="color:#DC2626">! ${curLang === "zh" ? "部分绕过" : "Bypassed"}</span>`;
+        } else if (pauseCountdown > 0) {
+          ksBanner.classList.add("paused-state");
+          simPauseBtn.classList.add("active-amber");
+          const mm = String(Math.floor(pauseCountdown / 60)).padStart(2, "0");
+          const ss = String(pauseCountdown % 60).padStart(2, "0");
+          simPauseBtn.textContent = (curLang === "zh" ? "▶ 恢复保护 (" : "▶ Resume (") + mm + ":" + ss + ")";
+          ksShield.textContent = "⏸";
+          ksTitle.textContent = (curLang === "zh" ? "保护已临时暂停 · 剩余 " : "Guard Paused · ") + mm + ":" + ss;
+          ksChip.textContent = curLang === "zh" ? "方便切换节点" : "Node Switch Window";
+          ksDesc.textContent = curLang === "zh"
+            ? "暂停期间不冻结应用，倒计时归零后自动恢复断网保护并重新核验所有出口 IP。"
+            : "Processes will not be frozen while you switch proxy nodes; resumes and re-probes automatically at 00:00.";
+          proxySub.innerHTML = `<span class="pulse-dot"></span><span>:1087 · utun7</span>`;
+          simLeakBtn.textContent = t.btnSimLeak;
+        } else {
+          ksShield.textContent = "🛡️";
+          ksTitle.textContent = t.ksOn;
+          ksChip.textContent = t.ksChipFreeze;
+          ksDesc.textContent = t.ksDescOn;
+          simLeakBtn.textContent = t.btnSimLeak;
+          simPauseBtn.textContent = t.btnSimPause;
+          proxySub.innerHTML = `<span class="pulse-dot"></span><span>:1087 · utun7</span>`;
+        }
+
+        // Update lane nodes
+        lanes.forEach((lane, idx) => {
+          const isLeakLane = leakSim && idx === 1;
+          const isDim = highlightedIdx !== null && highlightedIdx !== idx;
+          const isHi = highlightedIdx === idx;
+          document.querySelectorAll(`[data-lane="${idx}"]`).forEach((node) => {
+            node.classList.toggle("dimmed", isDim);
+            node.classList.toggle("highlighted", isHi && !isLeakLane);
+            node.classList.toggle("leak", isLeakLane);
+          });
+          const subEl = document.getElementById(`sub-${idx}`);
+          const exitEl = document.getElementById(`exit-${idx}`);
+          if (subEl) {
+            subEl.textContent = isLeakLane
+              ? (curLang === "zh" ? "已冻结 · 直连!" : "Frozen · Leak!")
+              : (curLang === "zh" ? `${lane.conns} 连接 · ${lane.portLabel}` : `${lane.conns} conns · ${lane.portLabel}`);
+          }
+          if (exitEl) {
+            exitEl.textContent = isLeakLane ? "direct-isp!" : lane.ip;
+            exitEl.style.color = isLeakLane ? "#DC2626" : "";
+          }
+        });
+
+        const pill = document.getElementById("routeFocusPill");
+        const resetBtn = document.getElementById("routeResetBtn");
+        if (highlightedIdx !== null) {
+          const l = lanes[highlightedIdx];
+          pill.textContent = `${l.app} → ${l.region}`;
+          pill.style.background = l.color + "1F";
+          pill.style.color = l.color;
+          resetBtn.classList.add("visible");
+        } else if (leakSim) {
+          pill.textContent = curLang === "zh" ? "Claude · 直连泄漏!" : "Claude · Direct Leak!";
+          pill.style.background = "rgba(220,38,38,0.14)";
+          pill.style.color = "#DC2626";
+          resetBtn.classList.remove("visible");
+        } else {
+          pill.textContent = t.routeMultiPill;
+          pill.style.background = "rgba(26,107,255,0.11)";
+          pill.style.color = "#0E4FD6";
+          resetBtn.classList.remove("visible");
+        }
+      }
+
+      document.querySelectorAll("#topologyGrid .node-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const idx = Number(el.getAttribute("data-lane"));
+          highlightedIdx = (highlightedIdx === idx) ? null : idx;
+          renderDemoState();
+        });
+      });
+      document.getElementById("routeResetBtn").addEventListener("click", () => {
+        highlightedIdx = null;
+        renderDemoState();
+      });
+      document.getElementById("simLeakBtn").addEventListener("click", () => {
+        leakSim = !leakSim;
+        if (leakSim && pauseCountdown > 0) {
+          clearInterval(pauseTimer);
+          pauseCountdown = 0;
+        }
+        renderDemoState();
+      });
+      document.getElementById("simPauseBtn").addEventListener("click", () => {
+        if (pauseCountdown > 0) {
+          clearInterval(pauseTimer);
+          pauseCountdown = 0;
+        } else {
+          leakSim = false;
+          pauseCountdown = 300;
+          clearInterval(pauseTimer);
+          pauseTimer = setInterval(() => {
+            pauseCountdown = Math.max(0, pauseCountdown - 1);
+            if (pauseCountdown === 0) clearInterval(pauseTimer);
+            renderDemoState();
+          }, 1000);
+        }
+        renderDemoState();
+      });
+
+      // Synchronized 3-stage hairline Bezier light-streak animation (App -> Proxy Sweep -> Exit)
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svgLeft = document.getElementById("svgLeft");
+      const svgRight = document.getElementById("svgRight");
+      const proxySweep = document.getElementById("proxySweep");
+      const proxyPillEl = document.getElementById("proxyPill");
+      const leftOuterY = [22, 74, 126];
+      const innerY = [65, 74, 83];
+
+      function evalCubic(t, p0, c1, c2, p3) {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * mt * p0.x + 3 * mt * mt * t * c1.x + 3 * mt * t * t * c2.x + t * t * t * p3.x,
+          y: mt * mt * mt * p0.y + 3 * mt * mt * t * c1.y + 3 * mt * t * t * c2.y + t * t * t * p3.y
+        };
+      }
+
+      function createBezierDefs(svg, fanIn) {
+        svg.innerHTML = "";
+        const items = [];
+        for (let i = 0; i < 3; i++) {
+          const p0 = fanIn ? { x: 2, y: leftOuterY[i] } : { x: 2, y: innerY[i] };
+          const p3 = fanIn ? { x: 175, y: innerY[i] } : { x: 175, y: leftOuterY[i] };
+          const dx = p3.x - p0.x;
+          const c1 = { x: p0.x + dx * 0.48, y: p0.y };
+          const c2 = { x: p3.x - dx * 0.48, y: p3.y };
+          const d = `M ${p0.x} ${p0.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${p3.x} ${p3.y}`;
+
+          const base = document.createElementNS(svgNS, "path");
+          base.setAttribute("d", d);
+          base.setAttribute("fill", "none");
+          base.setAttribute("stroke-linecap", "round");
+
+          const arrow = document.createElementNS(svgNS, "path");
+          arrow.setAttribute("d", `M ${p3.x - 4.5} ${p3.y - 3} L ${p3.x + 1} ${p3.y} L ${p3.x - 4.5} ${p3.y + 3}`);
+          arrow.setAttribute("fill", "none");
+          arrow.setAttribute("stroke-linecap", "round");
+          arrow.setAttribute("stroke-linejoin", "round");
+
+          const streak = document.createElementNS(svgNS, "path");
+          streak.setAttribute("fill", "none");
+          streak.setAttribute("stroke-linecap", "round");
+
+          svg.appendChild(base);
+          svg.appendChild(arrow);
+          svg.appendChild(streak);
+          items.push({ p0, c1, c2, p3, base, arrow, streak });
+        }
+        return items;
+      }
+
+      const leftPaths = createBezierDefs(svgLeft, true);
+      const rightPaths = createBezierDefs(svgRight, false);
+
+      function renderTopologyFrame(ts) {
+        const now = ts * 0.001;
+        let sweepInfo = null;
+
+        for (let i = 0; i < 3; i++) {
+          const isLeak = leakSim && i === 1;
+          const isDim = highlightedIdx !== null && highlightedIdx !== i;
+          const isHi = highlightedIdx === i;
+          const color = isLeak ? "#DC2626" : lanes[i].color;
+          const dimAlpha = isDim ? 0.2 : 1.0;
+          const baseWidth = isHi ? "1.35" : "0.95";
+
+          const rate = isHi ? 0.62 : 0.45;
+          const u = ((now * rate) + i / 3) % 1;
+
+          // Update Left
+          const lp = leftPaths[i];
+          lp.base.setAttribute("stroke", color);
+          lp.base.setAttribute("stroke-width", baseWidth);
+          lp.base.setAttribute("stroke-opacity", String((isHi ? 0.9 : 0.52) * dimAlpha));
+          lp.base.setAttribute("stroke-dasharray", isLeak ? "4 3" : "none");
+          lp.arrow.setAttribute("stroke", color);
+          lp.arrow.setAttribute("stroke-width", isHi ? "1.35" : "1.05");
+          lp.arrow.setAttribute("stroke-opacity", String(0.85 * dimAlpha));
+
+          if (!isDim && u <= 0.44) {
+            const head = Math.min(1, u / 0.42);
+            const tail = Math.max(0, head - 0.28);
+            let sd = "";
+            for (let s = 0; s <= 7; s++) {
+              const pt = evalCubic(tail + (head - tail) * (s / 7), lp.p0, lp.c1, lp.c2, lp.p3);
+              sd += (s === 0 ? "M " : " L ") + pt.x.toFixed(1) + " " + pt.y.toFixed(1);
+            }
+            lp.streak.setAttribute("d", sd);
+            lp.streak.setAttribute("stroke", color);
+            lp.streak.setAttribute("stroke-width", isHi ? "2.1" : "1.65");
+            lp.streak.setAttribute("stroke-opacity", "0.95");
+          } else {
+            lp.streak.setAttribute("stroke-opacity", "0");
+          }
+
+          // Stage 2 sweep check
+          if (!isDim && u >= 0.36 && u <= 0.64) {
+            sweepInfo = { p: (u - 0.36) / 0.28, color };
+          }
+
+          // Update Right
+          const rp = rightPaths[i];
+          rp.base.setAttribute("stroke", color);
+          rp.base.setAttribute("stroke-width", baseWidth);
+          rp.base.setAttribute("stroke-opacity", String((isHi ? 0.9 : 0.52) * dimAlpha));
+          rp.base.setAttribute("stroke-dasharray", isLeak ? "4 3" : "none");
+          rp.arrow.setAttribute("stroke", color);
+          rp.arrow.setAttribute("stroke-width", isHi ? "1.35" : "1.05");
+          rp.arrow.setAttribute("stroke-opacity", String(0.85 * dimAlpha));
+
+          if (!isDim && u >= 0.56) {
+            const head = Math.min(1, (u - 0.58) / 0.42);
+            const tail = Math.max(0, head - 0.28);
+            let sd = "";
+            for (let s = 0; s <= 7; s++) {
+              const pt = evalCubic(tail + (head - tail) * (s / 7), rp.p0, rp.c1, rp.c2, rp.p3);
+              sd += (s === 0 ? "M " : " L ") + pt.x.toFixed(1) + " " + pt.y.toFixed(1);
+            }
+            rp.streak.setAttribute("d", sd);
+            rp.streak.setAttribute("stroke", color);
+            rp.streak.setAttribute("stroke-width", isHi ? "2.1" : "1.65");
+            rp.streak.setAttribute("stroke-opacity", "0.95");
+          } else {
+            rp.streak.setAttribute("stroke-opacity", "0");
+          }
+        }
+
+        if (sweepInfo) {
+          const w = proxyPillEl.clientWidth || 148;
+          proxySweep.style.left = `${-44 + (w + 48) * sweepInfo.p}px`;
+          proxySweep.style.background = `linear-gradient(90deg, transparent, ${sweepInfo.color}48, transparent)`;
+          proxyPillEl.style.borderColor = `${sweepInfo.color}70`;
+        } else {
+          proxySweep.style.left = "-48px";
+          proxyPillEl.style.borderColor = leakSim ? "rgba(220,38,38,0.45)" : "rgba(26,107,255,0.28)";
+        }
+
+        requestAnimationFrame(renderTopologyFrame);
+      }
+      requestAnimationFrame(renderTopologyFrame);
+
+      // Feature Tabs Showcase Content
+      let activeFeatureIdx = 0;
+      const stageData = [
+        {
+          titleZh: "AI NetGuard · 多应用分流实景",
+          titleEn: "AI NetGuard · Multi-App Split View",
+          badge: "1-RTT LATENCY",
+          htmlZh: `
+            <div class="mock-card">
+              <div class="mock-row"><strong>Claude ★ · 静态 ISP</strong><span class="mono" style="color:#0F766E">198.51.100.42 · JP/NRT · 142ms</span></div>
+              <div class="mock-row"><strong>Antigravity ★ · 分流节点</strong><span class="mono" style="color:#1A6BFF">203.0.113.88 · US/SEA · 214ms</span></div>
+              <div class="mock-row"><strong>Cursor ★ · 分流节点</strong><span class="mono" style="color:#7C3AED">192.0.2.64 · SG/SIN · 96ms</span></div>
+            </div>
+            <div class="mock-card" style="background:#EFF6FF;border-color:rgba(26,107,255,0.2)">
+              <div style="font-size:12.5px;font-weight:600;color:#1B439E;margin-bottom:4px;">真实 1-RTT 响应延迟</div>
+              <div style="font-size:12px;color:#475569;">计算 <code class="mono">time_starttransfer - time_pretransfer</code>，剥离冷启动 TLS 握手耗时，告别动辄 800ms 的虚高误判。</div>
+            </div>`,
+          htmlEn: `
+            <div class="mock-card">
+              <div class="mock-row"><strong>Claude ★ · Static ISP</strong><span class="mono" style="color:#0F766E">198.51.100.42 · JP/NRT · 142ms</span></div>
+              <div class="mock-row"><strong>Antigravity ★ · Split Node</strong><span class="mono" style="color:#1A6BFF">203.0.113.88 · US/SEA · 214ms</span></div>
+              <div class="mock-row"><strong>Cursor ★ · Split Node</strong><span class="mono" style="color:#7C3AED">192.0.2.64 · SG/SIN · 96ms</span></div>
+            </div>
+            <div class="mock-card" style="background:#EFF6FF;border-color:rgba(26,107,255,0.2)">
+              <div style="font-size:12.5px;font-weight:600;color:#1B439E;margin-bottom:4px;">True 1-RTT Latency</div>
+              <div style="font-size:12px;color:#475569;">Subtracts cold-start TLS handshake overhead (<code class="mono">starttransfer - pretransfer</code>) for accurate round-trip measurements.</div>
+            </div>`
+        },
+        {
+          titleZh: "AI NetGuard · 断网保护与节点切换窗",
+          titleEn: "AI NetGuard · SIGSTOP & Pause Window",
+          badge: "KILL SWITCH",
+          htmlZh: `
+            <div class="mock-card">
+              <div class="mock-row"><span>冻结模式 (SIGSTOP)</span><span class="mono" style="color:#0F766E">保留会话 · 自动解冻</span></div>
+              <div class="mock-row"><span>自动退出 (SIGTERM)</span><span class="mono" style="color:#DC2626">零容忍直接断连</span></div>
+              <div class="mock-row"><span>换节点暂离倒计时</span><span class="mono" style="color:#D97706">5m / 15m / 30m 自动恢复</span></div>
+            </div>
+            <div class="mock-card" style="background:#ECFDF5;border-color:rgba(16,185,129,0.25)">
+              <div style="font-size:12.5px;font-weight:600;color:#0F766E;margin-bottom:4px;">同区 IP 换线也能防封</div>
+              <div style="font-size:12px;color:#475569;">开启「固定出口 IP」后，即便节点仍在同一国家，一旦住宅 IP 切到机房 IP 也会立即标红或冻结。</div>
+            </div>`,
+          htmlEn: `
+            <div class="mock-card">
+              <div class="mock-row"><span>Freeze Mode (SIGSTOP)</span><span class="mono" style="color:#0F766E">Keeps session · Auto-resumes</span></div>
+              <div class="mock-row"><span>Terminate (SIGTERM)</span><span class="mono" style="color:#DC2626">Instant hard cutoff</span></div>
+              <div class="mock-row"><span>Node-Switch Pause</span><span class="mono" style="color:#D97706">5m / 15m / 30m countdown</span></div>
+            </div>
+            <div class="mock-card" style="background:#ECFDF5;border-color:rgba(16,185,129,0.25)">
+              <div style="font-size:12.5px;font-weight:600;color:#0F766E;margin-bottom:4px;">Same-Country Drift Protection</div>
+              <div style="font-size:12px;color:#475569;">Even within the same country, switching from a pinned ISP exit to a datacenter IP immediately alerts or freezes.</div>
+            </div>`
+        },
+        {
+          titleZh: "AI NetGuard · 7 项安全体检 (WebRTC)",
+          titleEn: "AI NetGuard · 7-Point Health Audit",
+          badge: "100 / 100 · A",
+          htmlZh: `
+            <div class="mock-card">
+              <div class="mock-row"><span>1. 本地代理端口监听</span><span class="mono" style="color:#0F766E">15 / 15</span></div>
+              <div class="mock-row"><span>2. VPN / TUN 虚拟网卡接管</span><span class="mono" style="color:#0F766E">15 / 15</span></div>
+              <div class="mock-row"><span>3. 零公网直连泄漏</span><span class="mono" style="color:#0F766E">20 / 20</span></div>
+              <div class="mock-row"><span>4. WebRTC / UDP 防泄漏 (STUN 探测)</span><span class="mono" style="color:#0F766E">10 / 10</span></div>
+              <div class="mock-row"><span>5–7. 出口围栏 · Claude CLI 死绑 · 防火墙</span><span class="mono" style="color:#0F766E">40 / 40</span></div>
+            </div>`,
+          htmlEn: `
+            <div class="mock-card">
+              <div class="mock-row"><span>1. Local Proxy Port Active</span><span class="mono" style="color:#0F766E">15 / 15</span></div>
+              <div class="mock-row"><span>2. VPN / TUN Default Route</span><span class="mono" style="color:#0F766E">15 / 15</span></div>
+              <div class="mock-row"><span>3. Zero Public Direct Leaks</span><span class="mono" style="color:#0F766E">20 / 20</span></div>
+              <div class="mock-row"><span>4. WebRTC / UDP STUN Check</span><span class="mono" style="color:#0F766E">10 / 10</span></div>
+              <div class="mock-row"><span>5–7. Geo-Fence · CLI Lock · Firewall</span><span class="mono" style="color:#0F766E">40 / 40</span></div>
+            </div>`
+        },
+        {
+          titleZh: "AI NetGuard · 休眠与切网护航",
+          titleEn: "AI NetGuard · Wake & Path Escort",
+          badge: "NWPathMonitor",
+          htmlZh: `
+            <div class="mock-card">
+              <div class="mock-row"><span>t + 0.0s · 系统唤醒 / Wi-Fi 切换</span><span class="mono" style="color:#1A6BFF">触发护航</span></div>
+              <div class="mock-row"><span>t + 0.4s · 高频 Socket & 代理探测</span><span class="mono" style="color:#0F766E">确认 utun7 就绪</span></div>
+              <div class="mock-row"><span>t + 2.0s · 全应用出口 IP 与 STUN 复检</span><span class="mono" style="color:#0F766E">出口稳定无泄漏</span></div>
+              <div class="mock-row"><span>t + 5.0s · 安全评分同步刷新</span><span class="mono" style="color:#0F766E">100 / 100</span></div>
+            </div>`,
+          htmlEn: `
+            <div class="mock-card">
+              <div class="mock-row"><span>t + 0.0s · Wake / Wi-Fi Switch</span><span class="mono" style="color:#1A6BFF">Escort Armed</span></div>
+              <div class="mock-row"><span>t + 0.4s · Rapid Socket & Proxy Probe</span><span class="mono" style="color:#0F766E">utun7 Online</span></div>
+              <div class="mock-row"><span>t + 2.0s · Per-App Exit & STUN Re-check</span><span class="mono" style="color:#0F766E">Zero Drift</span></div>
+              <div class="mock-row"><span>t + 5.0s · Health Score Refreshed</span><span class="mono" style="color:#0F766E">100 / 100</span></div>
+            </div>`
+        },
+        {
+          titleZh: "Terminal TUI & MCP 2025",
+          titleEn: "Terminal TUI & MCP 2025",
+          badge: "STDIO JSON-RPC",
+          htmlZh: `
+            <div class="mock-card" style="background:#0B1224;color:#E5E7EB;font-family:var(--font-mono);font-size:11.5px;line-height:1.65;">
+              <div>╭─ AI NetGuard TUI ─────────────── Grade A (100/100) ─╮</div>
+              <div>│  Proxy: Shadowrocket :1087 [ONLINE]  TUN: utun7      │</div>
+              <div>│  Claude ★      ● 代理锁死    JP/NRT  198.51.100.42   │</div>
+              <div>│  Antigravity ★ ● VPN TUN     US/SEA  203.0.113.88    │</div>
+              <div>╰──────────────────────────────────────────────────────╯</div>
+            </div>`,
+          htmlEn: `
+            <div class="mock-card" style="background:#0B1224;color:#E5E7EB;font-family:var(--font-mono);font-size:11.5px;line-height:1.65;">
+              <div>╭─ AI NetGuard TUI ─────────────── Grade A (100/100) ─╮</div>
+              <div>│  Proxy: Shadowrocket :1087 [ONLINE]  TUN: utun7      │</div>
+              <div>│  Claude ★      ● ProxyLock   JP/NRT  198.51.100.42   │</div>
+              <div>│  Antigravity ★ ● VPN TUN     US/SEA  203.0.113.88    │</div>
+              <div>╰──────────────────────────────────────────────────────╯</div>
+            </div>`
+        }
+      ];
+
+      function renderFeatureStage(idx) {
+        activeFeatureIdx = idx;
+        const item = stageData[idx];
+        document.getElementById("stageTabTitle").textContent = curLang === "zh" ? item.titleZh : item.titleEn;
+        document.getElementById("stageTabBadge").textContent = item.badge;
+        document.getElementById("stagePanelBody").innerHTML = curLang === "zh" ? item.htmlZh : item.htmlEn;
+      }
+
+      document.querySelectorAll(".feat-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".feat-tab").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderFeatureStage(Number(btn.getAttribute("data-tab")));
+        });
+      });
+
+      // FAQ Accordion
+      document.querySelectorAll(".faq-q").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          btn.parentElement.classList.toggle("open");
+        });
+      });
+
+      // Copy buttons
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const text = btn.getAttribute("data-copy");
+          try {
+            await navigator.clipboard.writeText(text);
+            const orig = btn.textContent;
+            btn.textContent = dict[curLang].copied;
+            setTimeout(() => { btn.textContent = dict[curLang].copy; }, 1400);
+          } catch {}
+        });
+      });
+
+      // Dynamic Latest GitHub Release Lookup (falls back cleanly to v1.3.0)
+      fetch("https://api.github.com/repos/Denszh/ai-net-guard/releases/latest")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rel) => {
+          if (!rel || !rel.tag_name) return;
+          document.querySelectorAll(".release-ver-text").forEach((el) => {
+            el.textContent = rel.tag_name;
+          });
+          const zip = (rel.assets || []).find((a) => a.name && a.name.endsWith(".zip"));
+          if (zip && zip.browser_download_url) {
+            document.querySelectorAll(".release-dl-link").forEach((a) => {
+              a.setAttribute("href", zip.browser_download_url);
+            });
+          }
+        })
+        .catch(() => {});
+
+      applyLang("zh");
+    })();
+  </script>
+</body>
+</html>

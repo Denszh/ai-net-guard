@@ -1,10 +1,11 @@
 # AI NetGuard
 
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B%20(Liquid%20Glass%20on%2026%2F27%2B)-0F766E?logo=apple&logoColor=white)](https://github.com/Denszh/ai-net-guard/releases/latest)
+[![Website](https://img.shields.io/badge/官网-denszh.github.io%2Fai--net--guard-1A6BFF?logo=safari&logoColor=white)](https://denszh.github.io/ai-net-guard/)
 [![Swift](https://img.shields.io/badge/Swift-5.9%2B%20%2F%20Xcode%2026%2B-F05138?logo=swift&logoColor=white)](https://swift.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> 面向 macOS 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）菜单栏工具**，基于原生 SwiftUI + AppKit 与 **Liquid Glass** 液态玻璃材质打造，零第三方依赖、免系统扩展权限，下载即可使用。
+> 官方网站：[**denszh.github.io/ai-net-guard**](https://denszh.github.io/ai-net-guard/) · 面向 macOS 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）菜单栏工具**，基于原生 SwiftUI + AppKit 与 **Liquid Glass** 液态玻璃材质打造，零第三方依赖、免系统扩展权限，下载即可使用。
 
 ---
 
