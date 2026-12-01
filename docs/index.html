@@ -1541,19 +1541,32 @@
     }
 
     .proxy-pill {
-      padding: 9px 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 15px 8px 10px;
       border-radius: 999px;
       font-size: 13.5px;
       font-weight: 500;
       color: var(--text-secondary);
       background: rgba(11, 21, 34, 0.78);
       border: 1px solid rgba(148, 163, 184, 0.16);
-      transition: border-color 0.2s ease, color 0.2s ease;
+      transition: border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+    }
+
+    .proxy-pill img {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      object-fit: cover;
+      display: block;
+      flex-shrink: 0;
     }
 
     .proxy-pill:hover {
       border-color: rgba(94, 234, 212, 0.45);
       color: var(--teal-300);
+      transform: translateY(-1px);
     }
 
     /* Developer CLI / MCP section */
@@ -2505,13 +2518,13 @@
         </div>
 
         <div class="proxy-pills reveal">
-          <span class="proxy-pill">Shadowrocket</span>
-          <span class="proxy-pill">Clash / Mihomo</span>
-          <span class="proxy-pill">Surge</span>
-          <span class="proxy-pill">Stash</span>
-          <span class="proxy-pill">Quantumult X</span>
-          <span class="proxy-pill">Loon</span>
-          <span class="proxy-pill">Sing-box</span>
+          <span class="proxy-pill"><img src="./icons/shadowrocket.png" width="22" height="22" alt="Shadowrocket" /><span>Shadowrocket</span></span>
+          <span class="proxy-pill"><img src="./icons/clash.png" width="22" height="22" alt="Clash / Mihomo" /><span>Clash / Mihomo</span></span>
+          <span class="proxy-pill"><img src="./icons/surge.png" width="22" height="22" alt="Surge" /><span>Surge</span></span>
+          <span class="proxy-pill"><img src="./icons/stash.png" width="22" height="22" alt="Stash" /><span>Stash</span></span>
+          <span class="proxy-pill"><img src="./icons/quantumultx.png" width="22" height="22" alt="Quantumult X" /><span>Quantumult X</span></span>
+          <span class="proxy-pill"><img src="./icons/loon.png" width="22" height="22" alt="Loon" /><span>Loon</span></span>
+          <span class="proxy-pill"><img src="./icons/singbox.png" width="22" height="22" alt="Sing-box" /><span>Sing-box</span></span>
         </div>
       </div>
     </section>
@@ -2777,6 +2790,28 @@
         });
         renderConsole();
         updateStageHeader(state.activeFeatureStep);
+
+        const pv = document.getElementById('promoVideo');
+        const ov = document.getElementById('videoOverlay');
+        if (pv) {
+          const wasPlaying = !pv.paused && !pv.ended;
+          const curTime = pv.currentTime || 0;
+          pv.poster = lang === 'en' ? './promo-poster-en.jpg' : './promo-poster.jpg';
+          const nextSrc = lang === 'en' ? './promo-demo-en.mp4' : './promo-demo.mp4';
+          if (pv.getAttribute('src') !== nextSrc) {
+            pv.setAttribute('src', nextSrc);
+            pv.load();
+            if (curTime > 0 && wasPlaying) {
+              pv.addEventListener('loadedmetadata', function restorePlay() {
+                pv.currentTime = Math.min(curTime, pv.duration || curTime);
+                pv.play().catch(() => {});
+                if (ov) ov.classList.add('hidden');
+              }, { once: true });
+            } else if (ov) {
+              ov.classList.remove('hidden');
+            }
+          }
+        }
       }
 
       langBtn.addEventListener('click', () => {
