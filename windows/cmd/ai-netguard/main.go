@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/cli"
+	"github.com/Denszh/ai-net-guard/windows/internal/engine"
+	"github.com/Denszh/ai-net-guard/windows/internal/mcp"
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+	"github.com/Denszh/ai-net-guard/windows/internal/tui"
+	"github.com/Denszh/ai-net-guard/windows/internal/web"
+)
+
+func main() {
+	os.Exit(run(os.Args))
+}
+
+func run(args []string) int {
+	if len(args) >= 2 {
+		cmd := args[1]
+		switch cmd {
+		case "--sleep-helper":
+			sec := 20
+			if len(args) >= 3 {
+				if v, err := strconv.Atoi(args[2]); err == nil && v > 0 {
+					sec = v
+				}
+			}
+			time.Sleep(time.Duration(sec) * time.Second)
+			return 0
+
+		case "mcp":
+			if len(args) == 2 {
+				mcp.RunStdioLoop()
+				return 0
+			}
+			return cli.Run(args)
+
+		case "tui", "watch":
+			tab := tui.TabOverview
+			switch strings.ToLower(cli.ValueAfter("--tab", args[2:])) {
+			case "audit":
+				tab = tui.TabAudit
+			case "rules":
+				tab = tui.TabRules
+			case "dry-run", "dryrun":
+				tab = tui.TabDryRun
+			}
+			return tui.Run(tab, args)
+
+		case "ui", "tray", "daemon":
+			return runDaemon(args[2:], cmd == "daemon")
+		}
+		return cli.Run(args)
+	}
+
+	// Default behavior with no args:
+	// If invoked as `ai-netguard` CLI without args and attached to a TTY, or as tray GUI:
+	// Start Tray + Web Dashboard (if invoked as *-tray* or double-clicked on Windows).
+	exeBase := strings.ToLower(filepath.Base(args[0]))
+	if strings.Contains(exeBase, "tray") || !cli.IsStdinTTY() {
+		return runDaemon(nil, false)
+	}
+	return runDaemon(nil, false)
+}
+
+func runDaemon(subArgs []string, headless bool) int {
+	platform.EnableVirtualTerminal()
+	port := 17899
+	if pStr := cli.ValueAfter("--port", subArgs); pStr != "" {
+		if p, err := strconv.Atoi(pStr); err == nil && p > 0 {
+			port = p
+		}
+	}
+	noBrowser := headless || cli.HasFlag("--no-browser", subArgs)
+	noTray := cli.HasFlag("--no-tray", subArgs)
+
+	eng := engine.NewMonitorEngine()
+	srv, err := web.Start(eng, port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动本地 Web 看板失败: %v\n", err)
+		return 1
+	}
+	defer srv.Close()
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	var trayCtrl *platform.TrayController
+	if !noTray {
+		trayCtrl = platform.StartTray(ctx, platform.TrayCallbacks{
+			DashboardURL: srv.URL,
+			TooltipText: func() string {
+				st := eng.State()
+				ks := "保护关"
+				if st.KillSwitchEffectivelyOn {
+					ks = "保护开"
+				}
+				if st.ClaudeProbe != nil && st.ClaudeProbe.IP != "" {
+					return fmt.Sprintf("AI NetGuard · %s %s · %s", st.ClaudeProbe.Country, st.ClaudeProbe.IP, ks)
+				}
+				return "AI NetGuard · " + ks
+			},
+			KillSwitchActive: func() bool {
+				return eng.State().KillSwitchEffectivelyOn
+			},
+			IsPaused: func() bool {
+				return eng.State().KillSwitchPauseRemainSec > 0
+			},
+			OnToggleKS: func() {
+				cur := eng.State().Settings.KillSwitchEnabled
+				eng.SetKillSwitchEnabled(!cur)
+			},
+			OnTogglePause: func() {
+				if eng.State().KillSwitchPauseRemainSec > 0 {
+					eng.ResumeKillSwitchFromPause()
+				} else {
+					eng.PauseKillSwitch(15)
+				}
+			},
+			OnRunAudit: func() {
+				eng.RunHealthAudit()
+			},
+			OnPowerResume: func() {
+				eng.TriggerWakeOrNetworkGuard("系统唤醒")
+			},
+			OnExit: func() {
+				cancel()
+			},
+		})
+
+		eng.OnLeakAlert = func(alert models.LeakAlert) {
+			if eng.State().Settings.EnableLeakNotifications && alert.Severity != "info" {
+				trayCtrl.ShowBalloon("AI NetGuard 安全告警", alert.Message, true)
+			}
+		}
+
+		// Periodically refresh tray tooltip
+		go func() {
+			t := time.NewTicker(4 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					st := eng.State()
+					ks := "断网保护:关"
+					if st.KillSwitchPauseRemainSec > 0 {
+						ks = fmt.Sprintf("暂停:%dm", (st.KillSwitchPauseRemainSec+59)/60)
+					} else if st.KillSwitchEffectivelyOn {
+						ks = "断网保护:开"
+					}
+					exit := "未探测"
+					if st.ClaudeProbe != nil && st.ClaudeProbe.IP != "" {
+						exit = fmt.Sprintf("%s %s", st.ClaudeProbe.Country, st.ClaudeProbe.IP)
+					}
+					trayCtrl.UpdateTooltip(fmt.Sprintf("AI NetGuard · %s · %s", exit, ks))
+				}
+			}
+		}()
+	}
+
+	eng.Start()
+	defer eng.Stop()
+
+	fmt.Printf("AI NetGuard v%s 已启动\n", models.AppVersion)
+	fmt.Printf("本地控制台看板: %s\n", srv.URL())
+	if !noBrowser {
+		platform.OpenBrowser(srv.URL())
+	}
+
+	<-ctx.Done()
+	if trayCtrl != nil {
+		trayCtrl.Close()
+	}
+	return 0
+}

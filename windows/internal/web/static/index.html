@@ -1,0 +1,832 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AI NetGuard · Windows 出站防漏控制台</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --panel: rgba(15, 23, 42, 0.72);
+    --panel-2: rgba(30, 41, 59, 0.56);
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --brand: #38bdf8;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --red: #f43f5e;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 12% 10%, rgba(56,189,248,.14), transparent 35%),
+                radial-gradient(circle at 88% 15%, rgba(16,185,129,.12), transparent 38%),
+                var(--bg);
+    color: var(--text); min-height: 100vh;
+  }
+  .shell { max-width: 1260px; margin: 0 auto; padding: 18px 20px 36px; }
+  .glass {
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(18px); border-radius: 16px;
+    box-shadow: 0 18px 40px rgba(0,0,0,.35);
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(56,189,248,.22), rgba(16,185,129,.22));
+    border: 1px solid rgba(56,189,248,.4); font-size: 18px;
+  }
+  .title { font-size: 16px; font-weight: 700; letter-spacing: .2px; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+    background: var(--panel-2);
+  }
+  .pill.safe { color: var(--emerald); border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.12); }
+  .pill.warn { color: var(--amber); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.12); }
+  .pill.leak { color: var(--red); border-color: rgba(244,63,94,.45); background: rgba(244,63,94,.16); }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button, select, input {
+    font: inherit; color: var(--text); background: rgba(30,41,59,.85);
+    border: 1px solid var(--border); border-radius: 10px; padding: 7px 12px; outline: none;
+  }
+  button { cursor: pointer; font-size: 12.5px; font-weight: 600; transition: .15s; }
+  button:hover { border-color: rgba(56,189,248,.5); background: rgba(51,65,85,.9); }
+  button.primary { background: linear-gradient(135deg, #0284c7, #0ea5e9); border-color: transparent; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.danger { background: rgba(244,63,94,.2); border-color: rgba(244,63,94,.5); color: #fda4af; }
+  button.emerald { background: rgba(16,185,129,.2); border-color: rgba(16,185,129,.45); color: #6ee7b7; }
+  .tabs { display: flex; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
+  .tab-btn { padding: 8px 16px; border-radius: 12px; background: var(--panel); color: var(--muted); }
+  .tab-btn.active { color: var(--text); background: rgba(56,189,248,.18); border-color: rgba(56,189,248,.45); }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 900px) { .grid-3, .grid-2 { grid-template-columns: 1fr; } }
+  .card { padding: 14px 16px; }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .kpi-val { font-size: 20px; font-weight: 700; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .banner {
+    padding: 14px 16px; margin-bottom: 12px; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: linear-gradient(135deg, rgba(16,185,129,.12), rgba(56,189,248,.10));
+    border-color: rgba(16,185,129,.35);
+  }
+  .app-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px; border-radius: 12px; background: rgba(15,23,42,.55);
+    border: 1px solid rgba(148,163,184,.12); margin-bottom: 8px; flex-wrap: wrap;
+  }
+  .app-row.active-hl { border-color: rgba(56,189,248,.65); background: rgba(56,189,248,.09); }
+  .badge {
+    font-size: 11px; padding: 3px 8px; border-radius: 8px; font-weight: 600;
+    background: rgba(148,163,184,.15); color: var(--text);
+  }
+  .b-proxyLock { background: rgba(16,185,129,.18); color: #6ee7b7; }
+  .b-shadowrocketTUN { background: rgba(56,189,248,.18); color: #7dd3fc; }
+  .b-directLeak { background: rgba(244,63,94,.22); color: #fda4af; }
+  .b-tailscale { background: rgba(167,139,250,.20); color: #ddd6fe; }
+  .b-aTrust { background: rgba(245,158,11,.18); color: #fcd34d; }
+  .section-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid rgba(148,163,184,.12); }
+  th { color: var(--muted); font-weight: 600; }
+  pre {
+    background: rgba(2,6,23,.85); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px; overflow: auto; font-size: 12px; line-height: 1.5; max-height: 360px;
+  }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(2,6,23,.72); backdrop-filter: blur(6px);
+    display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal { width: min(860px, 100%); max-height: 88vh; overflow: auto; padding: 20px; }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; background: rgba(15,23,42,.95);
+    border: 1px solid rgba(56,189,248,.45); padding: 10px 16px; border-radius: 12px;
+    font-size: 13px; display: none; z-index: 60;
+  }
+  .route-svg { width: 100%; height: 260px; display: block; }
+  .chart-svg { width: 100%; height: 150px; display: block; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="glass topbar">
+    <div class="brand">
+      <div class="logo">🌐</div>
+      <div>
+        <div class="title">AI NetGuard <span style="font-size:11px;color:var(--brand);font-weight:600">Windows</span></div>
+        <div class="sub" id="subStatus">连接中...</div>
+      </div>
+      <span class="pill" id="overallPill">检测中</span>
+    </div>
+    <div class="actions">
+      <button id="btnKS" onclick="toggleKillSwitch()">断网保护: 关</button>
+      <select id="pauseSelect" onchange="pauseKS(this.value)">
+        <option value="">临时暂停...</option>
+        <option value="5">暂停 5 分钟</option>
+        <option value="15">暂停 15 分钟</option>
+        <option value="30">暂停 30 分钟</option>
+        <option value="0">立即恢复</option>
+      </select>
+      <button onclick="probeNow()">立即测速</button>
+      <button class="primary" onclick="lockExit()">固定当前 IP</button>
+      <button onclick="openSettings()">⚙ 设置</button>
+    </div>
+  </div>
+
+  <div id="guardNotice" class="glass card" style="margin-top:10px;display:none;border-color:rgba(245,158,11,.45);color:#fcd34d"></div>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('overview', this)">看板</button>
+    <button class="tab-btn" onclick="switchTab('stats', this)">统计</button>
+    <button class="tab-btn" onclick="switchTab('sessions', this)">会话</button>
+    <button class="tab-btn" onclick="switchTab('tools', this)">工具 (体检 · 规则 · 演练)</button>
+    <button class="tab-btn" onclick="switchTab('alerts', this)">告警 <span id="alertCount"></span></button>
+  </div>
+
+  <div id="tab-overview">
+    <div id="claudeBanner" class="glass banner" style="display:none">
+      <div>
+        <div style="font-weight:700;font-size:14px">🛡️ Claude 防封环境未就绪</div>
+        <div class="sub">一键校验当前出口是否为纯净静态 ISP IP、锁定基准 IP、启用断网保护并死绑 Claude CLI。</div>
+      </div>
+      <div class="actions">
+        <button class="emerald" onclick="oneClickClaudeSetup()">一键配置 Claude 防封</button>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:12px">
+      <div class="glass card">
+        <div class="kpi-label">代理与虚拟隧道</div>
+        <div class="kpi-val" id="kpiProxy">-</div>
+        <div class="kpi-sub" id="kpiTunnels">-</div>
+      </div>
+      <div class="glass card">
+        <div class="kpi-label">Claude 出口与 1-RTT 延迟</div>
+        <div class="kpi-val" id="kpiExit">-</div>
+        <div class="kpi-sub" id="kpiBaseline">-</div>
+      </div>
+      <div class="glass card">
+        <div class="kpi-label">WebRTC / STUN & 体检评分</div>
+        <div class="kpi-val" id="kpiWebRTC">-</div>
+        <div class="kpi-sub" id="kpiAuditScore">-</div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:12px">
+      <div class="glass card">
+        <div class="section-title">
+          <span>3 跳动态网络路线图</span>
+          <span class="sub" id="routeHint">点击应用高亮路径</span>
+        </div>
+        <svg id="routeSvg" class="route-svg" viewBox="0 0 640 260"></svg>
+      </div>
+      <div class="glass card">
+        <div class="section-title">
+          <span>实时全网吞吐曲线 (KB/s)</span>
+          <span class="sub" id="speedNow">-</span>
+        </div>
+        <svg id="trafficSvg" class="chart-svg" viewBox="0 0 560 150"></svg>
+        <div class="sub" id="trafficSub" style="margin-top:8px">Windows 网卡实时统计 · 免管理员权限</div>
+      </div>
+    </div>
+
+    <div class="glass card">
+      <div class="section-title">
+        <span>受监控 AI 应用与路由状态</span>
+        <span class="sub" id="appsSummary">-</span>
+      </div>
+      <div id="appsList"></div>
+    </div>
+  </div>
+
+  <div id="tab-stats" style="display:none">
+    <div class="grid-3" style="margin-bottom:12px">
+      <div class="glass card"><div class="kpi-label">今日 AI Token</div><div class="kpi-val" id="stTodayTok">0</div><div class="kpi-sub" id="stTodayMeta">-</div></div>
+      <div class="glass card"><div class="kpi-label">7 日 AI Token</div><div class="kpi-val" id="stWeekTok">0</div><div class="kpi-sub" id="stWeekMeta">-</div></div>
+      <div class="glass card"><div class="kpi-label">最近活跃模型</div><div class="kpi-val" id="stModel">-</div><div class="kpi-sub" id="stFiles">-</div></div>
+    </div>
+    <div class="glass card">
+      <div class="section-title">最近 14 天安全率与流量汇总</div>
+      <table>
+        <thead><tr><th>日期</th><th>总流量</th><th>安全率</th><th>直连告警</th><th>平均延迟</th></tr></thead>
+        <tbody id="statsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-sessions" style="display:none">
+    <div class="glass card">
+      <div class="section-title">
+        <span>实时聚合连接会话</span>
+        <div class="actions">
+          <select id="sessFilterApp" onchange="renderSessions()"><option value="">全部应用</option></select>
+          <label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="sessOnlyLeak" onchange="renderSessions()"> 仅看直连泄漏</label>
+        </div>
+      </div>
+      <table>
+        <thead><tr><th>应用</th><th>进程</th><th>协议</th><th>远端目标</th><th>路由</th><th>命中</th></tr></thead>
+        <tbody id="sessionsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-tools" style="display:none">
+    <div class="grid-2" style="margin-bottom:12px">
+      <div class="glass card">
+        <div class="section-title">
+          <span>7 项实时安全体检</span>
+          <button onclick="runAuditNow()">重新体检</button>
+        </div>
+        <div id="auditItems"></div>
+      </div>
+      <div class="glass card">
+        <div class="section-title">
+          <span>Kill Switch 沙盒演练</span>
+          <button class="primary" onclick="runDryRunNow()">运行演练</button>
+        </div>
+        <div id="dryRunBox" class="sub">点击「运行演练」模拟直连泄漏并验证 NtSuspendProcess / Terminate 阻断链路。</div>
+      </div>
+    </div>
+
+    <div class="glass card">
+      <div class="section-title">
+        <span>防风控分流规则生成器 (7 种客户端)</span>
+        <div class="actions">
+          <select id="ruleFormat" onchange="generateRules(false)">
+            <option value="clash">Clash Verge / FlClash / Mihomo</option>
+            <option value="singbox">sing-box / v2rayN / Hiddify</option>
+            <option value="shadowrocket">Shadowrocket</option>
+            <option value="surge">Surge</option>
+            <option value="quantumultx">Quantumult X</option>
+            <option value="loon">Loon</option>
+            <option value="surfboard">Surfboard</option>
+          </select>
+          <input id="rulePolicy" value="PROXY" placeholder="默认策略组名" style="width:130px" onchange="generateRules(false)" />
+          <button onclick="copyRules()">复制规则</button>
+          <button class="primary" onclick="generateRules(true)">导出到 Downloads</button>
+        </div>
+      </div>
+      <div id="ruleGuide" class="sub" style="margin-bottom:8px"></div>
+      <pre id="ruleOutput">加载中...</pre>
+    </div>
+  </div>
+
+  <div id="tab-alerts" style="display:none">
+    <div class="glass card">
+      <div class="section-title">实时告警与 Kill Switch 日志</div>
+      <div id="alertsList"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="settingsModal">
+  <div class="glass modal">
+    <div class="section-title">
+      <span>AI NetGuard Windows 设置</span>
+      <button onclick="closeSettings()">关闭</button>
+    </div>
+    <div class="grid-2" style="margin-bottom:12px">
+      <div class="glass card">
+        <div class="section-title">代理与断网保护</div>
+        <label style="display:block;margin-bottom:8px;font-size:13px"><input type="checkbox" id="setAutoProxy"> 自动探测系统/本地代理端口</label>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input id="setProxyHost" placeholder="127.0.0.1" style="flex:1" />
+          <input id="setProxyPort" type="number" placeholder="7897" style="width:95px" />
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input id="setExpIP" placeholder="锁定出口 IP (可空)" style="flex:1" />
+          <input id="setExpCountry" placeholder="国家 (如 JP)" style="width:110px" />
+        </div>
+        <label style="display:block;margin-bottom:8px;font-size:13px">断网动作:
+          <select id="setKSAction">
+            <option value="freezeSIGSTOP">冻结进程 (保留上下文)</option>
+            <option value="terminateSIGTERM">自动退出进程</option>
+            <option value="alertOnly">仅告警</option>
+          </select>
+        </label>
+        <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setAutoResume"> 代理恢复自动解冻</label>
+        <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setIPDrift"> 同国家换 IP 触发断网锁</label>
+        <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setStartup" onchange="toggleStartup(this.checked)"> Windows 开机自动启动</label>
+      </div>
+      <div class="glass card">
+        <div class="section-title">CLI & MCP 接入命令</div>
+        <div class="sub" style="margin-bottom:6px">在 Claude Code / Cursor / Antigravity 中接入 AI NetGuard MCP：</div>
+        <pre id="mcpSnippetBox" style="max-height:170px;margin:0"></pre>
+      </div>
+    </div>
+
+    <div class="glass card" style="margin-bottom:12px">
+      <div class="section-title">
+        <span>监控应用配置</span>
+        <div class="actions">
+          <select id="discoverSelect" style="max-width:260px"><option value="">从本机已安装应用添加...</option></select>
+          <button onclick="addDiscoveredApp()">添加</button>
+        </div>
+      </div>
+      <div id="settingsApps"></div>
+    </div>
+
+    <div class="actions" style="justify-content:flex-end">
+      <button onclick="undoLast()">撤销上次配置</button>
+      <button class="primary" onclick="saveSettings()">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let STATE = null;
+let selectedAppId = '';
+let draftSettings = null;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.style.display = 'none', 3200);
+}
+
+function fmtBps(bps) {
+  if (!bps || bps < 1024) return Math.round(bps || 0) + ' B/s';
+  if (bps < 1024*1024) return (bps/1024).toFixed(1) + ' KB/s';
+  return (bps/(1024*1024)).toFixed(2) + ' MB/s';
+}
+function fmtBytes(b) {
+  if (!b || b < 1024) return (b || 0) + ' B';
+  if (b < 1024*1024) return (b/1024).toFixed(1) + ' KB';
+  if (b < 1024*1024*1024) return (b/(1024*1024)).toFixed(1) + ' MB';
+  return (b/(1024*1024*1024)).toFixed(2) + ' GB';
+}
+function fmtTok(n) {
+  if (!n || n < 1000) return String(n || 0);
+  if (n < 1e6) return (n/1000).toFixed(1) + 'K';
+  return (n/1e6).toFixed(2) + 'M';
+}
+
+function switchTab(id, btn) {
+  ['overview','stats','sessions','tools','alerts'].forEach(t => {
+    document.getElementById('tab-' + t).style.display = t === id ? 'block' : 'none';
+  });
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (id === 'tools' && document.getElementById('ruleOutput').textContent === '加载中...') {
+    generateRules(false);
+  }
+}
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  return await r.json();
+}
+
+function render(state) {
+  STATE = state;
+  const s = state.settings;
+  const h = state.tunnelHealth || {};
+  const snaps = state.snapshots || [];
+
+  const anyLeak = snaps.some(x => x.hasDirectLeak || x.hasWebRTCLeak);
+  const anyWarn = snaps.some(x => x.geoViolationMessage || x.exitIPDriftMessage) || !h.proxyPortOpen;
+  const pill = document.getElementById('overallPill');
+  if (anyLeak) {
+    pill.className = 'pill leak'; pill.textContent = '⚠ 检测到直连泄漏';
+  } else if (anyWarn) {
+    pill.className = 'pill warn'; pill.textContent = '▲ 需要注意';
+  } else {
+    pill.className = 'pill safe'; pill.textContent = '● 安全受控';
+  }
+
+  const ksBtn = document.getElementById('btnKS');
+  if (state.killSwitchPauseRemainingSec > 0) {
+    const m = Math.ceil(state.killSwitchPauseRemainingSec / 60);
+    ksBtn.className = 'warn';
+    ksBtn.textContent = `已暂停 (${m}m)`;
+  } else if (s.killSwitchEnabled) {
+    ksBtn.className = 'emerald';
+    ksBtn.textContent = '断网保护: 开';
+  } else {
+    ksBtn.className = '';
+    ksBtn.textContent = '断网保护: 关';
+  }
+
+  const noticeEl = document.getElementById('guardNotice');
+  if (state.networkGuardNotice) {
+    noticeEl.style.display = 'block';
+    noticeEl.textContent = '🛡️ ' + state.networkGuardNotice;
+  } else {
+    noticeEl.style.display = 'none';
+  }
+
+  document.getElementById('subStatus').textContent =
+    `${h.detectedProxySource || '-'} · ${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 0}`;
+
+  const needsSetup = !s.killSwitchEnabled || !s.expectedExitIP || !h.claudeSettingsBound;
+  document.getElementById('claudeBanner').style.display = needsSetup ? 'flex' : 'none';
+
+  document.getElementById('kpiProxy').textContent = h.proxyPortOpen
+    ? `${h.detectedProxyHost}:${h.detectedProxyPort}` : '代理端口离线';
+  const tuns = (h.activeTunnels || []).map(t => `${t.label}:${t.interface}`).join(', ');
+  document.getElementById('kpiTunnels').textContent = tuns ? `TUN/VPN: ${tuns}` : '未检测到虚拟 TUN 网卡';
+
+  const cp = state.claudeProbe;
+  if (cp && cp.ip) {
+    const lat = cp.latencyMs ? ` · ${cp.latencyMs}ms` : '';
+    document.getElementById('kpiExit').textContent = `${cp.country || '?'} ${cp.ip}${lat}`;
+  } else {
+    document.getElementById('kpiExit').textContent = h.proxyPortOpen ? '点击测速探测' : '离线';
+  }
+  document.getElementById('kpiBaseline').textContent = s.expectedExitIP
+    ? `锁定基准: ${s.expectedExitIP} (${s.expectedExitCountry || '?'})` : '尚未锁定基准出口 IP';
+
+  const wp = state.webRTCProbe;
+  document.getElementById('kpiWebRTC').textContent = wp ? (wp.status === 'leaked' ? '⚠ 存在泄漏' : '✓ 已防护') : '待探测';
+  const rep = state.healthReport;
+  document.getElementById('kpiAuditScore').textContent = rep ? `安全体检: ${rep.score}/100` : '体检计算中...';
+
+  renderRouteMap(snaps, h, cp);
+  renderTrafficChart(state.globalHistory || []);
+  renderAppsList(snaps);
+  renderStats(state);
+  renderSessions();
+  renderAudit(rep);
+  renderAlerts(state.alerts || []);
+}
+
+function renderRouteMap(snaps, h, cp) {
+  const svg = document.getElementById('routeSvg');
+  const active = snaps.filter(s => s.isRunning || s.config.isPriority).slice(0, 6);
+  if (active.length === 0) {
+    svg.innerHTML = `<text x="320" y="130" fill="#94a3b8" text-anchor="middle" font-size="13">暂无运行中的监控应用</text>`;
+    return;
+  }
+  const midX = 320, midY = 130;
+  let out = '';
+  const exitMap = {};
+  active.forEach((s, i) => {
+    const y = 34 + i * (192 / Math.max(1, active.length - 1));
+    const appSel = !selectedAppId || selectedAppId === s.config.id;
+    const isLeak = s.hasDirectLeak || s.hasWebRTCLeak;
+    const color = isLeak ? '#f43f5e' : (s.primaryRoute === 'proxyLock' ? '#10b981' : '#38bdf8');
+    const op = appSel ? '0.95' : '0.22';
+    const targetX = isLeak ? 570 : midX;
+    const targetY = isLeak ? y : midY;
+    out += `<path d="M 155 ${y} C 235 ${y}, 240 ${targetY}, ${targetX} ${targetY}" fill="none" stroke="${color}" stroke-width="${appSel ? 2.2 : 1.1}" opacity="${op}" />`;
+    out += `<g style="cursor:pointer" onclick="toggleSelectApp('${s.config.id}')">
+      <rect x="14" y="${y-14}" width="142" height="28" rx="9" fill="rgba(30,41,59,0.9)" stroke="${appSel ? color : 'rgba(148,163,184,0.2)'}" />
+      <text x="26" y="${y+4}" fill="#f1f5f9" font-size="12" font-weight="600">${esc(s.config.name)}</text>
+      <text x="146" y="${y+4}" fill="${color}" font-size="10.5" text-anchor="end">${s.isRunning ? (s.pids.length + 'p') : 'idle'}</text>
+    </g>`;
+    const p = s.appExitProbe || cp;
+    if (!isLeak && p && p.ip) {
+      const k = `${p.country || '?'} ${p.ip}`;
+      if (!exitMap[k]) exitMap[k] = { label: k, color: '#10b981', apps: [] };
+      exitMap[k].apps.push(s.config.id);
+    }
+  });
+  // Center proxy node
+  const pLabel = h.detectedProxyAppName || (h.proxyPortOpen ? `Port ${h.detectedProxyPort}` : 'Proxy Offline');
+  out += `<rect x="${midX-66}" y="${midY-24}" width="132" height="48" rx="12" fill="rgba(15,23,42,0.95)" stroke="${h.proxyPortOpen ? '#38bdf8' : '#f43f5e'}" stroke-width="1.6"/>
+    <text x="${midX}" y="${midY-4}" fill="#f8fafc" font-size="12" font-weight="700" text-anchor="middle">${esc(pLabel)}</text>
+    <text x="${midX}" y="${midY+13}" fill="#94a3b8" font-size="10.5" text-anchor="middle">${h.detectedProxyHost}:${h.detectedProxyPort}</text>`;
+
+  const exits = Object.values(exitMap);
+  exits.forEach((ex, i) => {
+    const ey = exits.length === 1 ? midY : (48 + i * (164 / Math.max(1, exits.length - 1)));
+    const hl = !selectedAppId || ex.apps.includes(selectedAppId);
+    out += `<path d="M ${midX+66} ${midY} C 430 ${midY}, 440 ${ey}, 484 ${ey}" fill="none" stroke="#10b981" stroke-width="${hl ? 2 : 1}" opacity="${hl ? 0.9 : 0.2}"/>`;
+    out += `<rect x="484" y="${ey-15}" width="144" height="30" rx="9" fill="rgba(16,185,129,0.14)" stroke="rgba(16,185,129,0.45)"/>
+      <text x="556" y="${ey+4}" fill="#6ee7b7" font-size="11.5" font-weight="600" text-anchor="middle">${esc(ex.label)}</text>`;
+  });
+  svg.innerHTML = out;
+}
+
+function toggleSelectApp(id) {
+  selectedAppId = selectedAppId === id ? '' : id;
+  if (STATE) render(STATE);
+}
+
+function renderTrafficChart(hist) {
+  const svg = document.getElementById('trafficSvg');
+  if (!hist || hist.length < 2) {
+    svg.innerHTML = `<text x="280" y="75" fill="#94a3b8" text-anchor="middle" font-size="12">采集中...</text>`;
+    return;
+  }
+  const latest = hist[hist.length - 1];
+  document.getElementById('speedNow').textContent = `↓ ${fmtBps(latest.bytesInPerSec)}  ↑ ${fmtBps(latest.bytesOutPerSec)}`;
+  const vals = hist.map(p => (p.bytesInPerSec + p.bytesOutPerSec) / 1024);
+  const maxV = Math.max(10, ...vals);
+  const W = 560, H = 140;
+  const pts = vals.map((v, i) => {
+    const x = (i / (vals.length - 1)) * (W - 20) + 10;
+    const y = H - 12 - (v / maxV) * (H - 26);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `10,${H-12} ${pts.join(' ')} ${(W-10)},${H-12}`;
+  svg.innerHTML = `
+    <defs><linearGradient id="tg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
+    </linearGradient></defs>
+    <polygon points="${area}" fill="url(#tg)"/>
+    <polyline points="${pts.join(' ')}" fill="none" stroke="#38bdf8" stroke-width="2"/>
+    <text x="12" y="14" fill="#94a3b8" font-size="10.5">Peak ${maxV.toFixed(1)} KB/s</text>`;
+}
+
+function renderAppsList(snaps) {
+  const el = document.getElementById('appsList');
+  const runningCount = snaps.filter(s => s.isRunning).length;
+  document.getElementById('appsSummary').textContent = `${runningCount} 个运行中 / ${snaps.length} 个监控项`;
+  el.innerHTML = snaps.map(s => {
+    const rk = s.primaryRoute || (s.isRunning ? 'idle' : 'stopped');
+    const rkLabel = ({proxyLock:'代理锁死',shadowrocketTUN:'VPN TUN',directLeak:'直连泄漏!',tailscale:'Mesh',aTrust:'内网',localIPC:'本地IPC',idle:'空闲',stopped:'未运行'})[rk] || rk;
+    const exitStr = s.appExitProbe && s.appExitProbe.ip ? `${s.appExitProbe.country || '?'} ${s.appExitProbe.ip}` : '';
+    const frozenBtn = s.isFrozen ? `<button class="emerald" onclick="resumeApp('${s.config.id}')">解冻</button>` : '';
+    const launchBtn = s.config.bundlePath ? `<button onclick="safeLaunch('${s.config.id}')">代理安全启动</button>` : '';
+    return `<div class="app-row ${selectedAppId === s.config.id ? 'active-hl' : ''}" onclick="toggleSelectApp('${s.config.id}')">
+      <div>
+        <strong>${esc(s.config.name)}</strong>
+        <span class="sub" style="margin-left:8px">${s.isRunning ? `${s.pids.length} 进程 · ${s.connections.length} 连接` : '未运行'}</span>
+        ${exitStr ? `<span class="sub" style="margin-left:8px">· 出口 ${esc(exitStr)}</span>` : ''}
+        ${s.geoViolationMessage ? `<div style="color:#fda4af;font-size:12px">⚠ ${esc(s.geoViolationMessage)}</div>` : ''}
+        ${s.exitIPDriftMessage ? `<div style="color:#fda4af;font-size:12px">🔒 ${esc(s.exitIPDriftMessage)}</div>` : ''}
+      </div>
+      <div class="actions" onclick="event.stopPropagation()">
+        <span class="badge b-${rk}">${rkLabel}</span>
+        ${s.config.freezeOnExitIPChange ? '<span class="badge">锁IP</span>' : ''}
+        ${frozenBtn}
+        ${launchBtn}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderStats(state) {
+  const ai = state.aiSessionSummary || {};
+  document.getElementById('stTodayTok').textContent = fmtTok((ai.todayInputTokens||0)+(ai.todayOutputTokens||0)+(ai.todayCacheReadTokens||0));
+  document.getElementById('stTodayMeta').textContent = `${ai.todayTurns||0} 轮 · ${ai.todaySessions||0} 会话`;
+  document.getElementById('stWeekTok').textContent = fmtTok(ai.weekTotalTokens||0);
+  document.getElementById('stWeekMeta').textContent = `${ai.weekTurns||0} 轮 · ${ai.weekSessions||0} 会话`;
+  document.getElementById('stModel').textContent = ai.lastActiveModel || '-';
+  document.getElementById('stFiles').textContent = `扫描 ${ai.scannedFiles||0} 个本地日志`;
+
+  const days = Object.values(state.dailyStats || {}).sort((a,b) => b.dateKey.localeCompare(a.dateKey)).slice(0, 14);
+  document.getElementById('statsBody').innerHTML = days.map(d => {
+    const tot = (d.totalBytesIn||0)+(d.totalBytesOut||0);
+    const samp = (d.safeSamples||0)+(d.leakSamples||0);
+    const rate = samp > 0 ? ((d.safeSamples/samp)*100).toFixed(1) + '%' : '100%';
+    const lat = d.latencyCount > 0 ? Math.round(d.latencySumMs/d.latencyCount) + 'ms' : '-';
+    return `<tr><td>${d.dateKey}</td><td>${fmtBytes(tot)}</td><td>${rate}</td><td>${d.leakEvents||0}</td><td>${lat}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="sub">暂无统计记录</td></tr>';
+}
+
+function renderSessions() {
+  if (!STATE) return;
+  const sel = document.getElementById('sessFilterApp');
+  const prev = sel.value;
+  const names = [...new Set((STATE.snapshots||[]).map(s => s.config.name))];
+  sel.innerHTML = '<option value="">全部应用</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  sel.value = prev;
+
+  const onlyLeak = document.getElementById('sessOnlyLeak').checked;
+  const rows = (STATE.sessions || []).filter(s => {
+    if (prev && s.appName !== prev) return false;
+    if (onlyLeak && s.routeKind !== 'directLeak') return false;
+    return true;
+  }).slice(0, 80);
+
+  document.getElementById('sessionsBody').innerHTML = rows.map(s => `
+    <tr>
+      <td>${esc(s.appName)}</td>
+      <td>${esc(s.processName)}</td>
+      <td>${esc(s.proto)}</td>
+      <td>${esc(s.remoteEndpoint)}</td>
+      <td><span class="badge b-${s.routeKind}">${esc(s.routeKind)}</span></td>
+      <td>${s.hitCount}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="6" class="sub">暂无连接记录</td></tr>';
+}
+
+function renderAudit(rep) {
+  if (!rep) return;
+  const el = document.getElementById('auditItems');
+  el.innerHTML = (rep.items || []).map(it => {
+    const color = it.passed ? (it.points === it.maxPoints ? 'var(--emerald)' : 'var(--amber)') : 'var(--red)';
+    const fixBtn = it.fixAction ? `<button onclick="applyAuditFix('${it.fixAction}')">${esc(it.fixTitle || '修复')}</button>` : '';
+    return `<div class="app-row">
+      <div style="flex:1">
+        <div style="font-weight:600;color:${color}">${it.passed ? '✓' : '✖'} ${esc(it.title)} (${it.points}/${it.maxPoints})</div>
+        <div class="sub">${esc(it.detail)}</div>
+        ${it.guidance ? `<div class="sub" style="color:#cbd5e1;margin-top:3px">${esc(it.guidance)}</div>` : ''}
+      </div>
+      <div>${fixBtn}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderAlerts(alerts) {
+  document.getElementById('alertCount').textContent = alerts.length ? `(${alerts.length})` : '';
+  document.getElementById('alertsList').innerHTML = alerts.slice(0, 50).map(a => `
+    <div class="app-row">
+      <div>
+        <strong>${esc(a.appName)}</strong> <span class="sub">${new Date(a.timestamp).toLocaleTimeString()}</span>
+        <div style="font-size:12.5px;margin-top:3px">${esc(a.message)}</div>
+      </div>
+      <span class="badge b-${a.severity === 'info' ? 'proxyLock' : 'directLeak'}">${esc(a.severity)}</span>
+    </div>
+  `).join('') || '<div class="sub">暂无告警，所有 AI 客户端安全受控。</div>';
+}
+
+async function toggleKillSwitch() {
+  const next = !(STATE && STATE.settings && STATE.settings.killSwitchEnabled);
+  await api('/api/kill-switch', 'POST', { enabled: next });
+  toast(next ? '已开启断网保护' : '已关闭断网保护');
+}
+async function pauseKS(val) {
+  if (val === '') return;
+  const m = parseInt(val, 10);
+  await api('/api/pause', 'POST', { minutes: m });
+  document.getElementById('pauseSelect').value = '';
+  toast(m > 0 ? `断网保护已暂停 ${m} 分钟` : '已恢复断网保护');
+}
+async function probeNow() { await api('/api/probe', 'POST', {}); toast('正在探测出口 IP 与 WebRTC...'); }
+async function lockExit() { const r = await api('/api/lock-exit', 'POST', {}); toast(r.message || '操作完成'); }
+async function resumeApp(appId) { await api('/api/resume-app', 'POST', { appId }); toast('已解冻进程'); }
+async function safeLaunch(appId) { const r = await api('/api/safe-launch', 'POST', { appId }); toast(r.ok ? '已用代理参数安全重启' : ('启动失败: ' + r.error)); }
+async function runAuditNow() { await api('/api/audit', 'POST', {}); toast('体检已刷新'); }
+
+async function oneClickClaudeSetup() {
+  toast('正在检测出口 ISP 质量并配置 Claude 防封环境...');
+  const r = await api('/api/claude-setup', 'POST', {});
+  if (r.ok) toast('Claude 防封环境配置完成');
+  else toast((r.structured && r.structured.blockedReason) || '配置被安全拦截');
+}
+
+async function runDryRunNow() {
+  const rep = await api('/api/dry-run', 'POST', {});
+  document.getElementById('dryRunBox').innerHTML = (rep.steps || []).map(st => `
+    <div class="app-row">
+      <div>
+        <strong style="color:${st.passed ? 'var(--emerald)' : 'var(--red)'}">${st.passed ? '✓ PASS' : '✖ FAIL'} ${esc(st.title)}</strong>
+        <div class="sub">${esc(st.detail)}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function applyAuditFix(act) {
+  if (act === 'bindClaudeCLI') {
+    const r = await api('/api/fix', 'POST', { args: ['claude-cli'] }); toast(r.message);
+  } else if (act === 'enableKillSwitch') {
+    await api('/api/kill-switch', 'POST', { enabled: true }); toast('已开启断网保护');
+  } else if (act === 'lockExitIP') {
+    await lockExit();
+  } else if (act === 'probeExitNow') {
+    await probeNow();
+  } else if (act === 'openProxySettings' || act === 'openAppsSettings' || act === 'openKillSwitchSettings') {
+    openSettings();
+  } else if (act === 'openSystemProxySettings') {
+    await api('/api/open-system', 'POST', { target: 'proxy' });
+  } else if (act === 'openSystemNetworkSettings') {
+    await api('/api/open-system', 'POST', { target: 'network' });
+  } else if (act === 'openFirewallSettings') {
+    await api('/api/open-system', 'POST', { target: 'firewall' });
+  } else if (act === 'launchDetectedProxyApp') {
+    await api('/api/open-system', 'POST', { target: 'proxyApp' });
+  } else if (act === 'jumpToLeakSessions') {
+    document.getElementById('sessOnlyLeak').checked = true;
+    switchTab('sessions', document.querySelectorAll('.tab-btn')[2]);
+  } else if (act === 'jumpToRules') {
+    switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+    generateRules(false);
+  }
+}
+
+async function generateRules(doExport) {
+  const format = document.getElementById('ruleFormat').value;
+  const policy = document.getElementById('rulePolicy').value || 'PROXY';
+  const r = await api('/api/rules', 'POST', {
+    format, policy, services: ['claude', 'openai', 'cursor', 'grok', 'gemini'], export: doExport
+  });
+  document.getElementById('ruleOutput').textContent = r.content || '';
+  if (r.guide && r.guide.steps) {
+    document.getElementById('ruleGuide').innerHTML = '💡 ' + r.guide.steps.map(esc).join(' → ');
+  }
+  if (doExport) {
+    toast(r.exportedPath ? `已导出至 ${r.exportedPath}` : ('导出失败: ' + r.exportError));
+  }
+}
+function copyRules() {
+  navigator.clipboard.writeText(document.getElementById('ruleOutput').textContent);
+  toast('已复制分流规则到剪贴板');
+}
+
+async function openSettings() {
+  if (!STATE) return;
+  draftSettings = JSON.parse(JSON.stringify(STATE.settings));
+  document.getElementById('setAutoProxy').checked = !!draftSettings.autoDetectProxy;
+  document.getElementById('setProxyHost').value = draftSettings.proxyHost || '127.0.0.1';
+  document.getElementById('setProxyPort').value = draftSettings.proxyPort || 7897;
+  document.getElementById('setExpIP').value = draftSettings.expectedExitIP || '';
+  document.getElementById('setExpCountry').value = draftSettings.expectedExitCountry || '';
+  document.getElementById('setKSAction').value = draftSettings.killSwitchAction || 'freezeSIGSTOP';
+  document.getElementById('setAutoResume').checked = !!draftSettings.autoResumeOnProxyRestore;
+  document.getElementById('setIPDrift').checked = !!draftSettings.killSwitchOnExitIPDrift;
+  document.getElementById('setStartup').checked = !!STATE.launchAtLoginEnabled;
+  renderSettingsApps();
+
+  const [disc, mcp] = await Promise.all([api('/api/apps/discover'), api('/api/mcp-info')]);
+  const sel = document.getElementById('discoverSelect');
+  sel.innerHTML = '<option value="">从本机已安装应用添加...</option>' +
+    (disc.installed || []).map(a => `<option value="${esc(a.name)}|${esc(a.bundlePath)}">${esc(a.name)}</option>`).join('');
+  document.getElementById('mcpSnippetBox').textContent = `# Claude Code 一键接入:\n${mcp.claudeCmd}\n\n# MCP JSON:\n${mcp.jsonSnippet}`;
+  document.getElementById('settingsModal').classList.add('open');
+}
+
+function closeSettings() { document.getElementById('settingsModal').classList.remove('open'); }
+
+function renderSettingsApps() {
+  document.getElementById('settingsApps').innerHTML = (draftSettings.monitoredApps || []).map((a, idx) => `
+    <div class="app-row">
+      <div style="flex:1">
+        <label><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].enabled=this.checked"> <strong>${esc(a.name)}</strong></label>
+        <div class="sub">进程匹配: ${esc((a.processPatterns||[]).join(', '))}</div>
+      </div>
+      <div class="actions">
+        <label style="font-size:12px"><input type="checkbox" ${a.protectWithKillSwitch ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].protectWithKillSwitch=this.checked"> 防漏保护</label>
+        <label style="font-size:12px"><input type="checkbox" ${a.freezeOnExitIPChange ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].freezeOnExitIPChange=this.checked"> 锁IP</label>
+        <input value="${esc(a.expectedCountries||'')}" placeholder="国家(JP)" style="width:78px" onchange="draftSettings.monitoredApps[${idx}].expectedCountries=this.value.toUpperCase()">
+      </div>
+    </div>
+  `).join('');
+}
+
+function addDiscoveredApp() {
+  const val = document.getElementById('discoverSelect').value;
+  if (!val) return;
+  const [name, bundlePath] = val.split('|');
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const exe = bundlePath.split(/[\\/]/).pop();
+  draftSettings.monitoredApps.push({
+    id, name, bundlePath, processPatterns: [exe], enabled: true,
+    isPriority: false, requireExplicitProxy: false, protectWithKillSwitch: true,
+    freezeOnExitIPChange: false, iconSymbol: 'app', expectedCountries: '',
+    expectedIPPrefix: '', probeURL: 'https://1.1.1.1/cdn-cgi/trace',
+    customProxyHost: '', customProxyPort: 0, customPolicyName: ''
+  });
+  renderSettingsApps();
+}
+
+async function saveSettings() {
+  draftSettings.autoDetectProxy = document.getElementById('setAutoProxy').checked;
+  draftSettings.proxyHost = document.getElementById('setProxyHost').value.trim() || '127.0.0.1';
+  draftSettings.proxyPort = parseInt(document.getElementById('setProxyPort').value, 10) || 7897;
+  draftSettings.expectedExitIP = document.getElementById('setExpIP').value.trim();
+  draftSettings.expectedExitCountry = document.getElementById('setExpCountry').value.trim().toUpperCase();
+  draftSettings.killSwitchAction = document.getElementById('setKSAction').value;
+  draftSettings.autoResumeOnProxyRestore = document.getElementById('setAutoResume').checked;
+  draftSettings.killSwitchOnExitIPDrift = document.getElementById('setIPDrift').checked;
+  await api('/api/settings', 'POST', draftSettings);
+  closeSettings();
+  toast('设置已保存并生效');
+}
+
+async function toggleStartup(on) {
+  const r = await api('/api/startup', 'POST', { enabled: on });
+  toast(r.ok ? (on ? '已开启开机自启' : '已取消开机自启') : ('设置失败: ' + r.error));
+}
+
+async function undoLast() {
+  const r = await api('/api/undo', 'POST', {});
+  toast(r.ok ? r.message : r.error);
+  closeSettings();
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+const es = new EventSource('/api/events');
+es.onmessage = (ev) => {
+  try { render(JSON.parse(ev.data)); } catch {}
+};
+api('/api/state').then(render).catch(() => {});
+</script>
+</body>
+</html>

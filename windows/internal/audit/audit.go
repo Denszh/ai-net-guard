@@ -1,0 +1,497 @@
+package audit
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+)
+
+func RunAudit(
+	settings models.AppSettings,
+	health models.TunnelHealth,
+	snapshots []models.AppNetworkSnapshot,
+	claudeProbe *models.ExitProbeResult,
+	webRTCProbe *models.WebRTCProbeResult,
+) models.HealthAuditReport {
+	return RunAuditWithFirewall(settings, health, snapshots, claudeProbe, webRTCProbe, nil)
+}
+
+func RunAuditWithFirewall(
+	settings models.AppSettings,
+	health models.TunnelHealth,
+	snapshots []models.AppNetworkSnapshot,
+	claudeProbe *models.ExitProbeResult,
+	webRTCProbe *models.WebRTCProbeResult,
+	fwOverride *platform.FirewallInfo,
+) models.HealthAuditReport {
+	var items []models.HealthCheckItem
+
+	// 1. Local proxy port online (+15)
+	proxyPass := health.ProxyPortOpen
+	proxyDetail := fmt.Sprintf("未检测到活跃本地代理端口 %d", health.DetectedProxyPort)
+	var proxyGuidance, proxyFix, proxySec string
+	var proxyAct, proxySecAct models.HealthFixAction
+	if proxyPass {
+		proxyDetail = fmt.Sprintf("%s (%s:%d) 在线", health.DetectedProxySource, health.DetectedProxyHost, health.DetectedProxyPort)
+	} else {
+		proxyGuidance = "① 启动代理软件（Clash Verge / FlClash / v2rayN / Hiddify）并开启混合代理端口 ② 点击「前往代理设置」核对端口或开启自动识别。"
+		proxyFix = "前往代理设置"
+		proxyAct = models.FixOpenProxySettings
+		proxySec = "系统代理"
+		proxySecAct = models.FixOpenSystemProxy
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "proxy_port",
+		Title:           "本地代理端口监听",
+		Detail:          proxyDetail,
+		Guidance:        proxyGuidance,
+		Points:          boolPts(proxyPass, 15),
+		MaxPoints:       15,
+		Passed:          proxyPass,
+		FixTitle:        proxyFix,
+		FixAction:       proxyAct,
+		SecondaryTitle:  proxySec,
+		SecondaryAction: proxySecAct,
+	})
+
+	// 2. VPN / TUN virtual adapter (+15)
+	tunPass := health.ShadowrocketTunnelUp
+	detName, _, detOK := platform.DetectedAnyProxyApp()
+	tunDetail := "未检测到 VPN 默认路由隧道（请确认代理软件 TUN 模式已开启）"
+	var tunGuidance, tunFix, tunSec string
+	var tunAct, tunSecAct models.HealthFixAction
+	if tunPass {
+		iface := health.ShadowrocketIface
+		if iface == "" {
+			iface = "Wintun"
+		}
+		tunDetail = fmt.Sprintf("已挂载 %s 接管默认路由", iface)
+	} else {
+		tunGuidance = "① 在代理客户端开启「TUN 模式 / 虚拟网卡模式」接管未走系统代理的进程 ② 开启后点击「重新体检」。"
+		if detOK {
+			tunFix = "打开 " + detName
+			tunAct = models.FixLaunchProxyApp
+			tunSec = "网络设置"
+			tunSecAct = models.FixOpenSystemNetwork
+		} else {
+			tunFix = "网络设置"
+			tunAct = models.FixOpenSystemNetwork
+		}
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "vpn_tun",
+		Title:           "VPN / TUN 虚拟网卡接管",
+		Detail:          tunDetail,
+		Guidance:        tunGuidance,
+		Points:          boolPts(tunPass, 15),
+		MaxPoints:       15,
+		Passed:          tunPass,
+		FixTitle:        tunFix,
+		FixAction:       tunAct,
+		SecondaryTitle:  tunSec,
+		SecondaryAction: tunSecAct,
+	})
+
+	// 3. Zero direct leaks (+20)
+	var leakNames []string
+	for _, s := range snapshots {
+		if s.HasDirectLeak {
+			leakNames = append(leakNames, s.Config.Name)
+		}
+	}
+	noLeaks := len(leakNames) == 0
+	leakDetail := "当前所有被监控 AI 应用均未发现公网直连"
+	var leakGuidance, leakFix, leakSec string
+	var leakAct, leakSecAct models.HealthFixAction
+	if !noLeaks {
+		leakDetail = "发现直连泄漏：" + strings.Join(leakNames, "、")
+		leakGuidance = "① 点击「查看泄漏」定位具体直连进程 ② 开启断网保护自动冻结泄漏，或生成防漏规则导入代理软件。"
+		if !settings.KillSwitchEnabled {
+			leakFix = "开启断网保护"
+			leakAct = models.FixEnableKillSwitch
+			leakSec = "查看泄漏"
+			leakSecAct = models.FixJumpToLeakSessions
+		} else {
+			leakFix = "查看泄漏"
+			leakAct = models.FixJumpToLeakSessions
+			leakSec = "生成防漏规则"
+			leakSecAct = models.FixJumpToRules
+		}
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "no_leaks",
+		Title:           "零公网直连泄漏",
+		Detail:          leakDetail,
+		Guidance:        leakGuidance,
+		Points:          boolPts(noLeaks, 20),
+		MaxPoints:       20,
+		Passed:          noLeaks,
+		FixTitle:        leakFix,
+		FixAction:       leakAct,
+		SecondaryTitle:  leakSec,
+		SecondaryAction: leakSecAct,
+	})
+
+	// 4. WebRTC / STUN UDP anti-leak (+10)
+	var webrtcApps []string
+	for _, s := range snapshots {
+		if s.HasWebRTCLeak {
+			webrtcApps = append(webrtcApps, s.Config.Name)
+		}
+	}
+	webRTCLeaked := len(webrtcApps) > 0 || (webRTCProbe != nil && webRTCProbe.Status == models.WebRTCLeaked)
+	webRTCPass := !webRTCLeaked
+	webRTCDetail := "未检测到 WebRTC/STUN UDP 直连泄漏"
+	if len(webrtcApps) > 0 {
+		webRTCDetail = "发现直连 WebRTC/UDP 套接字：" + strings.Join(webrtcApps, "、")
+	} else if webRTCProbe != nil && webRTCProbe.Detail != "" {
+		webRTCDetail = webRTCProbe.Detail
+	}
+	var wGuidance, wFix, wSec string
+	var wAct, wSecAct models.HealthFixAction
+	if !webRTCPass {
+		wGuidance = "① 在代理软件开启 TUN + UDP 转发或禁用 QUIC/STUN 直连 ② 浏览器可关闭 WebRTC 本地/非代理 UDP 候选。"
+		if len(webrtcApps) > 0 {
+			wFix = "查看泄漏"
+			wAct = models.FixJumpToLeakSessions
+		} else {
+			wFix = "重新测速"
+			wAct = models.FixProbeExitNow
+		}
+		wSec = "生成防漏规则"
+		wSecAct = models.FixJumpToRules
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "webrtc_leak",
+		Title:           "WebRTC / UDP 防泄漏",
+		Detail:          webRTCDetail,
+		Guidance:        wGuidance,
+		Points:          boolPts(webRTCPass, 10),
+		MaxPoints:       10,
+		Passed:          webRTCPass,
+		FixTitle:        wFix,
+		FixAction:       wAct,
+		SecondaryTitle:  wSec,
+		SecondaryAction: wSecAct,
+	})
+
+	// 5. Exit IP baseline / geo-fence compliance (+15)
+	hasBaseline := settings.ExpectedExitIP != "" || settings.ExpectedExitCountry != ""
+	var geoViolation string
+	for _, s := range snapshots {
+		if s.GeoViolationMessage != "" {
+			geoViolation = s.GeoViolationMessage
+			break
+		}
+	}
+	var exitPts int
+	var exitPass bool
+	var exitDetail, exitGuidance, exitFix, exitSec string
+	var exitAct, exitSecAct models.HealthFixAction
+
+	if geoViolation != "" {
+		exitPts = 0
+		exitPass = false
+		exitDetail = geoViolation
+		exitGuidance = "① 在代理软件切回合规地区节点后点「重新测速」 ② 或点「调整围栏」修改该应用的国家/IP 限制。"
+		exitFix = "调整围栏"
+		exitAct = models.FixOpenAppsSettings
+		exitSec = "重新测速"
+		exitSecAct = models.FixProbeExitNow
+	} else if hasBaseline {
+		matchOk := claudeProbe != nil && claudeProbe.MatchesExpected != nil && *claudeProbe.MatchesExpected
+		exitPass = matchOk
+		exitPts = boolPts(matchOk, 15)
+		if matchOk {
+			ip := claudeProbe.IP
+			if ip == "" {
+				ip = settings.ExpectedExitIP
+			}
+			c := claudeProbe.Country
+			if c == "" {
+				c = settings.ExpectedExitCountry
+			}
+			exitDetail = fmt.Sprintf("出口稳定锁定 %s (%s)", ip, c)
+		} else {
+			curIP, curC := "-", "-"
+			if claudeProbe != nil {
+				if claudeProbe.IP != "" {
+					curIP = claudeProbe.IP
+				}
+				if claudeProbe.Country != "" {
+					curC = claudeProbe.Country
+				}
+			}
+			exitDetail = fmt.Sprintf("出口偏离预期（当前 %s / %s）", curIP, curC)
+			exitGuidance = "① 核查代理节点是否发生切换 ② 若新节点可信点「更新基准」，否则切回原节点后重测。"
+			if claudeProbe != nil && claudeProbe.IP != "" {
+				exitFix = "更新基准"
+				exitAct = models.FixLockExitIP
+				exitSec = "出口设置"
+				exitSecAct = models.FixOpenProxySettings
+			} else {
+				exitFix = "出口设置"
+				exitAct = models.FixOpenProxySettings
+				exitSec = "重新测速"
+				exitSecAct = models.FixProbeExitNow
+			}
+		}
+	} else {
+		exitPts = 10
+		exitPass = true
+		exitDetail = "尚未锁定基准 IP（建议锁定当前纯净出口以防节点漂移）"
+		exitGuidance = "锁定当前纯净出口 IP/国家后，节点意外漂移或回国将立即标红提醒。"
+		if claudeProbe != nil && claudeProbe.IP != "" {
+			exitFix = "锁定当前 IP"
+			exitAct = models.FixLockExitIP
+		} else {
+			exitFix = "立即测速"
+			exitAct = models.FixProbeExitNow
+		}
+		exitSec = "手动设置"
+		exitSecAct = models.FixOpenProxySettings
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "exit_baseline",
+		Title:           "出口基准与地理围栏",
+		Detail:          exitDetail,
+		Guidance:        exitGuidance,
+		Points:          exitPts,
+		MaxPoints:       15,
+		Passed:          exitPass,
+		FixTitle:        exitFix,
+		FixAction:       exitAct,
+		SecondaryTitle:  exitSec,
+		SecondaryAction: exitSecAct,
+	})
+
+	// 6. Claude Code CLI bound to local proxy (+15)
+	cliBound := health.ClaudeSettingsBound
+	cliDetail := fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑 %s:%d`, health.DetectedProxyHost, health.DetectedProxyPort)
+	var cliGuidance, cliFix, cliSec string
+	var cliAct, cliSecAct models.HealthFixAction
+	if !cliBound {
+		cliDetail = `~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连`
+		cliGuidance = "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止代理断开时终端 CLI 裸连。"
+		cliFix = "一键死绑 CLI"
+		cliAct = models.FixBindClaudeCLI
+		cliSec = "断网设置"
+		cliSecAct = models.FixOpenKillSwitch
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "cli_bound",
+		Title:           "Claude CLI 代理死绑防漏",
+		Detail:          cliDetail,
+		Guidance:        cliGuidance,
+		Points:          boolPts(cliBound, 15),
+		MaxPoints:       15,
+		Passed:          cliBound,
+		FixTitle:        cliFix,
+		FixAction:       cliAct,
+		SecondaryTitle:  cliSec,
+		SecondaryAction: cliSecAct,
+	})
+
+	// 7. Windows Defender Firewall (+10)
+	var fw platform.FirewallInfo
+	if fwOverride != nil {
+		fw = *fwOverride
+	} else {
+		fw = platform.CheckFirewall()
+	}
+	fwPass := fw.Enabled
+	var fwGuidance, fwFix string
+	var fwAct models.HealthFixAction
+	if !fwPass {
+		fwGuidance = "在 Windows 安全中心「防火墙和网络保护」中开启防火墙，阻止同局域网设备扫描本地代理端口。"
+		fwFix = "前往防火墙设置"
+		fwAct = models.FixOpenFirewallSettings
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:        "windows_firewall",
+		Title:     "Windows 系统防火墙保护",
+		Detail:    fw.Detail,
+		Guidance:  fwGuidance,
+		Points:    boolPts(fwPass, 10),
+		MaxPoints: 10,
+		Passed:    fwPass,
+		FixTitle:  fwFix,
+		FixAction: fwAct,
+	})
+
+	total := 0
+	for _, it := range items {
+		total += it.Points
+	}
+	if total > 100 {
+		total = 100
+	}
+	return models.HealthAuditReport{
+		Score:     total,
+		Items:     items,
+		AuditedAt: time.Now(),
+	}
+}
+
+func boolPts(ok bool, pts int) int {
+	if ok {
+		return pts
+	}
+	return 0
+}
+
+func RunKillSwitchDryRun(settings models.AppSettings, health models.TunnelHealth) models.DryRunReport {
+	var steps []models.DryRunStepResult
+
+	// Step 1: Classifier direct-leak detection
+	rk := classifier.Classify(
+		"172.16.12.40",
+		"160.79.104.10",
+		443,
+		health.DetectedProxyHost,
+		health.DetectedProxyPort,
+		health,
+	)
+	step1Pass := rk == models.RouteDirectLeak
+	step1Detail := fmt.Sprintf("分类结果异常: %s", rk)
+	if step1Pass {
+		step1Detail = "成功识别 172.16.12.40 → 160.79.104.10:443 为直连泄漏 (directLeak)"
+	}
+	steps = append(steps, models.DryRunStepResult{
+		ID:     "dry_classify",
+		Title:  "1. 模拟公网直连包检测",
+		Detail: step1Detail,
+		Passed: step1Pass,
+	})
+
+	// Step 2: Spawn harmless dummy process and test Freeze/Resume or Terminate
+	cmd := spawnDryRunDummyProcess()
+	if err := cmd.Start(); err != nil {
+		steps = append(steps, models.DryRunStepResult{
+			ID:     "dry_spawn",
+			Title:  "2. 断网动作信号演练",
+			Detail: fmt.Sprintf("无法拉起测试进程: %v", err),
+			Passed: false,
+		})
+	} else {
+		pid := int32(cmd.Process.Pid)
+		done := make(chan error, 1)
+		go func() {
+			done <- cmd.Wait()
+		}()
+		cleanup := func() {
+			_ = platform.ResumeProcesses([]int32{pid})
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+
+		time.Sleep(80 * time.Millisecond)
+
+		switch settings.KillSwitchAction {
+		case models.KillSwitchTerminate:
+			termed := platform.TerminateProcesses([]int32{pid})
+			exited := false
+			select {
+			case <-done:
+				exited = len(termed) > 0
+			case <-time.After(500 * time.Millisecond):
+			}
+			detail := fmt.Sprintf("测试进程 PID %d 未在预期时间内退出", pid)
+			if exited {
+				detail = fmt.Sprintf("测试进程 PID %d 已响应终止信号干净退出，零残留", pid)
+			}
+			steps = append(steps, models.DryRunStepResult{
+				ID:     "dry_signal",
+				Title:  "2. 沙盒进程退出 (Terminate) 演练",
+				Detail: detail,
+				Passed: exited,
+			})
+			cleanup()
+
+		default:
+			frozen := platform.FreezeProcesses([]int32{pid})
+			time.Sleep(80 * time.Millisecond)
+			isFrozen := len(frozen) > 0 && platform.IsProcessSuspended(pid)
+
+			resumed := platform.ResumeProcesses([]int32{pid})
+			time.Sleep(80 * time.Millisecond)
+			stillRunning := true
+			select {
+			case <-done:
+				stillRunning = false
+			default:
+			}
+			isResumed := len(resumed) > 0 && stillRunning
+
+			pass := isFrozen && isResumed
+			detail := fmt.Sprintf("挂起/恢复校验异常: frozen=%v, resumed=%v", isFrozen, isResumed)
+			if pass {
+				detail = fmt.Sprintf("测试进程 PID %d 已验证成功挂起 (Suspended) 并平滑恢复运行", pid)
+			}
+			steps = append(steps, models.DryRunStepResult{
+				ID:     "dry_signal",
+				Title:  "2. 沙盒进程冻结 (Suspend) & 解冻 (Resume) 演练",
+				Detail: detail,
+				Passed: pass,
+			})
+			cleanup()
+		}
+	}
+
+	// Step 3: Proxy channel status
+	proxyInfo := fmt.Sprintf("%s:%d", health.DetectedProxyHost, health.DetectedProxyPort)
+	guardOk := health.ProxyPortOpen
+	step3Detail := fmt.Sprintf("代理 %s 当前离线，实际使用时会立即触发断网阻断", proxyInfo)
+	if guardOk {
+		stateTxt := "待开启总开关"
+		if settings.KillSwitchEnabled {
+			stateTxt = "已激活"
+		}
+		step3Detail = fmt.Sprintf("通道 %s 连通正常；当前策略: %s（%s）", proxyInfo, settings.KillSwitchAction.ShortLabel(), stateTxt)
+	}
+	steps = append(steps, models.DryRunStepResult{
+		ID:     "dry_guard",
+		Title:  "3. 代理通道与保护策略核验",
+		Detail: step3Detail,
+		Passed: guardOk,
+	})
+
+	overall := true
+	for _, st := range steps {
+		if !st.Passed {
+			overall = false
+			break
+		}
+	}
+
+	return models.DryRunReport{
+		Steps:         steps,
+		OverallPassed: overall,
+		ExecutedAt:    time.Now(),
+	}
+}
+
+func spawnDryRunDummyProcess() *exec.Cmd {
+	exe, err := os.Executable()
+	if err == nil {
+		base := strings.ToLower(filepath.Base(exe))
+		if strings.Contains(base, "ai-netguard") || strings.Contains(base, "ainetguard") {
+			return exec.Command(exe, "--sleep-helper", "20")
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return exec.Command("cmd", "/C", "ping", "-n", "20", "127.0.0.1")
+	}
+	return exec.Command("/bin/sleep", "20")
+}

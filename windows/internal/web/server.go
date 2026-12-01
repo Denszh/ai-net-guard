@@ -1,0 +1,466 @@
+package web
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/cli"
+	"github.com/Denszh/ai-net-guard/windows/internal/config"
+	"github.com/Denszh/ai-net-guard/windows/internal/engine"
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+	"github.com/Denszh/ai-net-guard/windows/internal/rules"
+)
+
+//go:embed static/index.html
+var staticFS embed.FS
+
+type Server struct {
+	engine   *engine.MonitorEngine
+	listener net.Listener
+	url      string
+}
+
+func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
+	if preferredPort <= 0 {
+		preferredPort = 17899
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferredPort))
+	if err != nil {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	s := &Server{
+		engine:   eng,
+		listener: ln,
+		url:      fmt.Sprintf("http://%s", ln.Addr().String()),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/api/state", s.handleState)
+	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/probe", s.handleProbe)
+	mux.HandleFunc("/api/audit", s.handleAudit)
+	mux.HandleFunc("/api/dry-run", s.handleDryRun)
+	mux.HandleFunc("/api/kill-switch", s.handleKillSwitch)
+	mux.HandleFunc("/api/pause", s.handlePause)
+	mux.HandleFunc("/api/resume-app", s.handleResumeApp)
+	mux.HandleFunc("/api/lock-exit", s.handleLockExit)
+	mux.HandleFunc("/api/claude-setup", s.handleClaudeSetup)
+	mux.HandleFunc("/api/rules", s.handleRules)
+	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/startup", s.handleStartup)
+	mux.HandleFunc("/api/fix", s.handleFix)
+	mux.HandleFunc("/api/undo", s.handleUndo)
+	mux.HandleFunc("/api/apps/discover", s.handleDiscoverApps)
+	mux.HandleFunc("/api/safe-launch", s.handleSafeLaunch)
+	mux.HandleFunc("/api/open-system", s.handleOpenSystem)
+	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return s, nil
+}
+
+func (s *Server) URL() string {
+	return s.url
+}
+
+func (s *Server) Close() {
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := staticFS.ReadFile("static/index.html")
+	if err != nil {
+		http.Error(w, "UI missing", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	sendState := func() {
+		b, err := json.Marshal(s.engine.State())
+		if err == nil {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			flusher.Flush()
+		}
+	}
+
+	subID, ch := s.engine.Subscribe()
+	defer s.engine.Unsubscribe(subID)
+
+	sendState()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			sendState()
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	go func() {
+		s.engine.RefreshSample()
+		s.engine.RunExitProbes()
+		s.engine.RunHealthAudit()
+	}()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.engine.RunHealthAudit()
+	writeJSON(w, http.StatusOK, s.engine.State().HealthReport)
+}
+
+func (s *Server) handleDryRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rep := s.engine.RunDryRun()
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleKillSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.engine.SetKillSwitchEnabled(body.Enabled)
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Minutes int `json:"minutes"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.engine.PauseKillSwitch(body.Minutes)
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleResumeApp(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		AppID string `json:"appId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.AppID == "" {
+		s.engine.ResumeAllFrozenApps()
+	} else {
+		s.engine.ResumeApp(body.AppID)
+	}
+	writeJSON(w, http.StatusOK, s.engine.State())
+}
+
+func (s *Server) handleLockExit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res := cli.RunFixCommand([]string{"lock-exit"}, cli.PlainStyle())
+	s.engine.RefreshSample()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      res.ExitCode == 0,
+		"message": res.Output,
+	})
+}
+
+func (s *Server) handleClaudeSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Policy    string `json:"policy"`
+		Countries string `json:"countries"`
+		Action    string `json:"action"`
+		DryRun    bool   `json:"dryRun"`
+		Force     bool   `json:"force"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	out := cli.ExecuteClaudeSetup(body.Policy, body.Countries, body.Action, body.DryRun, body.Force, true, cli.PlainStyle())
+	if !body.DryRun {
+		s.engine.RefreshSample()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         out.ExitCode == 0,
+		"structured": out.Structured,
+		"markdown":   out.Markdown,
+	})
+}
+
+func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Format          string            `json:"format"`
+		Policy          string            `json:"policy"`
+		Services        []string          `json:"services"`
+		ServicePolicies map[string]string `json:"servicePolicies"`
+		Export          bool              `json:"export"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	format, ok := rules.ParseFormat(body.Format)
+	if !ok {
+		format = models.RuleClash
+	}
+	svcs := map[models.RuleServiceGroup]bool{}
+	for _, s := range body.Services {
+		if g, ok := rules.ParseServiceGroup(s); ok {
+			svcs[g] = true
+		}
+	}
+	if len(svcs) == 0 {
+		svcs[models.ServiceClaude] = true
+		svcs[models.ServiceOpenAI] = true
+		svcs[models.ServiceCursor] = true
+		svcs[models.ServiceGemini] = true
+	}
+	sp := map[models.RuleServiceGroup]string{}
+	for k, v := range body.ServicePolicies {
+		if g, ok := rules.ParseServiceGroup(k); ok && strings.TrimSpace(v) != "" {
+			sp[g] = strings.TrimSpace(v)
+		}
+	}
+	content := rules.Generate(format, svcs, body.Policy, sp)
+	guide := rules.GuideFor(format)
+	exportedPath := ""
+	var exportErr string
+	if body.Export {
+		p, err := rules.ExportToDownloads(content, format)
+		if err != nil {
+			exportErr = err.Error()
+		} else {
+			exportedPath = p
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"format":       format,
+		"content":      content,
+		"guide":        guide,
+		"exportedPath": exportedPath,
+		"exportError":  exportErr,
+	})
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, s.engine.State().Settings)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var updated models.AppSettings
+	if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_, _ = config.Snapshot("web settings update", []string{config.ConfigURL()}, "")
+	s.engine.UpdateSettings(updated)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleStartup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	err := platform.SetLaunchAtLogin(body.Enabled)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      err == nil,
+		"enabled": platform.IsLaunchAtLoginEnabled(),
+		"error":   errStr(err),
+	})
+}
+
+func (s *Server) handleFix(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Args []string `json:"args"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res := cli.RunFixCommand(body.Args, cli.PlainStyle())
+	s.engine.RefreshSample()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      res.ExitCode == 0,
+		"message": res.Output,
+	})
+}
+
+func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	msg, err := config.UndoLast("")
+	s.engine.RefreshSample()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      err == nil,
+		"message": msg,
+		"error":   errStr(err),
+	})
+}
+
+func (s *Server) handleDiscoverApps(w http.ResponseWriter, _ *http.Request) {
+	installed := platform.ScanInstalledApplications()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed": installed,
+		"catalog":   config.KnownAICatalog(),
+	})
+}
+
+func (s *Server) handleSafeLaunch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		AppID string `json:"appId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	st := s.engine.State()
+	for _, app := range st.Settings.MonitoredApps {
+		if app.ID == body.AppID {
+			h, p := app.ResolvedProxy(st.TunnelHealth.DetectedProxyHost, st.TunnelHealth.DetectedProxyPort)
+			err := platform.SafeLaunchApp(app.BundlePath, h, p)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": err == nil, "error": errStr(err)})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "应用未找到"})
+}
+
+func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Target string `json:"target"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	switch body.Target {
+	case "proxy":
+		platform.OpenSystemProxySettings()
+	case "network":
+		platform.OpenSystemNetworkSettings()
+	case "firewall":
+		platform.OpenFirewallSettings()
+	case "proxyApp":
+		if _, p, ok := platform.DetectedAnyProxyApp(); ok {
+			platform.LaunchPath(p)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMCPInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"executable":  cli.ResolvedExecutablePath(),
+		"claudeCmd":   cli.ClaudeMCPAddCommand(),
+		"jsonSnippet": cli.MCPJSONSnippet(),
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func errStr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

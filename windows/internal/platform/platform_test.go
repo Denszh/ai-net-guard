@@ -1,0 +1,37 @@
+package platform
+
+import (
+	"testing"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+)
+
+func TestBuildProcessMapAndShellBoundary(t *testing.T) {
+	apps := []models.MonitoredAppConfig{
+		{
+			ID:              "claude",
+			Name:            "Claude",
+			ProcessPatterns: []string{"claude.exe", "claude", "@anthropic-ai/claude-code"},
+			Enabled:         true,
+		},
+	}
+
+	entries := map[int32]ProcessEntry{
+		100: {PID: 100, PPID: 1, ExecutableBasename: "explorer.exe", Args: "explorer.exe"},
+		200: {PID: 200, PPID: 100, ExecutableBasename: "powershell.exe", Args: "powershell.exe"},
+		300: {PID: 300, PPID: 200, ExecutableBasename: "node.exe", Args: `node.exe C:\Users\user\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`},
+		301: {PID: 301, PPID: 300, ExecutableBasename: "rg.exe", Args: "rg.exe --files"},
+		400: {PID: 400, PPID: 200, ExecutableBasename: "curl.exe", Args: "curl.exe https://example.com"},
+	}
+
+	pidToApp, _ := BuildProcessMap(entries, apps)
+	if pidToApp[300] != "claude" {
+		t.Fatalf("expected node claude-code child to map to claude, got %q", pidToApp[300])
+	}
+	if pidToApp[301] != "claude" {
+		t.Fatalf("expected rg.exe child of claude to inherit claude, got %q", pidToApp[301])
+	}
+	if pidToApp[400] != "" {
+		t.Fatalf("expected sibling curl under powershell not to inherit claude, got %q", pidToApp[400])
+	}
+}

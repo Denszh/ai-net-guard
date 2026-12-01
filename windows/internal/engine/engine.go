@@ -1,0 +1,1058 @@
+package engine
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/audit"
+	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
+	"github.com/Denszh/ai-net-guard/windows/internal/config"
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+	"github.com/Denszh/ai-net-guard/windows/internal/probe"
+)
+
+type EngineState struct {
+	Settings                  models.AppSettings              `json:"settings"`
+	Snapshots                 []models.AppNetworkSnapshot     `json:"snapshots"`
+	TunnelHealth              models.TunnelHealth             `json:"tunnelHealth"`
+	ClaudeProbe               *models.ExitProbeResult         `json:"claudeProbe,omitempty"`
+	GeneralProbe              *models.ExitProbeResult         `json:"generalProbe,omitempty"`
+	ExitProbesByApp           map[string]models.ExitProbeResult `json:"exitProbesByApp"`
+	Alerts                    []models.LeakAlert              `json:"alerts"`
+	Sessions                  []models.NetworkSessionRecord   `json:"sessions"`
+	GlobalHistory             []models.TrafficPoint           `json:"globalHistory"`
+	FrozenApps                map[string]models.FrozenAppInfo `json:"frozenApps"`
+	DailyStats                map[string]models.DailyStatsRecord `json:"dailyStats"`
+	HealthReport              *models.HealthAuditReport       `json:"healthReport,omitempty"`
+	DryRunReport              *models.DryRunReport            `json:"dryRunReport,omitempty"`
+	AISessionSummary          models.AISessionSummary         `json:"aiSessionSummary"`
+	WebRTCProbe               *models.WebRTCProbeResult       `json:"webRTCProbe,omitempty"`
+	LastUpdated               time.Time                       `json:"lastUpdated"`
+	IsProbing                 bool                            `json:"isProbing"`
+	KillSwitchPausedUntil     *time.Time                      `json:"killSwitchPausedUntil,omitempty"`
+	KillSwitchPauseRemainSec  int                             `json:"killSwitchPauseRemainingSec"`
+	KillSwitchEffectivelyOn   bool                            `json:"killSwitchEffectivelyActive"`
+	IsGuardEscorting          bool                            `json:"isGuardEscorting"`
+	NetworkGuardNotice        string                          `json:"networkGuardNotice,omitempty"`
+	LaunchAtLoginEnabled      bool                            `json:"launchAtLoginEnabled"`
+}
+
+type MonitorEngine struct {
+	mu sync.RWMutex
+
+	settings          models.AppSettings
+	snapshots         []models.AppNetworkSnapshot
+	tunnelHealth      models.TunnelHealth
+	claudeProbe       *models.ExitProbeResult
+	generalProbe      *models.ExitProbeResult
+	exitProbesByApp   map[string]models.ExitProbeResult
+	alerts            []models.LeakAlert
+	sessionMap        map[string]models.NetworkSessionRecord
+	sessions          []models.NetworkSessionRecord
+	globalHistory     []models.TrafficPoint
+	historyByApp      map[string][]models.TrafficPoint
+	frozenApps        map[string]models.FrozenAppInfo
+	dailyStats        map[string]models.DailyStatsRecord
+	healthReport      *models.HealthAuditReport
+	dryRunReport      *models.DryRunReport
+	aiSessionSummary  models.AISessionSummary
+	webRTCProbe       *models.WebRTCProbeResult
+	lastUpdated       time.Time
+	isProbing         bool
+	pausedUntil       *time.Time
+	isGuardEscorting  bool
+	guardNotice       string
+
+	prevIfBytes         *platform.InterfaceBytes
+	prevSampleTime      *time.Time
+	lastStatsFlush      time.Time
+	lastAlertCooldown   map[string]time.Time
+	wasProxyOpen        bool
+	lastConfigModTime   time.Time
+	lastStableIPByApp   map[string]string
+	lastObservedGlobal  string
+
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	listenersMu  sync.Mutex
+	listeners    map[int]chan struct{}
+	nextListenID int
+
+	OnLeakAlert func(alert models.LeakAlert)
+}
+
+func NewMonitorEngine() *MonitorEngine {
+	s := config.Load()
+	return &MonitorEngine{
+		settings:          s,
+		lastConfigModTime: config.ConfigModTime(),
+		exitProbesByApp:   map[string]models.ExitProbeResult{},
+		sessionMap:        map[string]models.NetworkSessionRecord{},
+		historyByApp:      map[string][]models.TrafficPoint{},
+		frozenApps:        map[string]models.FrozenAppInfo{},
+		dailyStats:        config.LoadStats(),
+		lastStatsFlush:    time.Now(),
+		lastAlertCooldown: map[string]time.Time{},
+		lastStableIPByApp: map[string]string{},
+		stopCh:            make(chan struct{}),
+		listeners:         map[int]chan struct{}{},
+	}
+}
+
+func (e *MonitorEngine) Start() {
+	go e.fastLoop()
+	go e.slowLoop()
+}
+
+func (e *MonitorEngine) Stop() {
+	e.stopOnce.Do(func() {
+		close(e.stopCh)
+	})
+	e.mu.RLock()
+	statsCopy := copyStatsMap(e.dailyStats)
+	e.mu.RUnlock()
+	_ = config.SaveStats(statsCopy)
+}
+
+func (e *MonitorEngine) Subscribe() (int, <-chan struct{}) {
+	e.listenersMu.Lock()
+	defer e.listenersMu.Unlock()
+	e.nextListenID++
+	id := e.nextListenID
+	ch := make(chan struct{}, 1)
+	e.listeners[id] = ch
+	return id, ch
+}
+
+func (e *MonitorEngine) Unsubscribe(id int) {
+	e.listenersMu.Lock()
+	defer e.listenersMu.Unlock()
+	if ch, ok := e.listeners[id]; ok {
+		delete(e.listeners, id)
+		close(ch)
+	}
+}
+
+func (e *MonitorEngine) notifySubscribers() {
+	e.listenersMu.Lock()
+	defer e.listenersMu.Unlock()
+	for _, ch := range e.listeners {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (e *MonitorEngine) State() EngineState {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	remSec := 0
+	effActive := e.settings.KillSwitchEnabled
+	var pausedPtr *time.Time
+	if e.pausedUntil != nil {
+		rem := int(time.Until(*e.pausedUntil).Seconds())
+		if rem > 0 {
+			remSec = rem
+			effActive = false
+			t := *e.pausedUntil
+			pausedPtr = &t
+		}
+	}
+
+	return EngineState{
+		Settings:                 e.settings,
+		Snapshots:                append([]models.AppNetworkSnapshot{}, e.snapshots...),
+		TunnelHealth:             e.tunnelHealth,
+		ClaudeProbe:              e.claudeProbe,
+		GeneralProbe:             e.generalProbe,
+		ExitProbesByApp:          copyProbesMap(e.exitProbesByApp),
+		Alerts:                   append([]models.LeakAlert{}, e.alerts...),
+		Sessions:                 append([]models.NetworkSessionRecord{}, e.sessions...),
+		GlobalHistory:            append([]models.TrafficPoint{}, e.globalHistory...),
+		FrozenApps:               copyFrozenMap(e.frozenApps),
+		DailyStats:               copyStatsMap(e.dailyStats),
+		HealthReport:             e.healthReport,
+		DryRunReport:             e.dryRunReport,
+		AISessionSummary:         e.aiSessionSummary,
+		WebRTCProbe:              e.webRTCProbe,
+		LastUpdated:              e.lastUpdated,
+		IsProbing:                e.isProbing,
+		KillSwitchPausedUntil:    pausedPtr,
+		KillSwitchPauseRemainSec: remSec,
+		KillSwitchEffectivelyOn:  effActive,
+		IsGuardEscorting:         e.isGuardEscorting,
+		NetworkGuardNotice:       e.guardNotice,
+		LaunchAtLoginEnabled:     platform.IsLaunchAtLoginEnabled(),
+	}
+}
+
+func (e *MonitorEngine) fastLoop() {
+	for {
+		e.RefreshSample()
+		e.mu.RLock()
+		sec := e.settings.RefreshIntervalSeconds
+		e.mu.RUnlock()
+		if sec < 1.0 {
+			sec = 1.0
+		}
+		select {
+		case <-e.stopCh:
+			return
+		case <-time.After(time.Duration(sec * float64(time.Second))):
+		}
+	}
+}
+
+func (e *MonitorEngine) slowLoop() {
+	for {
+		e.RunSlowDiagnostics()
+		e.mu.RLock()
+		sec := e.settings.ExitProbeIntervalSeconds
+		e.mu.RUnlock()
+		if sec < 5.0 {
+			sec = 5.0
+		}
+		select {
+		case <-e.stopCh:
+			return
+		case <-time.After(time.Duration(sec * float64(time.Second))):
+		}
+	}
+}
+
+func (e *MonitorEngine) UpdateSettings(newSettings models.AppSettings) {
+	_ = config.Save(newSettings)
+	mod := config.ConfigModTime()
+
+	e.mu.Lock()
+	e.settings = newSettings
+	e.lastConfigModTime = mod
+	e.mu.Unlock()
+
+	go func() {
+		e.RefreshSample()
+		e.RunExitProbes()
+		e.RunHealthAudit()
+	}()
+}
+
+func (e *MonitorEngine) SetKillSwitchEnabled(enabled bool) {
+	e.mu.Lock()
+	s := e.settings
+	s.KillSwitchEnabled = enabled
+	if enabled {
+		e.pausedUntil = nil
+	}
+	e.settings = s
+	e.mu.Unlock()
+	_ = config.Save(s)
+	e.mu.Lock()
+	e.lastConfigModTime = config.ConfigModTime()
+	e.mu.Unlock()
+	e.RunHealthAudit()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) PauseKillSwitch(minutes int) {
+	if minutes <= 0 {
+		e.ResumeKillSwitchFromPause()
+		return
+	}
+	until := time.Now().Add(time.Duration(minutes) * time.Minute)
+	e.mu.Lock()
+	e.pausedUntil = &until
+	e.guardNotice = fmt.Sprintf("断网保护已临时暂停 %d 分钟，到期自动恢复", minutes)
+	e.mu.Unlock()
+
+	e.ResumeAllFrozenApps()
+	e.notifySubscribers()
+
+	go func(target time.Time) {
+		timer := time.NewTimer(time.Until(target))
+		defer timer.Stop()
+		select {
+		case <-e.stopCh:
+			return
+		case <-timer.C:
+			e.mu.Lock()
+			if e.pausedUntil != nil && e.pausedUntil.Equal(target) {
+				e.pausedUntil = nil
+				e.guardNotice = "暂停倒计时结束，已自动恢复断网保护并复检"
+			}
+			e.mu.Unlock()
+			e.RefreshSample()
+			e.RunExitProbes()
+		}
+	}(until)
+}
+
+func (e *MonitorEngine) ResumeKillSwitchFromPause() {
+	e.mu.Lock()
+	e.pausedUntil = nil
+	e.guardNotice = ""
+	e.mu.Unlock()
+	e.RefreshSample()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) TriggerWakeOrNetworkGuard(reason string) {
+	e.mu.Lock()
+	e.isGuardEscorting = true
+	e.guardNotice = fmt.Sprintf("检测到%s，正在复检代理与出口...", reason)
+	e.mu.Unlock()
+	e.notifySubscribers()
+
+	go func() {
+		defer func() {
+			time.Sleep(3 * time.Second)
+			e.mu.Lock()
+			e.isGuardEscorting = false
+			e.guardNotice = ""
+			e.mu.Unlock()
+			e.notifySubscribers()
+		}()
+		e.RefreshSample()
+		e.RunExitProbes()
+		e.RunHealthAudit()
+	}()
+}
+
+func (e *MonitorEngine) RefreshSample() {
+	// Hot-reload config.json if modified by CLI / MCP
+	didHotReload := false
+	if diskMod := config.ConfigModTime(); !diskMod.IsZero() {
+		e.mu.Lock()
+		if diskMod.After(e.lastConfigModTime) {
+			reloaded := config.Load()
+			e.lastConfigModTime = diskMod
+			e.settings = reloaded
+			didHotReload = true
+		}
+		currentSettings := e.settings
+		e.mu.Unlock()
+		_ = currentSettings
+	}
+
+	e.mu.RLock()
+	currentSettings := e.settings
+	e.mu.RUnlock()
+
+	sampleTime := time.Now()
+	health := probe.CollectTunnelHealth(currentSettings)
+	procs := platform.CollectProcesses()
+	pidToAppID, pidToName := platform.BuildProcessMap(procs, currentSettings.MonitoredApps)
+	ifBytes := platform.CollectInterfaceBytes()
+
+	customProxyByApp := map[string]struct {
+		Host string
+		Port int
+	}{}
+	customPortStatus := map[string]bool{}
+	for _, app := range currentSettings.MonitoredApps {
+		if app.Enabled && app.HasCustomProxy() {
+			h, p := app.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
+			customProxyByApp[app.ID] = struct {
+				Host string
+				Port int
+			}{Host: h, Port: p}
+			key := fmt.Sprintf("%s:%d", h, p)
+			if _, exists := customPortStatus[key]; !exists {
+				customPortStatus[key] = probe.CheckTCPPort(h, p, 200)
+			}
+		}
+	}
+
+	connsByApp := probe.CollectConnections(
+		pidToAppID,
+		pidToName,
+		health.DetectedProxyHost,
+		health.DetectedProxyPort,
+		health,
+		customProxyByApp,
+	)
+
+	pidsByApp := map[string][]int32{}
+	for pid, appID := range pidToAppID {
+		pidsByApp[appID] = append(pidsByApp[appID], pid)
+	}
+
+	e.mu.Lock()
+	proxyTransitionedUp := !e.wasProxyOpen && health.ProxyPortOpen
+	e.wasProxyOpen = health.ProxyPortOpen
+	e.tunnelHealth = health
+
+	if e.pausedUntil != nil && time.Now().After(*e.pausedUntil) {
+		e.pausedUntil = nil
+	}
+	isKillSwitchEffectivelyActive := currentSettings.KillSwitchEnabled && e.pausedUntil == nil
+
+	dt := currentSettings.RefreshIntervalSeconds
+	if e.prevSampleTime != nil {
+		dt = sampleTime.Sub(*e.prevSampleTime).Seconds()
+		if dt < 0.5 {
+			dt = 0.5
+		}
+	}
+
+	var aggDeltaIn, aggDeltaOut uint64
+	if e.prevIfBytes != nil {
+		if ifBytes.BytesIn >= e.prevIfBytes.BytesIn {
+			aggDeltaIn = ifBytes.BytesIn - e.prevIfBytes.BytesIn
+		}
+		if ifBytes.BytesOut >= e.prevIfBytes.BytesOut {
+			aggDeltaOut = ifBytes.BytesOut - e.prevIfBytes.BytesOut
+		}
+	}
+	e.prevIfBytes = &ifBytes
+	e.prevSampleTime = &sampleTime
+
+	aggSpeedIn := float64(aggDeltaIn) / dt
+	aggSpeedOut := float64(aggDeltaOut) / dt
+
+	for k, rec := range e.sessionMap {
+		rec.IsActive = false
+		e.sessionMap[k] = rec
+	}
+
+	var newSnapshots []models.AppNetworkSnapshot
+	var detectedAlerts []models.LeakAlert
+	var activeSessionIDs []string
+	appNamesMap := map[string]string{}
+	anyAppHasLeak := false
+	newLeakEvents := 0
+
+	for _, appCfg := range currentSettings.MonitoredApps {
+		if !appCfg.Enabled {
+			continue
+		}
+		appNamesMap[appCfg.ID] = appCfg.Name
+		pids := pidsByApp[appCfg.ID]
+		allRecords := connsByApp[appCfg.ID]
+
+		var nonIPC, ipc []models.ConnectionRecord
+		for _, r := range allRecords {
+			if r.RouteKind == models.RouteLocalIPC {
+				ipc = append(ipc, r)
+			} else {
+				nonIPC = append(nonIPC, r)
+			}
+		}
+
+		for _, conn := range nonIPC {
+			sKey := fmt.Sprintf("%s-%s", appCfg.ID, conn.RemoteEndpoint())
+			activeSessionIDs = append(activeSessionIDs, sKey)
+			if existing, ok := e.sessionMap[sKey]; ok {
+				existing.LastSeen = sampleTime
+				existing.HitCount++
+				existing.IsActive = true
+				existing.RouteKind = conn.RouteKind
+				existing.ProcessName = conn.ProcessName
+				e.sessionMap[sKey] = existing
+			} else {
+				e.sessionMap[sKey] = models.NetworkSessionRecord{
+					ID:             sKey,
+					AppID:          appCfg.ID,
+					AppName:        appCfg.Name,
+					ProcessName:    conn.ProcessName,
+					Proto:          conn.Proto,
+					RemoteEndpoint: conn.RemoteEndpoint(),
+					RouteKind:      conn.RouteKind,
+					FirstSeen:      sampleTime,
+					LastSeen:       sampleTime,
+					HitCount:       1,
+					IsActive:       true,
+				}
+			}
+		}
+
+		var primaryRoute models.RouteKind
+		bestRank := -1
+		candidates := nonIPC
+		if len(candidates) == 0 {
+			candidates = ipc
+		}
+		for _, c := range candidates {
+			if c.RouteKind.PriorityRank() > bestRank {
+				bestRank = c.RouteKind.PriorityRank()
+				primaryRoute = c.RouteKind
+			}
+		}
+
+		var directLeaks []models.ConnectionRecord
+		hasWebRTCLeak := false
+		hasTunOnly := false
+		for _, c := range nonIPC {
+			if c.RouteKind == models.RouteDirectLeak {
+				directLeaks = append(directLeaks, c)
+			}
+			if c.IsWebRTCLeak {
+				hasWebRTCLeak = true
+			}
+			if appCfg.RequireExplicitProxy && c.RouteKind == models.RouteShadowrocket {
+				hasTunOnly = true
+			}
+		}
+		hasDirectLeak := len(directLeaks) > 0
+		if hasDirectLeak {
+			anyAppHasLeak = true
+			hasTunOnly = false
+		}
+
+		resolvedHost, resolvedPort := appCfg.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
+		appPortOpen := health.ProxyPortOpen
+		if appCfg.HasCustomProxy() {
+			appPortOpen = customPortStatus[fmt.Sprintf("%s:%d", resolvedHost, resolvedPort)]
+		}
+
+		var appProbe *models.ExitProbeResult
+		if p, ok := e.exitProbesByApp[appCfg.ID]; ok {
+			cp := p
+			appProbe = &cp
+		} else if appCfg.ID == "claude" && e.claudeProbe != nil {
+			cp := *e.claudeProbe
+			appProbe = &cp
+		} else if e.generalProbe != nil {
+			cp := *e.generalProbe
+			appProbe = &cp
+		}
+
+		var geoViolation, exitIPDrift string
+		if appPortOpen && appProbe != nil {
+			geoViolation = classifier.EvaluateGeoFence(appCfg.ExpectedCountries, appCfg.ExpectedIPPrefix, appProbe.IP, appProbe.Country)
+			expIP := currentSettings.ExpectedExitIP
+			if appCfg.HasCustomProxy() {
+				expIP = ""
+			}
+			exitIPDrift = classifier.EvaluateExitIPDrift(expIP, e.lastStableIPByApp[appCfg.ID], appProbe.IP, appProbe.Country, appCfg.FreezeOnExitIPChange)
+		}
+
+		for _, leak := range directLeaks {
+			key := fmt.Sprintf("%s-%s", appCfg.ID, leak.RemoteIP)
+			if e.shouldEmitAlertLocked(key, sampleTime) {
+				newLeakEvents++
+				sev := "leak"
+				msg := fmt.Sprintf("%s (%s) 发生直连泄漏：%s → %s", appCfg.Name, leak.ProcessName, leak.LocalEndpoint(), leak.RemoteEndpoint())
+				if leak.IsWebRTCLeak {
+					sev = "webrtc_leak"
+					msg = fmt.Sprintf("%s (%s) 发生 WebRTC/UDP 直连泄漏：%s → %s", appCfg.Name, leak.ProcessName, leak.LocalEndpoint(), leak.RemoteEndpoint())
+				}
+				detectedAlerts = append(detectedAlerts, models.LeakAlert{
+					ID:             newAlertID(),
+					Timestamp:      sampleTime,
+					AppName:        appCfg.Name,
+					ProcessName:    leak.ProcessName,
+					PID:            leak.PID,
+					LocalEndpoint:  leak.LocalEndpoint(),
+					RemoteEndpoint: leak.RemoteEndpoint(),
+					Severity:       sev,
+					Message:        msg,
+				})
+			}
+		}
+
+		if geoViolation != "" {
+			ipStr, cStr := "-", "?"
+			if appProbe != nil {
+				if appProbe.IP != "" {
+					ipStr = appProbe.IP
+				}
+				if appProbe.Country != "" {
+					cStr = appProbe.Country
+				}
+			}
+			key := fmt.Sprintf("geo-%s-%s", appCfg.ID, ipStr)
+			if e.shouldEmitAlertLocked(key, sampleTime) {
+				detectedAlerts = append(detectedAlerts, models.LeakAlert{
+					ID:             newAlertID(),
+					Timestamp:      sampleTime,
+					AppName:        appCfg.Name,
+					ProcessName:    "GeoFence",
+					PID:            firstPID(pids),
+					LocalEndpoint:  cStr,
+					RemoteEndpoint: ipStr,
+					Severity:       "ip_mismatch",
+					Message:        fmt.Sprintf("%s 触发地理围栏告警：%s", appCfg.Name, geoViolation),
+				})
+			}
+		}
+
+		if exitIPDrift != "" {
+			ipStr, cStr := "-", "?"
+			if appProbe != nil {
+				if appProbe.IP != "" {
+					ipStr = appProbe.IP
+				}
+				if appProbe.Country != "" {
+					cStr = appProbe.Country
+				}
+			}
+			key := fmt.Sprintf("ipdrift-%s-%s", appCfg.ID, ipStr)
+			if e.shouldEmitAlertLocked(key, sampleTime) {
+				detectedAlerts = append(detectedAlerts, models.LeakAlert{
+					ID:             newAlertID(),
+					Timestamp:      sampleTime,
+					AppName:        appCfg.Name,
+					ProcessName:    "ExitIPLock",
+					PID:            firstPID(pids),
+					LocalEndpoint:  cStr,
+					RemoteEndpoint: ipStr,
+					Severity:       "ip_mismatch",
+					Message:        fmt.Sprintf("%s 出口 IP 锁死告警：%s", appCfg.Name, exitIPDrift),
+				})
+			}
+		}
+
+		if isKillSwitchEffectivelyActive && appCfg.ProtectWithKillSwitch && len(pids) > 0 {
+			proxyMissing := appCfg.RequireExplicitProxy && !appPortOpen && len(nonIPC) > 0
+			geoTriggered := geoViolation != "" && len(nonIPC) > 0
+			ipDriftTriggered := currentSettings.KillSwitchOnExitIPDrift && appCfg.FreezeOnExitIPChange && exitIPDrift != ""
+			if hasDirectLeak || proxyMissing || geoTriggered || ipDriftTriggered {
+				reason := fmt.Sprintf("本地代理 %d 已离线", resolvedPort)
+				if hasDirectLeak {
+					reason = fmt.Sprintf("检测到直连泄漏 (%s)", directLeaks[0].RemoteEndpoint())
+				} else if ipDriftTriggered {
+					reason = exitIPDrift
+				} else if geoTriggered {
+					reason = geoViolation
+				}
+				if ksAlert := e.enforceKillSwitchLocked(appCfg, pids, reason, sampleTime, currentSettings.KillSwitchAction); ksAlert != nil {
+					detectedAlerts = append(detectedAlerts, *ksAlert)
+				}
+			}
+		}
+
+		if _, isFrozen := e.frozenApps[appCfg.ID]; isFrozen {
+			if currentSettings.AutoResumeOnProxyRestore &&
+				appPortOpen &&
+				!hasDirectLeak &&
+				geoViolation == "" &&
+				(!currentSettings.KillSwitchOnExitIPDrift || exitIPDrift == "") {
+				e.resumeFrozenAppLocked(appCfg.ID)
+			} else if len(pids) == 0 {
+				delete(e.frozenApps, appCfg.ID)
+			}
+		}
+
+		_, stillFrozen := e.frozenApps[appCfg.ID]
+		newSnapshots = append(newSnapshots, models.AppNetworkSnapshot{
+			Config:               appCfg,
+			IsRunning:            len(pids) > 0,
+			PIDs:                 pids,
+			Connections:          nonIPC,
+			LocalIPCConnections:  ipc,
+			PrimaryRoute:         primaryRoute,
+			HasDirectLeak:        hasDirectLeak,
+			HasWebRTCLeak:        hasWebRTCLeak,
+			HasTunnelOnlyWarning: hasTunOnly,
+			IsFrozen:             stillFrozen,
+			AppExitProbe:         appProbe,
+			GeoViolationMessage:  geoViolation,
+			ExitIPDriftMessage:   exitIPDrift,
+		})
+	}
+
+	safeBps := aggSpeedIn + aggSpeedOut
+	leakBps := 0.0
+	if anyAppHasLeak {
+		leakBps = safeBps
+		safeBps = 0
+	}
+	e.globalHistory = append(e.globalHistory, models.TrafficPoint{
+		Timestamp:       sampleTime,
+		BytesInPerSec:   aggSpeedIn,
+		BytesOutPerSec:  aggSpeedOut,
+		SafeBytesPerSec: safeBps,
+		LeakBytesPerSec: leakBps,
+	})
+	if len(e.globalHistory) > 60 {
+		e.globalHistory = e.globalHistory[len(e.globalHistory)-60:]
+	}
+
+	config.RecordSample(
+		e.dailyStats,
+		sampleTime,
+		map[string]uint64{"system": aggDeltaIn},
+		map[string]uint64{"system": aggDeltaOut},
+		appNamesMap,
+		activeSessionIDs,
+		anyAppHasLeak,
+		newLeakEvents,
+		dt,
+	)
+	if sampleTime.Sub(e.lastStatsFlush) >= 30*time.Second {
+		_ = config.SaveStats(e.dailyStats)
+		e.lastStatsFlush = sampleTime
+	}
+
+	e.sessions = sortedSessionsTrimmed(e.sessionMap)
+	e.snapshots = newSnapshots
+	e.lastUpdated = sampleTime
+
+	if len(detectedAlerts) > 0 {
+		e.alerts = append(detectedAlerts, e.alerts...)
+		if len(e.alerts) > 200 {
+			e.alerts = e.alerts[:200]
+		}
+	}
+	alertCB := e.OnLeakAlert
+	needAudit := e.healthReport == nil || didHotReload
+	e.mu.Unlock()
+
+	if alertCB != nil {
+		for _, a := range detectedAlerts {
+			alertCB(a)
+		}
+	}
+
+	if didHotReload {
+		go func() {
+			e.RunExitProbes()
+			e.RunHealthAudit()
+		}()
+	} else if needAudit {
+		e.RunHealthAudit()
+	}
+
+	if proxyTransitionedUp {
+		if currentSettings.AutoResumeOnProxyRestore {
+			e.ResumeAllFrozenApps()
+		}
+		go e.RunSlowDiagnostics()
+	}
+
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) RunSlowDiagnostics() {
+	e.RunExitProbes()
+	summary := config.ScanAISessions()
+	e.mu.Lock()
+	e.aiSessionSummary = summary
+	e.mu.Unlock()
+	e.RunHealthAudit()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) RunExitProbes() {
+	e.mu.Lock()
+	if e.isProbing {
+		e.mu.Unlock()
+		return
+	}
+	e.isProbing = true
+	s := e.settings
+	health := e.tunnelHealth
+	var activeWebRTCApps []string
+	for _, snap := range e.snapshots {
+		if snap.HasWebRTCLeak {
+			activeWebRTCApps = append(activeWebRTCApps, snap.Config.Name)
+		}
+	}
+	e.mu.Unlock()
+
+	defer func() {
+		e.mu.Lock()
+		e.isProbing = false
+		e.mu.Unlock()
+		e.notifySubscribers()
+	}()
+
+	var cRes, gRes *models.ExitProbeResult
+	byApp := map[string]models.ExitProbeResult{}
+
+	if health.ProxyPortOpen {
+		r1 := probe.ProbeExitIP("Claude", "https://claude.ai/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort, s.ExpectedExitIP, s.ExpectedExitCountry)
+		cRes = &r1
+		r2 := probe.ProbeExitIP("Cloudflare", "https://1.1.1.1/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort, "", "")
+		gRes = &r2
+
+		cache := map[string]models.ExitProbeResult{
+			fmt.Sprintf("%s:%d|https://claude.ai/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort): r1,
+			fmt.Sprintf("%s:%d|https://1.1.1.1/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort):   r2,
+		}
+		for _, app := range s.MonitoredApps {
+			if !app.Enabled {
+				continue
+			}
+			u := strings.TrimSpace(app.ProbeURL)
+			if u == "" {
+				u = "https://1.1.1.1/cdn-cgi/trace"
+			}
+			if !strings.Contains(u, "://") {
+				u = "https://" + u
+			}
+			h, p := app.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
+			key := fmt.Sprintf("%s:%d|%s", h, p, u)
+			if cached, ok := cache[key]; ok {
+				byApp[app.ID] = cached
+			} else {
+				res := probe.ProbeExitIP(app.Name, u, h, p, "", "")
+				cache[key] = res
+				byApp[app.ID] = res
+			}
+		}
+	}
+
+	knownIPs := map[string]bool{}
+	if cRes != nil && cRes.IP != "" {
+		knownIPs[cRes.IP] = true
+	}
+	if gRes != nil && gRes.IP != "" {
+		knownIPs[gRes.IP] = true
+	}
+	for _, r := range byApp {
+		if r.IP != "" {
+			knownIPs[r.IP] = true
+		}
+	}
+	wRes := probe.ProbeWebRTCLeak(knownIPs, activeWebRTCApps)
+
+	e.mu.Lock()
+	if cRes != nil {
+		e.claudeProbe = cRes
+		if cRes.LatencyMs != nil {
+			config.RecordProbeLatency(e.dailyStats, *cRes.LatencyMs, time.Now())
+		}
+		if cRes.IP != "" && s.KillSwitchEnabled && s.KillSwitchOnExitIPDrift && e.pausedUntil == nil {
+			if e.lastObservedGlobal != "" && e.lastObservedGlobal != cRes.IP {
+				// Global IP jump detected; handled per-app on next sample / immediate check
+			}
+			e.lastObservedGlobal = cRes.IP
+		}
+	}
+	if gRes != nil {
+		e.generalProbe = gRes
+	}
+	for appID, r := range byApp {
+		e.exitProbesByApp[appID] = r
+		if r.IP != "" {
+			if _, ok := e.lastStableIPByApp[appID]; !ok {
+				e.lastStableIPByApp[appID] = r.IP
+			}
+		}
+	}
+	e.webRTCProbe = &wRes
+	e.mu.Unlock()
+}
+
+func (e *MonitorEngine) RunHealthAudit() {
+	e.mu.RLock()
+	s := e.settings
+	h := e.tunnelHealth
+	snaps := e.snapshots
+	cProbe := e.claudeProbe
+	wProbe := e.webRTCProbe
+	e.mu.RUnlock()
+
+	rep := audit.RunAudit(s, h, snaps, cProbe, wProbe)
+	e.mu.Lock()
+	e.healthReport = &rep
+	e.mu.Unlock()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) RunDryRun() models.DryRunReport {
+	e.mu.RLock()
+	s := e.settings
+	h := e.tunnelHealth
+	e.mu.RUnlock()
+
+	rep := audit.RunKillSwitchDryRun(s, h)
+	e.mu.Lock()
+	e.dryRunReport = &rep
+	e.mu.Unlock()
+	e.notifySubscribers()
+	return rep
+}
+
+func (e *MonitorEngine) ResumeAllFrozenApps() {
+	e.mu.Lock()
+	var ids []string
+	for k := range e.frozenApps {
+		ids = append(ids, k)
+	}
+	for _, id := range ids {
+		e.resumeFrozenAppLocked(id)
+	}
+	e.mu.Unlock()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) ResumeApp(appID string) {
+	e.mu.Lock()
+	e.resumeFrozenAppLocked(appID)
+	e.mu.Unlock()
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) resumeFrozenAppLocked(appID string) {
+	info, ok := e.frozenApps[appID]
+	if !ok {
+		return
+	}
+	_ = platform.ResumeProcesses(info.PIDs)
+	delete(e.frozenApps, appID)
+	e.alerts = append([]models.LeakAlert{{
+		ID:             newAlertID(),
+		Timestamp:      time.Now(),
+		AppName:        info.AppName,
+		ProcessName:    info.AppName,
+		PID:            firstPID(info.PIDs),
+		LocalEndpoint:  "KillSwitch",
+		RemoteEndpoint: "ProxyRestored",
+		Severity:       "info",
+		Message:        fmt.Sprintf("通道与出口校验通过，已自动解冻恢复 %s", info.AppName),
+	}}, e.alerts...)
+}
+
+func (e *MonitorEngine) enforceKillSwitchLocked(
+	appCfg models.MonitoredAppConfig,
+	pids []int32,
+	reason string,
+	now time.Time,
+	action models.KillSwitchAction,
+) *models.LeakAlert {
+	switch action {
+	case models.KillSwitchFreeze:
+		if _, already := e.frozenApps[appCfg.ID]; already {
+			return nil
+		}
+		affected := platform.FreezeProcesses(pids)
+		if len(affected) == 0 {
+			return nil
+		}
+		e.frozenApps[appCfg.ID] = models.FrozenAppInfo{
+			ID:       appCfg.ID,
+			AppName:  appCfg.Name,
+			PIDs:     affected,
+			FrozenAt: now,
+			Reason:   reason,
+		}
+		return &models.LeakAlert{
+			ID:             newAlertID(),
+			Timestamp:      now,
+			AppName:        appCfg.Name,
+			ProcessName:    "KillSwitch",
+			PID:            affected[0],
+			LocalEndpoint:  "Suspend",
+			RemoteEndpoint: reason,
+			Severity:       "kill_switch",
+			Message:        fmt.Sprintf("Kill Switch 已冻结 %s (%d 个进程)：%s", appCfg.Name, len(affected), reason),
+		}
+
+	case models.KillSwitchTerminate:
+		key := fmt.Sprintf("ks-term-%s", appCfg.ID)
+		if !e.shouldEmitAlertLocked(key, now) {
+			return nil
+		}
+		affected := platform.TerminateProcesses(pids)
+		if len(affected) == 0 {
+			return nil
+		}
+		return &models.LeakAlert{
+			ID:             newAlertID(),
+			Timestamp:      now,
+			AppName:        appCfg.Name,
+			ProcessName:    "KillSwitch",
+			PID:            affected[0],
+			LocalEndpoint:  "Terminate",
+			RemoteEndpoint: reason,
+			Severity:       "kill_switch",
+			Message:        fmt.Sprintf("Kill Switch 已强退 %s (%d 个进程)：%s", appCfg.Name, len(affected), reason),
+		}
+
+	default:
+		return nil
+	}
+}
+
+func (e *MonitorEngine) shouldEmitAlertLocked(key string, now time.Time) bool {
+	if last, ok := e.lastAlertCooldown[key]; ok {
+		if now.Sub(last) < 60*time.Second {
+			return false
+		}
+	}
+	e.lastAlertCooldown[key] = now
+	return true
+}
+
+func newAlertID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func firstPID(pids []int32) int32 {
+	if len(pids) > 0 {
+		return pids[0]
+	}
+	return 0
+}
+
+func sortedSessionsTrimmed(m map[string]models.NetworkSessionRecord) []models.NetworkSessionRecord {
+	out := make([]models.NetworkSessionRecord, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	// Sort active first, then most recent
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			swap := false
+			if out[i].IsActive != out[j].IsActive {
+				swap = !out[i].IsActive && out[j].IsActive
+			} else if out[j].LastSeen.After(out[i].LastSeen) {
+				swap = true
+			}
+			if swap {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if len(out) > 300 {
+		out = out[:300]
+		for k := range m {
+			keep := false
+			for _, v := range out {
+				if v.ID == k {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				delete(m, k)
+			}
+		}
+	}
+	return out
+}
+
+func copyProbesMap(m map[string]models.ExitProbeResult) map[string]models.ExitProbeResult {
+	out := make(map[string]models.ExitProbeResult, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func copyFrozenMap(m map[string]models.FrozenAppInfo) map[string]models.FrozenAppInfo {
+	out := make(map[string]models.FrozenAppInfo, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func copyStatsMap(m map[string]models.DailyStatsRecord) map[string]models.DailyStatsRecord {
+	out := make(map[string]models.DailyStatsRecord, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

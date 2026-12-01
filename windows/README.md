@@ -1,0 +1,61 @@
+# AI NetGuard (Windows 版)
+
+面向 Windows 10/11 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）** 单文件工具。采用纯 Go + Win32 原生 API（零第三方依赖、零 CGO）构建，内置：
+
+- **系统托盘 + 本地液态玻璃 Web 控制台**（`ai-netguard-tray-windows-amd64.exe` 双击无黑框后台常驻，点击托盘打开 `http://127.0.0.1:17899`）
+- **交互式终端看板（TUI）**（`ai-netguard tui`）
+- **无界面守护 / CLI 工具**（`ai-netguard status | audit | fix | setup claude | rules | dry-run | install-cli`）
+- **MCP 2025 (`stdio`) Server**（`ai-netguard mcp`，支持 `claude` / `cursor` / `antigravity` 一键注册）
+
+---
+
+## 核心能力（与 macOS 版对齐）
+
+| 能力 | Windows 实现 |
+|---|---|
+| **系统代理 & 本地端口发现** | 读取注册表 `HKCU\...\Internet Settings` + 自动探测常见端口 (`7897/7890/10808/...`) 并通过 `GetExtendedTcpTable` 识别 Clash Verge / FlClash / Mihomo Party / v2rayN / Hiddify / NekoBox / sing-box |
+| **VPN / TUN 虚拟网卡识别** | `net.Interfaces` + `GetBestInterface` + `GetIfTable` 识别 Wintun / Clash / sing-box / Tailscale / 企业内网 VPN 隧道与 Fake-IP (`198.18.0.0/15`, `28.0.0.0/8`) |
+| **进程树 & Socket 归属** | `CreateToolhelp32Snapshot` + PEB 命令行读取 + `GetExtendedTcpTable` / `GetExtendedUdpTable`（支持 IPv4/IPv6 与 Shell 边界防串台） |
+| **Kill Switch 断网保护** | `NtSuspendProcess` 冻结进程（保留会话现场，代理恢复自动 `NtResumeProcess` 解冻）或 `TerminateProcess` 强退，支持 5/15/30 分钟临时暂停与唤醒复检 |
+| **WebRTC / STUN & 1-RTT 探测** | 原生 UDP RFC 5389 STUN 探针 + 真实 1-RTT 延迟测速 + `ipwho.is` / `ipinfo.io` 静态住宅 / 机房 IP 识别 |
+| **7 项安全体检 & 7 种分流规则** | 本地代理、TUN 接管、零直连、WebRTC/UDP、出口基准与围栏、Claude CLI 死绑 (`%USERPROFILE%\.claude\settings.json`)、Windows Defender 防火墙 |
+
+---
+
+## 在 macOS / Linux 上交叉编译
+
+```bash
+cd windows
+chmod +x build.sh
+./build.sh
+```
+
+构建产物位于 `windows/dist/`：
+- `ai-netguard-windows-amd64.exe`：完整 CLI / TUI / MCP / 托盘 + Web 看板
+- `ai-netguard-tray-windows-amd64.exe`：无控制台窗口托盘版（适合双击运行或开机自启）
+- `ai-netguard-windows-arm64.exe`：Windows ARM64 版
+
+---
+
+## Windows 快速使用
+
+```powershell
+# 1. 安装 CLI 到 %LOCALAPPDATA%\AINetGuard\bin 并加入用户 PATH
+.\ai-netguard-windows-amd64.exe install-cli
+
+# 2. 预检当前出口 ISP 质量并一键配置 Claude 防封环境
+ai-netguard setup claude --dry-run
+ai-netguard setup claude --yes --policy "PROXY"
+
+# 3. 查看状态 / 安全体检 / 沙盒演练 / 自检
+ai-netguard status
+ai-netguard audit
+ai-netguard dry-run
+ai-netguard --self-test
+
+# 4. 启动系统托盘与本地 Web 看板（或直接双击 ai-netguard-tray-windows-amd64.exe）
+ai-netguard ui
+
+# 5. 一键接入 MCP（Claude Code / Cursor / Antigravity）
+ai-netguard mcp install --client claude
+```
