@@ -96,37 +96,108 @@ enum SystemCollectors {
     }
 
     static func identifyListenerName(port: Int) -> String? {
+        identifyListener(port: port)?.name
+    }
+
+    static func identifyListener(port: Int) -> (name: String, bundlePath: String?)? {
         let out = runTool("/usr/sbin/lsof", args: ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN"], timeout: 2.0)
         for rawLine in out.split(separator: "\n") {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("COMMAND") else { continue }
-            guard let cmd = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) else { continue }
-            let lower = cmd.lowercased()
-            if lower.contains("macpacket") || lower.contains("shadow") { return "Shadowrocket" }
-            if lower.contains("flclash") { return "FlClash" }
-            if lower.contains("verge") { return "Clash Verge" }
-            if lower.contains("stash") { return "Stash" }
-            if lower.contains("mihomo") || lower.contains("clash") { return "Clash" }
-            if lower.contains("surge") { return "Surge" }
-            if lower.contains("quantumult") { return "Quantumult X" }
-            if lower.contains("loon") { return "Loon" }
-            if lower.contains("surfboard") { return "Surfboard" }
-            if lower.contains("hiddify") { return "Hiddify" }
-            if lower.contains("sing-box") || lower.contains("singbox") { return "sing-box" }
-            if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
-            if lower.contains("nekoray") || lower.contains("nekobox") { return "NekoBox" }
-            if lower.contains("trojan") { return "Trojan" }
-            return cmd.replacingOccurrences(of: "\\x20", with: " ")
+            let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard let first = cols.first else { continue }
+            let cmd = String(first).replacingOccurrences(of: "\\x20", with: " ")
+            let pid: Int32? = cols.count > 1 ? Int32(cols[1]) : nil
+
+            let name = canonicalProxyName(forCommand: cmd)
+            var bundlePath: String? = nil
+            if let pid {
+                let psOut = runTool("/bin/ps", args: ["-p", "\(pid)", "-o", "args="], timeout: 1.5)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                bundlePath = extractAppBundlePath(fromExecArgs: psOut)
+            }
+            if bundlePath == nil {
+                bundlePath = resolveProxyAppPath(forName: name)
+            }
+            return (name, bundlePath)
         }
         return nil
     }
 
-    static func detectActiveProxy(settings: AppSettings) -> (host: String, port: Int, open: Bool, source: String) {
+    private static func canonicalProxyName(forCommand cmd: String) -> String {
+        let lower = cmd.lowercased()
+        if lower.contains("macpacket") || lower.contains("shadow") { return "Shadowrocket" }
+        if lower.contains("flclash") { return "FlClash" }
+        if lower.contains("verge") { return "Clash Verge" }
+        if lower.contains("stash") { return "Stash" }
+        if lower.contains("mihomo") || lower.contains("clash") { return "Clash" }
+        if lower.contains("surge") { return "Surge" }
+        if lower.contains("quantumult") { return "Quantumult X" }
+        if lower.contains("loon") { return "Loon" }
+        if lower.contains("surfboard") { return "Surfboard" }
+        if lower.contains("hiddify") { return "Hiddify" }
+        if lower.contains("sing-box") || lower.contains("singbox") { return "sing-box" }
+        if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
+        if lower.contains("nekoray") || lower.contains("nekobox") { return "NekoBox" }
+        if lower.contains("trojan") { return "Trojan" }
+        return cmd
+    }
+
+    private static func extractAppBundlePath(fromExecArgs args: String) -> String? {
+        guard !args.isEmpty else { return nil }
+        let searchRange = args.startIndex..<args.endIndex
+        var cursor = searchRange.lowerBound
+        while let range = args.range(of: ".app/", options: .caseInsensitive, range: cursor..<args.endIndex) {
+            let candidate = String(args[..<range.lowerBound]) + ".app"
+            if !candidate.lowercased().hasSuffix(".appex"),
+               FileManager.default.fileExists(atPath: candidate) {
+                return candidate
+            }
+            cursor = range.upperBound
+        }
+        return nil
+    }
+
+    static func resolveProxyAppPath(forName name: String) -> String? {
+        let fm = FileManager.default
+        let homeApps = NSHomeDirectory() + "/Applications"
+        let bundleNamesByKey: [String: [String]] = [
+            "Shadowrocket": ["Shadowrocket.app"],
+            "FlClash": ["FlClash.app"],
+            "Clash Verge": ["Clash Verge.app"],
+            "Stash": ["Stash.app"],
+            "Clash": ["Mihomo Party.app", "Clash Verge.app", "FlClash.app", "Stash.app", "ClashX Pro.app", "ClashX.app"],
+            "Surge": ["Surge.app"],
+            "Quantumult X": ["Quantumult X.app"],
+            "Loon": ["Loon.app"],
+            "Surfboard": ["Surfboard.app"],
+            "Hiddify": ["Hiddify.app"],
+            "sing-box": ["SFM.app", "sing-box.app"],
+            "V2Ray/Xray": ["v2rayN.app", "V2RayU.app"],
+            "NekoBox": ["NekoBox.app", "NekoRay.app"]
+        ]
+        var bundleNames = bundleNamesByKey[name] ?? []
+        let exactBundle = "\(name).app"
+        if !bundleNames.contains(exactBundle) {
+            bundleNames.append(exactBundle)
+        }
+        for dir in ["/Applications", homeApps] {
+            for bundle in bundleNames {
+                let path = "\(dir)/\(bundle)"
+                if fm.fileExists(atPath: path) {
+                    return path
+                }
+            }
+        }
+        return nil
+    }
+
+    static func detectActiveProxy(settings: AppSettings) -> (host: String, port: Int, open: Bool, source: String, appName: String?, appPath: String?) {
         if !settings.autoDetectProxy {
             let isOpen = checkTCPPort(host: settings.proxyHost, port: settings.proxyPort)
-            let proc = isOpen ? identifyListenerName(port: settings.proxyPort) : nil
-            let src = isOpen ? "手动 (\(proc ?? "\(settings.proxyPort)"))" : "手动 \(settings.proxyPort) 离线"
-            return (settings.proxyHost, settings.proxyPort, isOpen, src)
+            let listener = isOpen ? identifyListener(port: settings.proxyPort) : nil
+            let src = isOpen ? "手动 (\(listener?.name ?? "\(settings.proxyPort)"))" : "手动 \(settings.proxyPort) 离线"
+            return (settings.proxyHost, settings.proxyPort, isOpen, src, listener?.name, listener?.bundlePath)
         }
 
         // 1. Check macOS system proxy via scutil --proxy
@@ -155,12 +226,14 @@ enum SystemCollectors {
         }
 
         if httpEnable, let host = httpHost, let port = httpPort, checkTCPPort(host: host, port: port) {
-            let proc = identifyListenerName(port: port) ?? "系统代理"
-            return (host, port, true, "系统代理 · \(proc)")
+            let listener = identifyListener(port: port)
+            let proc = listener?.name ?? "系统代理"
+            return (host, port, true, "系统代理 · \(proc)", listener?.name, listener?.bundlePath)
         }
         if socksEnable, let host = socksHost, let port = socksPort, checkTCPPort(host: host, port: port) {
-            let proc = identifyListenerName(port: port) ?? "系统 SOCKS"
-            return (host, port, true, "系统代理 · \(proc)")
+            let listener = identifyListener(port: port)
+            let proc = listener?.name ?? "系统 SOCKS"
+            return (host, port, true, "系统代理 · \(proc)", listener?.name, listener?.bundlePath)
         }
 
         // 2. Fallback: probe preferred port first, then common proxy ports on 127.0.0.1
@@ -170,12 +243,13 @@ enum SystemCollectors {
         }
         for port in candidates {
             if checkTCPPort(host: "127.0.0.1", port: port) {
-                let proc = identifyListenerName(port: port) ?? "本地端口"
-                return ("127.0.0.1", port, true, "自动发现 · \(proc)")
+                let listener = identifyListener(port: port)
+                let proc = listener?.name ?? "本地端口"
+                return ("127.0.0.1", port, true, "自动发现 · \(proc)", listener?.name, listener?.bundlePath)
             }
         }
 
-        return (settings.proxyHost, settings.proxyPort, false, "未检测到本地代理")
+        return (settings.proxyHost, settings.proxyPort, false, "未检测到本地代理", nil, nil)
     }
 
     private static func defaultRouteInterface() -> String? {
@@ -202,6 +276,8 @@ enum SystemCollectors {
         health.detectedProxyPort = proxyInfo.port
         health.detectedProxySource = proxyInfo.source
         health.proxyPortOpen = proxyInfo.open
+        health.detectedProxyAppName = proxyInfo.appName
+        health.detectedProxyAppPath = proxyInfo.appPath
 
         let defaultUTun = defaultRouteInterface()
         let ifconfigOut = runTool("/sbin/ifconfig", args: [])
@@ -265,7 +341,22 @@ enum SystemCollectors {
                 tunnels.append(TunnelInfo(interface: iface, label: "内网", ips: Array(allIPs).sorted()))
             }
         }
-        health.activeTunnels = tunnels
+        if health.detectedProxyAppPath == nil && health.shadowrocketTunnelUp,
+           let fallbackApp = RuleGenerator.detectedAnyProxyApp() {
+            health.detectedProxyAppPath = fallbackApp.path
+            if health.detectedProxyAppName == nil {
+                health.detectedProxyAppName = fallbackApp.name
+            }
+        }
+        health.activeTunnels = tunnels.sorted { lhs, rhs in
+            let lRank = tunnelSortRank(lhs.label)
+            let rRank = tunnelSortRank(rhs.label)
+            if lRank != rRank { return lRank < rRank }
+            let lNum = tunnelInterfaceNumber(lhs.interface)
+            let rNum = tunnelInterfaceNumber(rhs.interface)
+            if lNum != rNum { return lNum < rNum }
+            return lhs.interface < rhs.interface
+        }
 
         let claudeSettingsURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/settings.json")
@@ -282,6 +373,19 @@ enum SystemCollectors {
         }
 
         return health
+    }
+
+    private static func tunnelSortRank(_ label: String) -> Int {
+        switch label {
+        case "SR", "VPN": return 0
+        case "TS": return 1
+        case "内网": return 2
+        default: return 3
+        }
+    }
+
+    private static func tunnelInterfaceNumber(_ iface: String) -> Int {
+        Int(iface.drop(while: { !$0.isNumber })) ?? Int.max
     }
 
     struct ProcessInfoEntry {
@@ -411,6 +515,11 @@ enum SystemCollectors {
 
             let recId = "\(pid)-\(proto)-\(local.ip):\(local.port)-\(remote.ip):\(remote.port)"
             guard seenIds.insert(recId).inserted else { continue }
+            let isWebRTC = NetworkClassifier.isWebRTCLeakConnection(
+                proto: proto,
+                remotePort: remote.port,
+                routeKind: routeKind
+            )
 
             let record = ConnectionRecord(
                 id: recId,
@@ -422,7 +531,8 @@ enum SystemCollectors {
                 remoteIP: remote.ip,
                 remotePort: remote.port,
                 state: state.isEmpty ? proto : state,
-                routeKind: routeKind
+                routeKind: routeKind,
+                isWebRTCLeak: isWebRTC
             )
             byApp[appId, default: []].append(record)
         }
@@ -459,6 +569,20 @@ enum SystemCollectors {
         return result
     }
 
+    static func computeEffectiveLatencyMs(
+        pretransferSec: Double?,
+        startTransferSec: Double?,
+        totalSec: Double?
+    ) -> Int? {
+        if let pre = pretransferSec, let start = startTransferSec, start > pre {
+            return max(1, Int(((start - pre) * 1000.0).rounded()))
+        }
+        if let total = totalSec, total > 0 {
+            return max(1, Int((total * 1000.0).rounded()))
+        }
+        return nil
+    }
+
     static func probeExitIP(
         targetName: String,
         url: String,
@@ -470,14 +594,20 @@ enum SystemCollectors {
         let proxyURL = "http://\(proxyHost):\(proxyPort)"
         let out = runTool(
             "/usr/bin/curl",
-            args: ["-sS", "--max-time", "6", "-x", proxyURL, "-w", "\n__TIME_SEC__:%{time_total}", url],
+            args: [
+                "-sS", "--max-time", "6", "-x", proxyURL,
+                "-w", "\n__TIME_PRE__:%{time_pretransfer}\n__TIME_START__:%{time_starttransfer}\n__TIME_TOTAL__:%{time_total}",
+                url
+            ],
             timeout: 7.5
         )
 
         var ip: String?
         var loc: String?
         var colo: String?
-        var latencyMs: Int?
+        var preSec: Double?
+        var startSec: Double?
+        var totalSec: Double?
 
         for rawLine in out.split(separator: "\n") {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -487,12 +617,19 @@ enum SystemCollectors {
                 loc = String(line.dropFirst(4))
             } else if line.hasPrefix("colo=") {
                 colo = String(line.dropFirst(5))
-            } else if line.hasPrefix("__TIME_SEC__:") {
-                if let sec = Double(line.dropFirst("__TIME_SEC__:".count)) {
-                    latencyMs = Int((sec * 1000.0).rounded())
-                }
+            } else if line.hasPrefix("__TIME_PRE__:") {
+                preSec = Double(line.dropFirst("__TIME_PRE__:".count))
+            } else if line.hasPrefix("__TIME_START__:") {
+                startSec = Double(line.dropFirst("__TIME_START__:".count))
+            } else if line.hasPrefix("__TIME_TOTAL__:") {
+                totalSec = Double(line.dropFirst("__TIME_TOTAL__:".count))
             }
         }
+        let latencyMs = computeEffectiveLatencyMs(
+            pretransferSec: preSec,
+            startTransferSec: startSec,
+            totalSec: totalSec
+        )
 
         if let ip, !ip.isEmpty {
             var matches: Bool?
@@ -664,6 +801,124 @@ enum SystemCollectors {
             }
         }
         return affected
+    }
+
+    // MARK: - Active RFC 5389 STUN WebRTC Leak Probe
+
+    static func probeWebRTCLeak(
+        knownProxyExitIPs: Set<String>,
+        activeWebRTCLeakApps: [String] = []
+    ) -> WebRTCProbeResult {
+        let now = Date()
+        let stunServers: [(host: String, port: UInt16)] = [
+            ("stun.cloudflare.com", 3478),
+            ("stun.l.google.com", 19302)
+        ]
+
+        var stunExposedIP: String? = nil
+        var usedServer: String? = nil
+
+        for server in stunServers {
+            if let ip = querySTUNPublicIPv4(host: server.host, port: server.port, timeoutMs: 1500) {
+                stunExposedIP = ip
+                usedServer = "\(server.host):\(server.port)"
+                break
+            }
+        }
+
+        if !activeWebRTCLeakApps.isEmpty {
+            let appList = activeWebRTCLeakApps.joined(separator: "、")
+            let ipNote = stunExposedIP.map { " · STUN 暴露 \($0)" } ?? ""
+            return WebRTCProbeResult(
+                status: .leaked,
+                stunExposedIP: stunExposedIP,
+                stunServer: usedServer,
+                activeLeakApps: activeWebRTCLeakApps,
+                detail: "检测到应用直连 WebRTC/UDP：\(appList)\(ipNote)",
+                checkedAt: now
+            )
+        }
+
+        if let stunIP = stunExposedIP {
+            let matchesProxy = knownProxyExitIPs.isEmpty || knownProxyExitIPs.contains(stunIP)
+            if matchesProxy {
+                return WebRTCProbeResult(
+                    status: .safeProtected,
+                    stunExposedIP: stunIP,
+                    stunServer: usedServer,
+                    activeLeakApps: [],
+                    detail: "WebRTC STUN 出口与代理一致 (\(stunIP))",
+                    checkedAt: now
+                )
+            } else {
+                return WebRTCProbeResult(
+                    status: .leaked,
+                    stunExposedIP: stunIP,
+                    stunServer: usedServer,
+                    activeLeakApps: [],
+                    detail: "WebRTC STUN 暴露公网 IP \(stunIP)（与代理出口不一致）",
+                    checkedAt: now
+                )
+            }
+        }
+
+        return WebRTCProbeResult(
+            status: .safeBlocked,
+            stunExposedIP: nil,
+            stunServer: nil,
+            activeLeakApps: [],
+            detail: "公网 UDP STUN 已阻断，无 WebRTC 泄漏",
+            checkedAt: now
+        )
+    }
+
+    private static func querySTUNPublicIPv4(host: String, port: UInt16, timeoutMs: Int32) -> String? {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        hints.ai_protocol = IPPROTO_UDP
+
+        var resPtr: UnsafeMutablePointer<addrinfo>?
+        let portStr = "\(port)"
+        guard getaddrinfo(host, portStr, &hints, &resPtr) == 0, let addrInfo = resPtr else {
+            return nil
+        }
+        defer { freeaddrinfo(addrInfo) }
+
+        let sock = Darwin.socket(addrInfo.pointee.ai_family, addrInfo.pointee.ai_socktype, addrInfo.pointee.ai_protocol)
+        guard sock >= 0 else { return nil }
+        defer { Darwin.close(sock) }
+
+        let flags = Darwin.fcntl(sock, F_GETFL, 0)
+        _ = Darwin.fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+
+        var txBytes = [UInt8](repeating: 0, count: 12)
+        for i in 0..<12 {
+            txBytes[i] = UInt8.random(in: 0...255)
+        }
+        let txData = Data(txBytes)
+        let req = NetworkClassifier.buildSTUNBindingRequest(transactionId: txData)
+
+        let sent = req.withUnsafeBytes { rawBuf -> Int in
+            guard let base = rawBuf.baseAddress else { return -1 }
+            return Darwin.sendto(sock, base, req.count, 0, addrInfo.pointee.ai_addr, addrInfo.pointee.ai_addrlen)
+        }
+        guard sent == req.count else { return nil }
+
+        var pfd = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
+        let pollRes = Darwin.poll(&pfd, 1, timeoutMs)
+        guard pollRes > 0, (pfd.revents & Int16(POLLIN)) != 0 else { return nil }
+
+        var recvBuf = [UInt8](repeating: 0, count: 1024)
+        var srcAddr = sockaddr_storage()
+        var srcLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let n = withUnsafeMutablePointer(to: &srcAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.recvfrom(sock, &recvBuf, recvBuf.count, 0, sockPtr, &srcLen)
+            }
+        }
+        guard n >= 20 else { return nil }
+        return NetworkClassifier.parseSTUNBindingResponse(Data(recvBuf.prefix(n)), expectedTransactionId: txData)
     }
 
     static func safeLaunchApp(bundlePath: String, proxyHost: String, proxyPort: Int) {

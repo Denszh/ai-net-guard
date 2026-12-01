@@ -268,24 +268,35 @@ enum ConfigStore {
         let fm = FileManager.default
         let searchDirs = [
             URL(fileURLWithPath: "/Applications"),
-            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+            URL(fileURLWithPath: "/Applications/Setapp")
         ]
         var seen = Set<String>()
         var results: [InstalledAppInfo] = []
+
+        func appendApp(at url: URL) {
+            let path = url.path
+            guard url.pathExtension == "app", !seen.contains(path) else { return }
+            let name = url.deletingPathExtension().lastPathComponent
+            if name == "AINetGuard" { return }
+            seen.insert(path)
+            results.append(InstalledAppInfo(name: name, bundlePath: path))
+        }
 
         for dir in searchDirs {
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
                 continue
             }
             for item in items where item.pathExtension == "app" {
-                let path = item.path
-                guard !seen.contains(path) else { continue }
-                seen.insert(path)
-                let name = item.deletingPathExtension().lastPathComponent
-                if name == "AINetGuard" { continue }
-                results.append(InstalledAppInfo(name: name, bundlePath: path))
+                appendApp(at: item)
             }
         }
+
+        let safariURL = URL(fileURLWithPath: "/System/Applications/Safari.app")
+        if fm.fileExists(atPath: safariURL.path) {
+            appendApp(at: safariURL)
+        }
+
         return results.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 

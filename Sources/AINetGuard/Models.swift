@@ -241,6 +241,8 @@ struct AppSettings: Codable, Equatable {
     var themeMode: AppThemeMode
     var settingsLayout: SettingsLayoutStyle
     var glassTint: Double
+    var autoCheckUpdates: Bool
+    var receiveBetaUpdates: Bool
     var monitoredApps: [MonitoredAppConfig]
 
     enum CodingKeys: String, CodingKey {
@@ -249,7 +251,7 @@ struct AppSettings: Codable, Equatable {
         case expectedClaudeIP, expectedClaudeCountry
         case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
         case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore, killSwitchOnExitIPDrift, exitProbeIntervalSeconds
-        case themeMode, settingsLayout, glassTint, monitoredApps
+        case themeMode, settingsLayout, glassTint, autoCheckUpdates, receiveBetaUpdates, monitoredApps
     }
 
     init(
@@ -270,6 +272,8 @@ struct AppSettings: Codable, Equatable {
         themeMode: AppThemeMode = .darkGlass,
         settingsLayout: SettingsLayoutStyle = .sidebar,
         glassTint: Double = 0.45,
+        autoCheckUpdates: Bool = true,
+        receiveBetaUpdates: Bool = false,
         monitoredApps: [MonitoredAppConfig] = []
     ) {
         self.autoDetectProxy = autoDetectProxy
@@ -289,6 +293,8 @@ struct AppSettings: Codable, Equatable {
         self.themeMode = themeMode
         self.settingsLayout = settingsLayout
         self.glassTint = glassTint
+        self.autoCheckUpdates = autoCheckUpdates
+        self.receiveBetaUpdates = receiveBetaUpdates
         self.monitoredApps = monitoredApps
     }
 
@@ -315,6 +321,8 @@ struct AppSettings: Codable, Equatable {
         themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .darkGlass
         settingsLayout = try c.decodeIfPresent(SettingsLayoutStyle.self, forKey: .settingsLayout) ?? .sidebar
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? 0.45
+        autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        receiveBetaUpdates = try c.decodeIfPresent(Bool.self, forKey: .receiveBetaUpdates) ?? false
         monitoredApps = try c.decodeIfPresent([MonitoredAppConfig].self, forKey: .monitoredApps) ?? []
     }
 
@@ -337,8 +345,28 @@ struct AppSettings: Codable, Equatable {
         try c.encode(themeMode, forKey: .themeMode)
         try c.encode(settingsLayout, forKey: .settingsLayout)
         try c.encode(glassTint, forKey: .glassTint)
+        try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(receiveBetaUpdates, forKey: .receiveBetaUpdates)
         try c.encode(monitoredApps, forKey: .monitoredApps)
     }
+}
+
+struct GitHubReleaseAsset: Equatable, Sendable {
+    let name: String
+    let downloadURL: URL
+    let size: Int64
+    let sha256Digest: String?
+}
+
+struct UpdateReleaseInfo: Equatable, Sendable {
+    let tagName: String
+    let version: String
+    let title: String
+    let body: String
+    let htmlURL: URL
+    let isPrerelease: Bool
+    let publishedAt: Date?
+    let asset: GitHubReleaseAsset?
 }
 
 struct DailyStatsRecord: Codable, Identifiable, Equatable {
@@ -381,9 +409,52 @@ struct ConnectionRecord: Identifiable, Hashable {
     let remotePort: Int
     let state: String
     let routeKind: RouteKind
+    let isWebRTCLeak: Bool
+
+    init(
+        id: String,
+        pid: Int32,
+        processName: String,
+        proto: String,
+        localIP: String,
+        localPort: Int,
+        remoteIP: String,
+        remotePort: Int,
+        state: String,
+        routeKind: RouteKind,
+        isWebRTCLeak: Bool = false
+    ) {
+        self.id = id
+        self.pid = pid
+        self.processName = processName
+        self.proto = proto
+        self.localIP = localIP
+        self.localPort = localPort
+        self.remoteIP = remoteIP
+        self.remotePort = remotePort
+        self.state = state
+        self.routeKind = routeKind
+        self.isWebRTCLeak = isWebRTCLeak
+    }
 
     var localEndpoint: String { "\(localIP):\(localPort)" }
     var remoteEndpoint: String { "\(remoteIP):\(remotePort)" }
+}
+
+enum WebRTCLeakState: String, Equatable, Codable {
+    case safeProtected
+    case safeBlocked
+    case leaked
+    case unknown
+}
+
+struct WebRTCProbeResult: Equatable {
+    let status: WebRTCLeakState
+    let stunExposedIP: String?
+    let stunServer: String?
+    let activeLeakApps: [String]
+    let detail: String
+    let checkedAt: Date
 }
 
 struct NetworkSessionRecord: Identifiable, Hashable {
@@ -413,12 +484,61 @@ struct TrafficPoint: Identifiable, Equatable {
     let timestamp: Date
     let bytesInPerSec: Double
     let bytesOutPerSec: Double
+    let safeBytesPerSec: Double
+    let leakBytesPerSec: Double
 
-    init(id: UUID = UUID(), timestamp: Date = Date(), bytesInPerSec: Double, bytesOutPerSec: Double) {
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        bytesInPerSec: Double,
+        bytesOutPerSec: Double,
+        safeBytesPerSec: Double = 0,
+        leakBytesPerSec: Double = 0
+    ) {
         self.id = id
         self.timestamp = timestamp
         self.bytesInPerSec = bytesInPerSec
         self.bytesOutPerSec = bytesOutPerSec
+        self.safeBytesPerSec = safeBytesPerSec
+        self.leakBytesPerSec = leakBytesPerSec
+    }
+}
+
+enum LatencyQuality: Equatable {
+    case fast
+    case moderate
+    case slow
+
+    static func classify(ms: Int) -> LatencyQuality {
+        if ms < 250 { return .fast }
+        if ms < 700 { return .moderate }
+        return .slow
+    }
+
+    var label: String {
+        switch self {
+        case .fast: return "流畅"
+        case .moderate: return "一般"
+        case .slow: return "偏慢"
+        }
+    }
+}
+
+enum CountryFlag {
+    static func emoji(for code: String?) -> String {
+        guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              code.count == 2,
+              code.unicodeScalars.allSatisfy({ $0.value >= 65 && $0.value <= 90 }) else {
+            return "🌐"
+        }
+        let base: UInt32 = 127397
+        var scalars = String.UnicodeScalarView()
+        for s in code.unicodeScalars {
+            if let regional = UnicodeScalar(base + s.value) {
+                scalars.append(regional)
+            }
+        }
+        return String(scalars)
     }
 }
 
@@ -435,11 +555,52 @@ struct AppNetworkSnapshot: Identifiable {
     let history: [TrafficPoint]
     let primaryRoute: RouteKind?
     let hasDirectLeak: Bool
+    let hasWebRTCLeak: Bool
     let hasTunnelOnlyWarning: Bool
     let isFrozen: Bool
     let appExitProbe: ExitProbeResult?
     let geoViolationMessage: String?
     let exitIPDriftMessage: String?
+
+    init(
+        config: MonitoredAppConfig,
+        isRunning: Bool,
+        pids: [Int32],
+        connections: [ConnectionRecord],
+        localIPCConnections: [ConnectionRecord],
+        totalBytesIn: UInt64,
+        totalBytesOut: UInt64,
+        speedInBps: Double,
+        speedOutBps: Double,
+        history: [TrafficPoint],
+        primaryRoute: RouteKind?,
+        hasDirectLeak: Bool,
+        hasWebRTCLeak: Bool = false,
+        hasTunnelOnlyWarning: Bool,
+        isFrozen: Bool,
+        appExitProbe: ExitProbeResult?,
+        geoViolationMessage: String?,
+        exitIPDriftMessage: String?
+    ) {
+        self.config = config
+        self.isRunning = isRunning
+        self.pids = pids
+        self.connections = connections
+        self.localIPCConnections = localIPCConnections
+        self.totalBytesIn = totalBytesIn
+        self.totalBytesOut = totalBytesOut
+        self.speedInBps = speedInBps
+        self.speedOutBps = speedOutBps
+        self.history = history
+        self.primaryRoute = primaryRoute
+        self.hasDirectLeak = hasDirectLeak
+        self.hasWebRTCLeak = hasWebRTCLeak
+        self.hasTunnelOnlyWarning = hasTunnelOnlyWarning
+        self.isFrozen = isFrozen
+        self.appExitProbe = appExitProbe
+        self.geoViolationMessage = geoViolationMessage
+        self.exitIPDriftMessage = exitIPDriftMessage
+    }
 
     var id: String { config.id }
 }
@@ -456,6 +617,8 @@ struct TunnelHealth: Equatable {
     var detectedProxyPort: Int = 1087
     var detectedProxySource: String = "检测中"
     var proxyPortOpen: Bool = false
+    var detectedProxyAppName: String? = nil
+    var detectedProxyAppPath: String? = nil
     var shadowrocketTunnelUp: Bool = false
     var shadowrocketInterface: String? = nil
     var shadowrocketIPs: Set<String> = []

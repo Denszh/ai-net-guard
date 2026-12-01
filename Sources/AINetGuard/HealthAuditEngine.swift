@@ -6,11 +6,12 @@ enum HealthAuditEngine {
         settings: AppSettings,
         tunnelHealth: TunnelHealth,
         snapshots: [AppNetworkSnapshot],
-        claudeProbe: ExitProbeResult?
+        claudeProbe: ExitProbeResult?,
+        webRTCProbe: WebRTCProbeResult? = nil
     ) -> HealthAuditReport {
         var items: [HealthCheckItem] = []
 
-        // 1. Local proxy port online (+20)
+        // 1. Local proxy port online (+15)
         let proxyPass = tunnelHealth.proxyPortOpen
         items.append(HealthCheckItem(
             id: "proxy_port",
@@ -19,8 +20,8 @@ enum HealthAuditEngine {
                 ? "\(tunnelHealth.detectedProxySource) (\(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)) 在线"
                 : "未检测到活跃本地代理端口 \(tunnelHealth.detectedProxyPort)",
             guidance: proxyPass ? nil : "① 启动代理软件并开启本地/混合代理端口 ② 点击「前往代理设置」核对端口或开启自动识别。",
-            points: proxyPass ? 20 : 0,
-            maxPoints: 20,
+            points: proxyPass ? 15 : 0,
+            maxPoints: 15,
             passed: proxyPass,
             fixTitle: proxyPass ? nil : "前往代理设置",
             fixAction: proxyPass ? nil : .openProxySettings,
@@ -47,7 +48,7 @@ enum HealthAuditEngine {
             secondaryAction: (!tunPass && detectedProxyApp != nil) ? .openSystemNetworkSettings : nil
         ))
 
-        // 3. Zero direct leaks (+25)
+        // 3. Zero direct leaks (+20)
         let leakApps = snapshots.filter { $0.hasDirectLeak }
         let noLeaks = leakApps.isEmpty
         items.append(HealthCheckItem(
@@ -57,13 +58,40 @@ enum HealthAuditEngine {
                 ? "当前所有被监控 AI 应用均未发现公网直连"
                 : "发现直连泄漏：\(leakApps.map { $0.config.name }.joined(separator: "、"))",
             guidance: noLeaks ? nil : "① 点击「查看泄漏」定位具体直连进程 ② 开启断网保护自动冻结泄漏，或生成防漏规则导入代理软件。",
-            points: noLeaks ? 25 : 0,
-            maxPoints: 25,
+            points: noLeaks ? 20 : 0,
+            maxPoints: 20,
             passed: noLeaks,
             fixTitle: noLeaks ? nil : (!settings.killSwitchEnabled ? "开启断网保护" : "查看泄漏"),
             fixAction: noLeaks ? nil : (!settings.killSwitchEnabled ? .enableKillSwitch : .jumpToLeakSessions),
             secondaryTitle: noLeaks ? nil : (!settings.killSwitchEnabled ? "查看泄漏" : "生成防漏规则"),
             secondaryAction: noLeaks ? nil : (!settings.killSwitchEnabled ? .jumpToLeakSessions : .jumpToRules)
+        ))
+
+        // 4. WebRTC / STUN UDP anti-leak (+10)
+        let activeWebRTCLeakApps = snapshots.filter { $0.hasWebRTCLeak }.map { $0.config.name }
+        let webRTCLeaked = !activeWebRTCLeakApps.isEmpty || (webRTCProbe?.status == .leaked)
+        let webRTCPass = !webRTCLeaked
+        let webRTCDetail: String = {
+            if !activeWebRTCLeakApps.isEmpty {
+                return "发现直连 WebRTC/UDP 套接字：\(activeWebRTCLeakApps.joined(separator: "、"))"
+            }
+            if let wp = webRTCProbe {
+                return wp.detail
+            }
+            return "未检测到 WebRTC/STUN UDP 直连泄漏"
+        }()
+        items.append(HealthCheckItem(
+            id: "webrtc_leak",
+            title: "WebRTC / UDP 防泄漏",
+            detail: webRTCDetail,
+            guidance: webRTCPass ? nil : "① 在代理软件开启 TUN + UDP 转发或禁用 QUIC/STUN 直连 ② 浏览器可关闭 WebRTC 本地/非代理 UDP 候选。",
+            points: webRTCPass ? 10 : 0,
+            maxPoints: 10,
+            passed: webRTCPass,
+            fixTitle: webRTCPass ? nil : (!activeWebRTCLeakApps.isEmpty ? "查看泄漏" : "重新测速"),
+            fixAction: webRTCPass ? nil : (!activeWebRTCLeakApps.isEmpty ? .jumpToLeakSessions : .probeExitNow),
+            secondaryTitle: webRTCPass ? nil : "生成防漏规则",
+            secondaryAction: webRTCPass ? nil : .jumpToRules
         ))
 
         // 4. Exit IP baseline / geo-fence compliance (+15)

@@ -1,0 +1,574 @@
+import AppKit
+import SwiftUI
+
+enum DashboardNavTab: String, CaseIterable, Identifiable {
+    case overview = "总览看板"
+    case connections = "实时会话"
+    case stats = "流量统计"
+    case tools = "体检工具"
+    case alerts = "告警日志"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .overview: return "shield.lefthalf.filled"
+        case .connections: return "point.3.connected.trianglepath.dotted"
+        case .stats: return "chart.bar.xaxis"
+        case .tools: return "wrench.and.screwdriver"
+        case .alerts: return "bell.badge"
+        }
+    }
+}
+
+struct DashboardWindowView: View {
+    @EnvironmentObject var engine: MonitorEngine
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    @State private var selectedTab: DashboardNavTab = .overview
+    @State private var selectedRouteAppId: String? = nil
+    @State private var highlightedRouteAppId: String? = nil
+    @State private var expandedAppId: String? = nil
+    @State private var trafficChartMode: TrafficChartMode = .upDown
+    @State private var filterAppId: String? = nil
+    @State private var filterOnlyAnomalies: Bool = false
+
+    private var palette: AppPalette {
+        AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
+    }
+
+    private var displayedRouteSnapshots: [AppNetworkSnapshot] {
+        var list = engine.snapshots.filter { $0.config.isPriority }
+        if list.isEmpty,
+           let fallback = engine.snapshots.first(where: \.isRunning) ?? engine.snapshots.first {
+            list.append(fallback)
+        }
+        if let selectedRouteAppId,
+           !list.contains(where: { $0.id == selectedRouteAppId }),
+           let chosen = engine.snapshots.first(where: { $0.id == selectedRouteAppId }),
+           list.count < 4 {
+            list.append(chosen)
+        }
+        return Array(list.prefix(4))
+    }
+
+    private var focusedSnapshot: AppNetworkSnapshot? {
+        if let selectedRouteAppId,
+           let match = engine.snapshots.first(where: { $0.id == selectedRouteAppId }) {
+            return match
+        }
+        return displayedRouteSnapshots.first
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 192)
+
+            Divider().ignoresSafeArea(edges: .top)
+
+            mainContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PopoverBackdrop().ignoresSafeArea())
+        .environment(\.appPalette, palette)
+        .preferredColorScheme(engine.settings.themeMode.preferredScheme)
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                SelfAppIconView(
+                    size: 28,
+                    isAlert: engine.overallStatus == .leak || !engine.frozenApps.isEmpty
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("AI NetGuard")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("v\(UpdateManager.currentVersion)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 34)
+            .padding(.bottom, 12)
+
+            List(DashboardNavTab.allCases, selection: $selectedTab) { tab in
+                HStack(spacing: 7) {
+                    Image(systemName: tab.icon)
+                        .font(.system(size: 12.5))
+                        .frame(width: 16)
+                    Text(tab.rawValue)
+                        .font(.system(size: 12.5))
+                    Spacer()
+                    if tab == .alerts && !engine.alerts.isEmpty {
+                        Text("\(engine.alerts.count)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(palette.danger)
+                            .foregroundStyle(Color.white)
+                            .clipShape(Capsule())
+                    }
+                }
+                .tag(tab)
+            }
+            .listStyle(.sidebar)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    SettingsWindowController.shared.show(engine: engine)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 11.5))
+                        Text("偏好设置")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(palette.color(for: engine.overallStatus))
+                            .frame(width: 6, height: 6)
+                        Text(engine.isKillSwitchPaused ? "保护已暂停" : engine.overallStatus.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    HStack(spacing: 4) {
+                        if let proxyPath = engine.tunnelHealth.detectedProxyAppPath {
+                            AppIconView(
+                                bundlePath: proxyPath,
+                                fallbackSymbol: "network",
+                                size: 12,
+                                appNameHint: engine.tunnelHealth.detectedProxyAppName
+                            )
+                        }
+                        Text("\(engine.tunnelHealth.detectedProxyAppName ?? "代理") :\(String(engine.tunnelHealth.detectedProxyPort))")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Text("↓\(ByteFormatter.compactSpeed(engine.totalSpeedInBps)) · 直连 \(ByteFormatter.compactSpeed(engine.latestLeakSpeedBps))")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(engine.latestLeakSpeedBps > 0 ? palette.danger : palette.textMuted)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassCard(cornerRadius: 10)
+            }
+            .padding(10)
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        switch selectedTab {
+        case .overview:
+            overviewDashboardScroll
+        case .connections:
+            ConnectionsTabView(selectedAppId: $filterAppId, onlyAnomalies: $filterOnlyAnomalies)
+                .padding(8)
+        case .stats:
+            StatsTabView()
+                .padding(8)
+        case .tools:
+            ToolsTabView(
+                onOpenSettings: { section in
+                    SettingsWindowController.shared.show(engine: engine, section: section)
+                },
+                onJumpToLeakSessions: {
+                    filterAppId = nil
+                    filterOnlyAnomalies = true
+                    selectedTab = .connections
+                }
+            )
+            .padding(8)
+        case .alerts:
+            AlertsTabView()
+                .padding(8)
+        }
+    }
+
+    private var overviewDashboardScroll: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                heroProtectionBanner
+
+                if let notice = engine.networkGuardNotice {
+                    HStack(spacing: 8) {
+                        if engine.isGuardEscorting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "checkmark.shield.fill")
+                                .foregroundStyle(palette.tunnel)
+                        }
+                        Text(notice)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .liquidGlassCard(accent: palette.tunnel, tint: palette.tunnel.opacity(0.10), cornerRadius: 10)
+                }
+
+                if engine.webRTCProbe?.status == .leaked || engine.snapshots.contains(where: \.hasWebRTCLeak) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                            .foregroundStyle(palette.danger)
+                        Text("WebRTC / UDP 防泄漏告警：\(engine.webRTCProbe?.detail ?? "检测到直连 UDP/STUN 套接字")")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Button("重新测速") {
+                            Task { await engine.runExitProbes() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.danger)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .liquidGlassCard(accent: palette.danger, tint: palette.danger.opacity(0.10), cornerRadius: 10)
+                }
+
+                // Wide Converging Multi-Lane Network Route Map Card
+                let routeSnaps = displayedRouteSnapshots
+                let anyRouteLeak = routeSnaps.contains(where: { $0.hasDirectLeak || $0.hasWebRTCLeak }) || engine.webRTCProbe?.status == .leaked
+                NetworkRouteMapView(
+                    snapshots: routeSnaps,
+                    allSnapshots: engine.snapshots,
+                    tunnelHealth: engine.tunnelHealth,
+                    fallbackProbe: engine.claudeProbe ?? engine.generalProbe,
+                    hasBaseline: !engine.settings.expectedExitIP.isEmpty || !engine.settings.expectedExitCountry.isEmpty,
+                    isProbing: engine.isProbing,
+                    webRTCProbe: engine.webRTCProbe,
+                    highlightedAppId: $highlightedRouteAppId,
+                    compact: false,
+                    onSelectApp: { appId in
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selectedRouteAppId = appId
+                        }
+                    },
+                    onProbeNow: {
+                        Task { await engine.runExitProbes() }
+                    }
+                )
+                .padding(14)
+                .liquidGlassCard(
+                    accent: anyRouteLeak ? palette.danger : nil,
+                    tint: anyRouteLeak ? palette.danger.opacity(0.06) : nil,
+                    cornerRadius: 12
+                )
+
+                // 3-Column KPI Grid
+                kpiGrid
+
+                // Spacious Traffic Chart Card
+                GlobalTrafficChartView(
+                    history: engine.globalHistory,
+                    mode: $trafficChartMode,
+                    peakBps: engine.peakTotalSpeedBps,
+                    speedInBps: engine.totalSpeedInBps,
+                    speedOutBps: engine.totalSpeedOutBps,
+                    safeBps: engine.latestSafeSpeedBps,
+                    leakBps: engine.latestLeakSpeedBps,
+                    height: 110,
+                    compact: false
+                )
+                .padding(14)
+                .liquidGlassCard(cornerRadius: 12)
+
+                // Monitored Apps Grouped List
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("应用监控 (\(engine.snapshots.count))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        Spacer()
+                        Text("点击应用可高亮对应出口线路")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .padding(.horizontal, 2)
+
+                    if engine.snapshots.isEmpty {
+                        Text("暂无监控应用，请在设置中添加")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                            .liquidGlassCard(cornerRadius: 12)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(engine.snapshots.enumerated()), id: \.element.id) { index, snapshot in
+                                if index > 0 {
+                                    Divider()
+                                        .opacity(0.16)
+                                        .padding(.leading, 46)
+                                        .padding(.trailing, 10)
+                                }
+                                AppMonitorRow(
+                                    snapshot: snapshot,
+                                    proxyHost: engine.tunnelHealth.detectedProxyHost,
+                                    proxyPort: engine.tunnelHealth.detectedProxyPort,
+                                    isExpanded: expandedAppId == snapshot.id,
+                                    isRouteFocused: displayedRouteSnapshots.contains(where: { $0.id == snapshot.id }),
+                                    onToggleExpand: {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            let willExpand = (expandedAppId != snapshot.id)
+                                            selectedRouteAppId = snapshot.id
+                                            expandedAppId = willExpand ? snapshot.id : nil
+                                            highlightedRouteAppId = willExpand ? snapshot.id : nil
+                                        }
+                                    },
+                                    onInspectConnections: {
+                                        filterAppId = snapshot.id
+                                        filterOnlyAnomalies = false
+                                        selectedTab = .connections
+                                    },
+                                    onResumeFrozen: {
+                                        engine.resumeFrozenApp(appId: snapshot.id)
+                                    }
+                                )
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .liquidGlassCard(cornerRadius: 12)
+                    }
+                }
+
+                SecurityHealthStrip(engine: engine, compact: false)
+            }
+            .padding(16)
+        }
+    }
+
+    private var heroProtectionBanner: some View {
+        let isLeak = engine.overallStatus == .leak
+        let isPaused = engine.isKillSwitchPaused
+        let ksEnabled = engine.settings.killSwitchEnabled
+
+        let bannerColor: Color = {
+            if isLeak { return palette.danger }
+            if isPaused || !engine.tunnelHealth.proxyPortOpen { return palette.warning }
+            if ksEnabled { return palette.safe }
+            return palette.tunnel
+        }()
+
+        let title: String = {
+            if isLeak { return "检测到直连或出口异常!" }
+            if isPaused { return "断网保护已临时暂停（剩余 \(engine.killSwitchPauseRemainingText ?? "00:00")）" }
+            if ksEnabled { return "安全保护已开启" }
+            return "当前为仅监控模式"
+        }()
+
+        let detail: String = {
+            if isLeak {
+                return "存在绕过代理直连或出口 IP 偏离风险，请立即核查下方告警与应用连接。"
+            }
+            if isPaused {
+                return "暂停期间不会自动冻结或退出应用，倒计时结束后自动恢复保护并复检。"
+            }
+            if ksEnabled {
+                return "代理断开、偷偷直连或出口 IP 突然变动时，将自动「\(engine.settings.killSwitchAction.shortLabel)」防止账号风控。"
+            }
+            return "目前仅记录流量和出口状态；建议开启右侧「断网保护」防止意外直连风控。"
+        }()
+
+        return HStack(spacing: 12) {
+            Image(systemName: isLeak ? "exclamationmark.shield.fill" : (ksEnabled && !isPaused ? "lock.shield.fill" : "shield.lefthalf.filled"))
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(bannerColor)
+                .frame(width: 40, height: 40)
+                .background(bannerColor.opacity(0.16))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(ksEnabled ? engine.settings.killSwitchAction.shortLabel : "仅监控")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(bannerColor.opacity(0.18))
+                        .foregroundStyle(bannerColor)
+                        .clipShape(Capsule())
+                }
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 7) {
+                Button {
+                    Task { await engine.runExitProbes() }
+                } label: {
+                    Label(engine.isProbing ? "测速中..." : "测一下网速", systemImage: "speedometer")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .liquidGlassPill()
+                        .foregroundStyle(palette.textPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(engine.isProbing)
+
+                KillSwitchPauseControl(engine: engine)
+
+                Toggle("", isOn: Binding(
+                    get: { engine.settings.killSwitchEnabled },
+                    set: { val in
+                        var s = engine.settings
+                        s.killSwitchEnabled = val
+                        engine.updateSettings(s)
+                        if !val {
+                            engine.resumeKillSwitchImmediately()
+                            engine.resumeAllFrozenApps()
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .liquidGlassCard(accent: isLeak || isPaused ? bannerColor : nil, tint: (isLeak || isPaused) ? bannerColor.opacity(0.08) : nil, cornerRadius: 12)
+    }
+
+    private var kpiGrid: some View {
+        let probe = focusedSnapshot?.appExitProbe ?? engine.claudeProbe ?? engine.generalProbe
+        let hasBaseline = !engine.settings.expectedExitIP.isEmpty || !engine.settings.expectedExitCountry.isEmpty
+        let runningCount = engine.snapshots.filter(\.isRunning).count
+        let totalConns = engine.snapshots.reduce(0) { $0 + $1.connections.count }
+        let latencyText: (text: String, color: Color) = {
+            guard let ms = probe?.latencyMs, probe?.ip != nil else {
+                return (engine.tunnelHealth.proxyPortOpen ? "等待探测" : "代理离线", palette.textMuted)
+            }
+            let q = LatencyQuality.classify(ms: ms)
+            let c: Color = q == .fast ? palette.safe : (q == .moderate ? palette.warning : palette.danger)
+            return ("延迟 \(ms)ms · \(q.label)", c)
+        }()
+
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            // Card 1: 当前实时网速
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("当前实时网速", systemImage: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.tunnel)
+                    Spacer()
+                    Text("累计 \(ByteFormatter.total(engine.totalSessionBytes))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+
+                Text(ByteFormatter.speed(engine.totalSpeedInBps))
+                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.tunnel)
+                    .lineLimit(1)
+
+                Text("上传 \(ByteFormatter.compactSpeed(engine.totalSpeedOutBps)) · 直连 \(ByteFormatter.compactSpeed(engine.latestLeakSpeedBps))")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(engine.latestLeakSpeedBps > 0 ? palette.danger : palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 12)
+
+            // Card 2: 当前安全出口
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    HStack(spacing: 5) {
+                        if let proxyPath = engine.tunnelHealth.detectedProxyAppPath {
+                            AppIconView(
+                                bundlePath: proxyPath,
+                                fallbackSymbol: "network",
+                                size: 14,
+                                appNameHint: engine.tunnelHealth.detectedProxyAppName
+                            )
+                        }
+                        Text("当前安全出口")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Spacer()
+                    if probe?.ip != nil {
+                        Button(hasBaseline ? "换固定 IP" : "固定当前 IP") {
+                            engine.lockCurrentExitAsBaseline()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.tunnel)
+                        .help("记住当前出口 IP，一旦代理切节点或 IP 突然变化就触发防封提醒/拦截")
+                    }
+                }
+
+                Text(probe?.ip ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线"))
+                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(latencyText.color)
+                        .frame(width: 5.5, height: 5.5)
+                    Text("\(CountryFlag.emoji(for: probe?.country)) \(probe?.country ?? "-")/\(probe?.colo ?? "-") · \(latencyText.text)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 12)
+
+            // Card 3: 监控中的应用
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("监控中的应用", systemImage: "square.grid.2x2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.safe)
+                    Spacer()
+                    Text("\(totalConns) 活跃连接")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+
+                Text("运行中 \(runningCount) / \(engine.snapshots.count)")
+                    .font(.system(size: 18, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+
+                Text(engine.tunnelHealth.claudeSettingsBound ? "✓ Claude 终端已绑定代理" : "⚠️ Claude 终端未绑定代理")
+                    .font(.system(size: 10))
+                    .foregroundStyle(engine.tunnelHealth.claudeSettingsBound ? palette.safe : palette.warning)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 12)
+        }
+    }
+}

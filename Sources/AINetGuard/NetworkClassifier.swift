@@ -187,4 +187,80 @@ enum NetworkClassifier {
 
         return nil
     }
+
+    // MARK: - WebRTC / STUN UDP Leak Detection
+
+    static let webRTCStunTurnPorts: Set<Int> = [3478, 3479, 5349, 5350, 19302, 19303, 19305, 19307, 19309]
+    static let stunMagicCookie: [UInt8] = [0x21, 0x12, 0xA4, 0x42]
+
+    static func isWebRTCLeakConnection(proto: String, remotePort: Int, routeKind: RouteKind) -> Bool {
+        guard routeKind == .directLeak else { return false }
+        if webRTCStunTurnPorts.contains(remotePort) { return true }
+        if proto.uppercased() == "UDP" && remotePort != 53 && remotePort != 123 { return true }
+        return false
+    }
+
+    static func buildSTUNBindingRequest(transactionId: Data) -> Data {
+        var packet = Data()
+        packet.append(contentsOf: [0x00, 0x01]) // Binding Request
+        packet.append(contentsOf: [0x00, 0x00]) // Length: 0
+        packet.append(contentsOf: stunMagicCookie)
+        if transactionId.count >= 12 {
+            packet.append(transactionId.prefix(12))
+        } else {
+            packet.append(transactionId)
+            packet.append(contentsOf: repeatElement(UInt8(0), count: 12 - transactionId.count))
+        }
+        return packet
+    }
+
+    static func parseSTUNBindingResponse(_ data: Data, expectedTransactionId: Data) -> String? {
+        guard data.count >= 20 else { return nil }
+        let bytes = [UInt8](data)
+        // Binding Success Response (0x0101) + Magic Cookie
+        guard bytes[0] == 0x01, bytes[1] == 0x01,
+              bytes[4] == stunMagicCookie[0],
+              bytes[5] == stunMagicCookie[1],
+              bytes[6] == stunMagicCookie[2],
+              bytes[7] == stunMagicCookie[3] else {
+            return nil
+        }
+        if expectedTransactionId.count >= 12 {
+            let txBytes = [UInt8](expectedTransactionId.prefix(12))
+            guard Array(bytes[8..<20]) == txBytes else { return nil }
+        }
+
+        let msgLen = (Int(bytes[2]) << 8) | Int(bytes[3])
+        let endIdx = min(bytes.count, 20 + msgLen)
+        var offset = 20
+        var fallbackIP: String? = nil
+
+        while offset + 4 <= endIdx {
+            let attrType = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+            let attrLen = (Int(bytes[offset + 2]) << 8) | Int(bytes[offset + 3])
+            let valStart = offset + 4
+            let valEnd = valStart + attrLen
+            guard valEnd <= endIdx else { break }
+
+            // 0x0020 = XOR-MAPPED-ADDRESS, 0x0001 = MAPPED-ADDRESS
+            if (attrType == 0x0020 || attrType == 0x0001), attrLen >= 8 {
+                let family = bytes[valStart + 1]
+                if family == 0x01 { // IPv4
+                    if attrType == 0x0020 {
+                        let b0 = bytes[valStart + 4] ^ stunMagicCookie[0]
+                        let b1 = bytes[valStart + 5] ^ stunMagicCookie[1]
+                        let b2 = bytes[valStart + 6] ^ stunMagicCookie[2]
+                        let b3 = bytes[valStart + 7] ^ stunMagicCookie[3]
+                        return "\(b0).\(b1).\(b2).\(b3)"
+                    } else if fallbackIP == nil {
+                        fallbackIP = "\(bytes[valStart + 4]).\(bytes[valStart + 5]).\(bytes[valStart + 6]).\(bytes[valStart + 7])"
+                    }
+                }
+            }
+
+            let paddedLen = (attrLen + 3) & ~3
+            offset = valStart + paddedLen
+        }
+        return fallbackIP
+    }
 }

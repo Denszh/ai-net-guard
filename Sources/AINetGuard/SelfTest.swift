@@ -9,6 +9,7 @@ enum SelfTest {
         allPassed = runRuleGeneratorTests() && allPassed
         allPassed = runDryRunTests() && allPassed
         allPassed = runTerminalAndBackupTests() && allPassed
+        allPassed = runUpdaterTests() && allPassed
         allPassed = runCLIMCPTests() && allPassed
         return allPassed
     }
@@ -309,6 +310,80 @@ enum SelfTest {
         return ok
     }
 
+    static func runUpdaterTests() -> Bool {
+        var ok = true
+
+        let semverOk = UpdateManager.isNewerVersion("v1.2.1", than: "1.2.0")
+            && UpdateManager.isNewerVersion("1.10.0", than: "1.2.9")
+            && UpdateManager.isNewerVersion("1.2.0", than: "1.2.0-beta.1")
+            && UpdateManager.isNewerVersion("1.2.0-beta.2", than: "1.2.0-beta.1")
+            && !UpdateManager.isNewerVersion("v1.2.0", than: "1.2.0")
+            && !UpdateManager.isNewerVersion("1.2.0-beta.1", than: "1.2.0")
+        if semverOk {
+            print("PASS [updater-semver]: comparisons exact")
+        } else {
+            print("FAIL [updater-semver]")
+            ok = false
+        }
+
+        let sampleListJSON = """
+        [
+          {
+            "tag_name": "v1.3.0-beta.1",
+            "name": "AI NetGuard v1.3.0-beta.1",
+            "prerelease": true,
+            "draft": false,
+            "html_url": "https://github.com/Denszh/ai-net-guard/releases/tag/v1.3.0-beta.1",
+            "body": "Beta release",
+            "assets": [
+              {
+                "name": "AINetGuard-v1.3.0-beta.1-macos-arm64.zip",
+                "browser_download_url": "https://example.com/beta-arm64.zip",
+                "size": 2048000,
+                "digest": "sha256:deadbeef"
+              }
+            ]
+          },
+          {
+            "tag_name": "v1.2.5",
+            "name": "AI NetGuard v1.2.5",
+            "prerelease": false,
+            "draft": false,
+            "html_url": "https://github.com/Denszh/ai-net-guard/releases/tag/v1.2.5",
+            "body": "Stable release",
+            "assets": [
+              {
+                "name": "AINetGuard-v1.2.5-macos-x64.zip",
+                "browser_download_url": "https://example.com/stable-x64.zip",
+                "size": 2000000
+              },
+              {
+                "name": "AINetGuard-v1.2.5-macos-arm64.zip",
+                "browser_download_url": "https://example.com/stable-arm64.zip",
+                "size": 2100000,
+                "digest": "sha256:0123456789abcdef"
+              }
+            ]
+          }
+        ]
+        """
+        let jsonData = Data(sampleListJSON.utf8)
+        let stableParsed = UpdateManager.parseReleaseJSON(jsonData, includePrerelease: false)
+        let betaParsed = UpdateManager.parseReleaseJSON(jsonData, includePrerelease: true)
+        if stableParsed?.tagName == "v1.2.5",
+           stableParsed?.asset?.name == "AINetGuard-v1.2.5-macos-arm64.zip",
+           stableParsed?.asset?.sha256Digest == "0123456789abcdef",
+           betaParsed?.tagName == "v1.3.0-beta.1",
+           betaParsed?.isPrerelease == true {
+            print("PASS [updater-parse]: stable=\(stableParsed?.tagName ?? "-") beta=\(betaParsed?.tagName ?? "-")")
+        } else {
+            print("FAIL [updater-parse]: stable=\(stableParsed?.tagName ?? "nil") beta=\(betaParsed?.tagName ?? "nil")")
+            ok = false
+        }
+
+        return ok
+    }
+
     static func runCLIMCPTests() -> Bool {
         var ok = true
 
@@ -401,6 +476,7 @@ enum SelfTest {
 
         let cliMatch = CLIRunner.shouldHandle(arguments: ["AINetGuard", "audit", "--json"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "setup", "claude"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "update", "--check"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "mcp"])
             && CLIRunner.shouldHandle(arguments: ["ai-netguard"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "tui"])
@@ -445,7 +521,60 @@ enum SelfTest {
             ok = false
         }
 
+        if !runRouteAndGuardTests() {
+            ok = false
+        }
+
         return ok
+    }
+
+    static func runRouteAndGuardTests() -> Bool {
+        let qFast = LatencyQuality.classify(ms: 120)
+        let qMod = LatencyQuality.classify(ms: 400)
+        let qSlow = LatencyQuality.classify(ms: 950)
+        let flagJP = CountryFlag.emoji(for: "JP")
+        let flagUS = CountryFlag.emoji(for: "us")
+        let flagNil = CountryFlag.emoji(for: nil)
+        let tp = TrafficPoint(bytesInPerSec: 100, bytesOutPerSec: 50, safeBytesPerSec: 150, leakBytesPerSec: 0)
+
+        // WebRTC RFC 5389 STUN codec & classifier test
+        let tx = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C])
+        let stunReq = NetworkClassifier.buildSTUNBindingRequest(transactionId: tx)
+        let reqOk = stunReq.count == 20 && stunReq[0] == 0x00 && stunReq[1] == 0x01
+            && Array(stunReq[4..<8]) == NetworkClassifier.stunMagicCookie
+
+        // Craft STUN Binding Success Response encoding 203.0.113.42 via XOR-MAPPED-ADDRESS (0x0020)
+        // IP bytes: 203 (0xCB), 0 (0x00), 113 (0x71), 42 (0x2A) XOR cookie [0x21, 0x12, 0xA4, 0x42]
+        let xorB0 = UInt8(203) ^ 0x21
+        let xorB1 = UInt8(0) ^ 0x12
+        let xorB2 = UInt8(113) ^ 0xA4
+        let xorB3 = UInt8(42) ^ 0x42
+        var stunResp = Data([
+            0x01, 0x01, 0x00, 0x0C, // Success, attr len = 12
+            0x21, 0x12, 0xA4, 0x42  // Magic cookie
+        ])
+        stunResp.append(tx)
+        stunResp.append(contentsOf: [
+            0x00, 0x20, 0x00, 0x08, // XOR-MAPPED-ADDRESS, len = 8
+            0x00, 0x01, 0x1F, 0x90, // Reserved + IPv4 + XOR port
+            xorB0, xorB1, xorB2, xorB3
+        ])
+        let decodedIP = NetworkClassifier.parseSTUNBindingResponse(stunResp, expectedTransactionId: tx)
+        let webrtcConnOk = NetworkClassifier.isWebRTCLeakConnection(proto: "UDP", remotePort: 19302, routeKind: .directLeak)
+            && !NetworkClassifier.isWebRTCLeakConnection(proto: "UDP", remotePort: 3478, routeKind: .shadowrocketTUN)
+            && !NetworkClassifier.isWebRTCLeakConnection(proto: "UDP", remotePort: 53, routeKind: .directLeak)
+            && !NetworkClassifier.isWebRTCLeakConnection(proto: "TCP", remotePort: 443, routeKind: .directLeak)
+        let latencyOk = SystemCollectors.computeEffectiveLatencyMs(pretransferSec: 0.585, startTransferSec: 0.735, totalSec: 0.736) == 150
+            && SystemCollectors.computeEffectiveLatencyMs(pretransferSec: nil, startTransferSec: nil, totalSec: 0.120) == 120
+
+        let pass = qFast == .fast && qFast.label == "流畅"
+            && qMod == .moderate && qMod.label == "一般"
+            && qSlow == .slow && qSlow.label == "偏慢"
+            && flagJP == "🇯🇵" && flagUS == "🇺🇸" && flagNil == "🌐"
+            && tp.safeBytesPerSec == 150 && tp.leakBytesPerSec == 0
+            && reqOk && decodedIP == "203.0.113.42" && webrtcConnOk && latencyOk
+        print("\(pass ? "PASS" : "FAIL") [route-guard-webrtc]: latency+flags+stun=\(decodedIP ?? "nil")+webrtcClassifier ok")
+        return pass
     }
 
     static func runLiveSnapshotDump() {

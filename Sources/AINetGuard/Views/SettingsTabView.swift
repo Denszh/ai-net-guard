@@ -63,7 +63,7 @@ struct SettingsWindowView: View {
             }
             .listStyle(.sidebar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Text("AI NetGuard")
+                Text("AI NetGuard v\(UpdateManager.currentVersion)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,9 +94,7 @@ struct SettingsWindowView: View {
     private var singleColumnLayout: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(nsImage: MenuBarIconRenderer.image(frameIndex: 2, isAlert: false))
-                    .renderingMode(.template)
-                    .foregroundStyle(palette.textPrimary)
+                SelfAppIconView(size: 22)
                 Text("AI NetGuard 设置")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
@@ -131,10 +129,12 @@ struct SettingsWindowView: View {
 struct SettingsSectionsContent: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
+    @ObservedObject private var updater = UpdateManager.shared
     let onlySection: SettingsSection?
 
     @State private var installedApps: [InstalledAppInfo] = ConfigStore.scanInstalledApplications()
-    @State private var selectedInstalledPath: String = ""
+    @State private var appAddTab: Int = 0
+    @State private var appSearchQuery: String = ""
     @State private var customName: String = ""
     @State private var customPattern: String = ""
     @State private var launchAtLogin: Bool = ConfigStore.isLaunchAtLoginEnabled()
@@ -171,7 +171,11 @@ struct SettingsSectionsContent: View {
                 cliMcpSection.id(SettingsSection.cliMcp)
             }
             if onlySection == nil || onlySection == .general {
-                behaviorSection.id(SettingsSection.general)
+                VStack(alignment: .leading, spacing: 12) {
+                    softwareUpdateCard
+                    behaviorSection
+                }
+                .id(SettingsSection.general)
             }
         }
         .alert(
@@ -469,7 +473,7 @@ struct SettingsSectionsContent: View {
                     }
                 }
             } else {
-                Text("\(engine.tunnelHealth.detectedProxySource) · \(engine.tunnelHealth.detectedProxyHost):\(engine.tunnelHealth.detectedProxyPort)")
+                Text("\(engine.tunnelHealth.detectedProxySource) · \(engine.tunnelHealth.detectedProxyHost):\(String(engine.tunnelHealth.detectedProxyPort))")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(palette.safe)
             }
@@ -519,7 +523,7 @@ struct SettingsSectionsContent: View {
 
     private var monitoredAppsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("⭐ 置顶 · 🛡️ 断网保护 · 🌍 围栏 · 锁IP · 严检")
+            Text("⭐ 优先展示 · 🛡️ 断网拦截 · 🌐 地区限制 · 固定IP · 强制走代理")
                 .font(.system(size: 10))
                 .foregroundStyle(palette.textSecondary)
 
@@ -678,34 +682,222 @@ struct SettingsSectionsContent: View {
         }
     }
 
+    private static let priorityAppNames: [String] = [
+        "Cursor", "Claude", "Antigravity", "ChatGPT", "Windsurf", "Codex", "Trae",
+        "Cherry Studio", "LM Studio", "Ollama", "Zed", "Visual Studio Code", "Kiro",
+        "Perplexity", "Poe", "Google Chrome", "Arc", "Brave Browser", "Brave",
+        "Safari", "Warp", "iTerm", "Ghostty"
+    ]
+
+    private var filteredInstalledApps: [InstalledAppInfo] {
+        let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            return installedApps.filter {
+                $0.name.lowercased().contains(q) || $0.bundlePath.lowercased().contains(q)
+            }
+        }
+        let rankMap = Dictionary(
+            uniqueKeysWithValues: Self.priorityAppNames.enumerated().map { ($0.element.lowercased(), $0.offset) }
+        )
+        return installedApps.sorted { lhs, rhs in
+            let lRank = rankMap[lhs.name.lowercased()]
+            let rRank = rankMap[rhs.name.lowercased()]
+            switch (lRank, rRank) {
+            case let (l?, r?): return l < r
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+    }
+
+    private func isAppAlreadyMonitored(_ item: InstalledAppInfo) -> Bool {
+        let lowerName = item.name.lowercased()
+        return engine.settings.monitoredApps.contains { app in
+            app.bundlePath == item.bundlePath || app.name.lowercased() == lowerName
+        }
+    }
+
+    private func bundleDirectoryHint(for path: String) -> String {
+        if path.hasPrefix(NSHomeDirectory()) { return "~/Applications" }
+        if path.contains("/Setapp/") { return "Setapp" }
+        if path.hasPrefix("/System/") { return "/System" }
+        return "/Applications"
+    }
+
     private var addAppSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Picker("本机应用", selection: $selectedInstalledPath) {
-                    Text("选择本机 .app ...").tag("")
-                    ForEach(installedApps) { item in
-                        Text(item.name).tag(item.bundlePath)
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("", selection: $appAddTab) {
+                    Text("本机应用 (.app)").tag(0)
+                    Text("命令行 / 自定义进程").tag(1)
                 }
+                .pickerStyle(.segmented)
                 .labelsHidden()
 
-                Button("添加") {
-                    addSelectedInstalledApp()
+                if appAddTab == 0 {
+                    Button {
+                        installedApps = ConfigStore.scanInstalledApplications()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 24, height: 22)
+                            .liquidGlassPill()
+                    }
+                    .buttonStyle(.plain)
+                    .help("重新扫描本机已安装的 .app")
                 }
-                .disabled(selectedInstalledPath.isEmpty)
             }
 
-            HStack(spacing: 6) {
-                TextField("名称 (如 Codex)", text: $customName)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
-                TextField("进程关键词", text: $customPattern)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
-                Button("新增") {
-                    addCustomApp()
+            if appAddTab == 0 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textMuted)
+
+                    TextField("搜索本机应用（如 Cursor、Chrome、Codex…）", text: $appSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11))
+
+                    if !appSearchQuery.isEmpty {
+                        Button {
+                            appSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空搜索")
+                    }
                 }
-                .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || customPattern.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(palette.isDark ? Color.black.opacity(0.24) : Color.white.opacity(0.62))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.6)
+                )
+
+                let matches = filteredInstalledApps
+                if matches.isEmpty {
+                    Text("未找到匹配「\(appSearchQuery)」的本机 .app，可切换到「命令行 / 自定义进程」手动添加")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 16)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 {
+                                    Divider()
+                                        .opacity(0.14)
+                                        .padding(.leading, 36)
+                                        .padding(.trailing, 8)
+                                }
+                                let added = isAppAlreadyMonitored(item)
+                                HStack(spacing: 8) {
+                                    AppIconView(bundlePath: item.bundlePath, fallbackSymbol: "app", size: 20)
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                        Text(bundleDirectoryHint(for: item.bundlePath))
+                                            .font(.system(size: 9, design: .monospaced))
+                                            .foregroundStyle(palette.textMuted)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    if added {
+                                        Text("已添加")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(palette.safe.opacity(0.15))
+                                            .foregroundStyle(palette.safe)
+                                            .clipShape(Capsule())
+                                    } else {
+                                        Button {
+                                            addInstalledApp(item)
+                                        } label: {
+                                            HStack(spacing: 2.5) {
+                                                Image(systemName: "plus")
+                                                    .font(.system(size: 9, weight: .bold))
+                                                Text("添加")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(palette.tunnel.opacity(0.18))
+                                            .foregroundStyle(palette.tunnel)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5.5)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 175)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.42))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 0.5)
+                    )
+                }
+            } else {
+                Text("适用于无 .app 安装包的终端 CLI 或后台进程（按进程名或命令行关键词匹配，多个关键词用逗号分隔）")
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textSecondary)
+
+                HStack(spacing: 6) {
+                    Text("快捷预填:")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(palette.textMuted)
+                    ForEach([
+                        ("Codex CLI", "codex"),
+                        ("Gemini CLI", "gemini"),
+                        ("OpenCode", "opencode")
+                    ], id: \.0) { preset in
+                        Button(preset.0) {
+                            customName = preset.0
+                            customPattern = preset.1
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .liquidGlassPill()
+                        .foregroundStyle(palette.tunnel)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    TextField("名称 (如 Codex)", text: $customName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                    TextField("进程关键词 (如 codex,openai)", text: $customPattern)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                    Button("新增") {
+                        addCustomApp()
+                    }
+                    .disabled(customName.trimmingCharacters(in: .whitespaces).isEmpty || customPattern.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
         }
         .padding(10)
@@ -808,6 +1000,175 @@ struct SettingsSectionsContent: View {
             }
         }
     }
+
+    private var softwareUpdateCard: some View {
+        let proxyHost: String? = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil
+        let proxyPort: Int? = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("软件更新")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Text("v\(UpdateManager.currentVersion)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                updateStateBadge
+            }
+
+            Toggle("自动检查更新（每 6 小时）", isOn: Binding(
+                get: { engine.settings.autoCheckUpdates },
+                set: { var s = engine.settings; s.autoCheckUpdates = $0; engine.updateSettings(s) }
+            ))
+            .font(.system(size: 11.5))
+            .foregroundStyle(palette.textPrimary)
+
+            Toggle("接收预览版更新 (Pre-release)", isOn: Binding(
+                get: { engine.settings.receiveBetaUpdates },
+                set: { var s = engine.settings; s.receiveBetaUpdates = $0; engine.updateSettings(s) }
+            ))
+            .font(.system(size: 11.5))
+            .foregroundStyle(palette.textPrimary)
+
+            if case .downloading(let progress, _) = updater.state {
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: progress)
+                        .tint(palette.tunnel)
+                    Text("正在下载安装包… \(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.tunnel)
+                }
+            } else if case .installing = updater.state {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在校验签名并重启应用…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.safe)
+                }
+            } else if case .error(let msg) = updater.state {
+                Text(msg)
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let release = updater.availableUpdate {
+                if !release.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        Text(release.body)
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 90)
+                    .padding(6)
+                    .background(
+                        (palette.isDark ? Color.black : Color.white).opacity(palette.isDark ? 0.28 : 0.65),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            await updater.downloadAndInstallUpdate(proxyHost: proxyHost, proxyPort: proxyPort)
+                        }
+                    } label: {
+                        Label("一键下载并重启更新 (\(release.tagName))", systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.tunnel)
+                    .controlSize(.small)
+                    .disabled(isUpdaterBusy)
+
+                    Button("GitHub 查看") {
+                        NSWorkspace.shared.open(release.htmlURL)
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            await updater.checkForUpdates(
+                                manual: true,
+                                includePrerelease: engine.settings.receiveBetaUpdates,
+                                proxyHost: proxyHost,
+                                proxyPort: proxyPort
+                            )
+                        }
+                    } label: {
+                        Text(isUpdaterBusy ? "检查中…" : "立即检查更新")
+                    }
+                    .controlSize(.small)
+                    .disabled(isUpdaterBusy)
+
+                    if let checkedAt = updater.lastCheckedAt {
+                        Text("上次检查 \(Self.updateTimeFormatter.string(from: checkedAt))")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .liquidGlassCard(
+            accent: updater.availableUpdate != nil ? palette.tunnel : nil,
+            tint: updater.availableUpdate != nil ? palette.tunnel.opacity(0.08) : nil,
+            cornerRadius: 11
+        )
+    }
+
+    private var isUpdaterBusy: Bool {
+        switch updater.state {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var updateStateBadge: some View {
+        switch updater.state {
+        case .checking:
+            Text("检查中…")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.tunnel)
+        case .upToDate:
+            Text("已是最新 ✓")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.safe)
+        case .available(let rel):
+            Text("新版本 \(rel.tagName)")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(palette.tunnel.opacity(0.20))
+                .foregroundStyle(palette.tunnel)
+                .clipShape(Capsule())
+        case .downloading(let pct, _):
+            Text("\(Int((pct * 100).rounded()))%")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.tunnel)
+        case .installing:
+            Text("安装中…")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.safe)
+        case .error:
+            Text("检查失败")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.danger)
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    private static let updateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     private var behaviorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -987,13 +1348,22 @@ struct SettingsSectionsContent: View {
         engine.updateSettings(s)
     }
 
-    private func addSelectedInstalledApp() {
-        guard let app = installedApps.first(where: { $0.bundlePath == selectedInstalledPath }) else { return }
+    private func addInstalledApp(_ app: InstalledAppInfo) {
         var s = engine.settings
         guard !s.monitoredApps.contains(where: { $0.bundlePath == app.bundlePath }) else {
-            selectedInstalledPath = ""
             return
         }
+        let lowerName = app.name.lowercased()
+        let inferredId: String = {
+            if lowerName.contains("cursor") { return "cursor" }
+            if lowerName.contains("antigravity") { return "antigravity" }
+            if lowerName.contains("chatgpt") { return "chatgpt" }
+            if lowerName.contains("claude") { return "claude" }
+            if lowerName.contains("grok") { return "grokbot" }
+            return lowerName
+        }()
+        let defaultProbe = MonitoredAppConfig.defaultProbeURL(for: inferredId)
+
         let newCfg = MonitoredAppConfig(
             id: UUID().uuidString,
             name: app.name,
@@ -1003,11 +1373,11 @@ struct SettingsSectionsContent: View {
             isPriority: false,
             requireExplicitProxy: false,
             protectWithKillSwitch: false,
-            iconSymbol: "app.badge.checkmark"
+            iconSymbol: "app.badge.checkmark",
+            probeURL: defaultProbe
         )
         s.monitoredApps.append(newCfg)
         engine.updateSettings(s)
-        selectedInstalledPath = ""
     }
 
     private func addCustomApp() {

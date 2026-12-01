@@ -14,6 +14,7 @@ enum PopoverTab: String, CaseIterable, Identifiable {
 struct PopoverRootView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.colorScheme) private var systemColorScheme
+    @ObservedObject private var updater = UpdateManager.shared
     @Namespace private var tabThumbNamespace
     @State private var selectedTab: PopoverTab = .overview
     @State private var filterAppId: String? = nil
@@ -77,31 +78,58 @@ struct PopoverRootView: View {
 
     private var headerBar: some View {
         HStack(spacing: 9) {
-            HStack(spacing: 7) {
-                Image(nsImage: MenuBarIconRenderer.image(
-                    frameIndex: 2,
+            HStack(spacing: 8) {
+                SelfAppIconView(
+                    size: 28,
                     isAlert: engine.overallStatus == .leak || !engine.frozenApps.isEmpty
-                ))
-                .renderingMode(.template)
-                .foregroundStyle(palette.textPrimary)
+                )
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text("AI NetGuard")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                    Text(engine.tunnelHealth.detectedProxySource)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
+                    HStack(spacing: 4) {
+                        if let proxyPath = engine.tunnelHealth.detectedProxyAppPath ?? (engine.tunnelHealth.detectedProxyAppName.flatMap { SystemCollectors.resolveProxyAppPath(forName: $0) }) {
+                            AppIconView(
+                                bundlePath: proxyPath,
+                                fallbackSymbol: "network",
+                                size: 13,
+                                appNameHint: engine.tunnelHealth.detectedProxyAppName
+                            )
+                        }
+                        Text(engine.tunnelHealth.detectedProxySource)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
             }
 
             Spacer()
 
-            StatusBadge(
-                text: engine.overallStatus.title,
-                color: palette.color(for: engine.overallStatus),
-                filled: true
-            )
+            if engine.overallStatus != .leak && engine.isKillSwitchPaused {
+                StatusBadge(
+                    text: "已暂停 \(engine.killSwitchPauseRemainingText ?? "")",
+                    color: palette.warning,
+                    filled: true
+                )
+            } else {
+                StatusBadge(
+                    text: engine.overallStatus.title,
+                    color: palette.color(for: engine.overallStatus),
+                    filled: true
+                )
+            }
+
+            Button {
+                DashboardWindowController.shared.showFromPopover(engine: engine)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .help("打开独立大看板窗口")
 
             Button {
                 engine.isPanelPinned.toggle()
@@ -124,17 +152,7 @@ struct PopoverRootView: View {
                     .foregroundStyle(palette.textSecondary)
             }
             .buttonStyle(.borderless)
-            .help("刷新状态与出口")
-
-            Button {
-                openSettingsWindow()
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-            }
-            .buttonStyle(.borderless)
-            .help("打开设置")
+            .help("刷新状态与出口（上次更新 \(Self.timeFormatter.string(from: engine.lastUpdated))）")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -181,34 +199,321 @@ struct PopoverRootView: View {
         .padding(.vertical, 6)
     }
 
+    private var activeProxyHost: String? {
+        engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil
+    }
+
+    private var activeProxyPort: Int? {
+        engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil
+    }
+
+    private var footerTunnelsHelpText: String {
+        let tunnelDesc = engine.tunnelHealth.activeTunnels
+            .map { "\($0.label):\($0.interface)" }
+            .joined(separator: ", ")
+        let timeStr = Self.timeFormatter.string(from: engine.lastUpdated)
+        if tunnelDesc.isEmpty {
+            return "代理:\(engine.tunnelHealth.detectedProxyPort) · 上次刷新 \(timeStr)"
+        }
+        return "代理:\(engine.tunnelHealth.detectedProxyPort) · 隧道: \(tunnelDesc) · 上次刷新 \(timeStr)"
+    }
+
     private var footerBar: some View {
-        HStack(spacing: 5) {
-            TunnelPill(
-                label: "代理:\(engine.tunnelHealth.detectedProxyPort)",
-                active: engine.tunnelHealth.proxyPortOpen
-            )
-            ForEach(engine.tunnelHealth.activeTunnels.prefix(2)) { tunnel in
-                TunnelPill(label: "\(tunnel.label):\(tunnel.interface)", active: true)
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                TunnelPill(
+                    label: "代理:\(engine.tunnelHealth.detectedProxyPort)",
+                    active: engine.tunnelHealth.proxyPortOpen,
+                    iconPath: engine.tunnelHealth.detectedProxyAppPath,
+                    appNameHint: engine.tunnelHealth.detectedProxyAppName
+                )
+                .fixedSize(horizontal: true, vertical: false)
+
+                ForEach(engine.tunnelHealth.activeTunnels.prefix(1)) { tunnel in
+                    TunnelPill(label: "\(tunnel.label):\(tunnel.interface)", active: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
+            .help(footerTunnelsHelpText)
 
-            Spacer()
+            Spacer(minLength: 6)
 
-            Text(Self.timeFormatter.string(from: engine.lastUpdated))
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(palette.textSecondary)
+            HStack(spacing: 6) {
+                footerUpdateButton
 
-            Button("退出") {
-                engine.resumeAllFrozenApps()
-                engine.flushStats()
-                NSApplication.shared.terminate(nil)
+                Button {
+                    openSettingsWindow()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 28, height: 24)
+                        .background(footerNeutralButtonBackground)
+                        .overlay(footerNeutralButtonBorder)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("打开设置")
+
+                Button {
+                    engine.resumeAllFrozenApps()
+                    engine.flushStats()
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Text("退出")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(footerNeutralButtonBackground)
+                        .overlay(footerNeutralButtonBorder)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("退出 AI NetGuard")
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(palette.textSecondary)
-            .padding(.leading, 6)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+    }
+
+    @ViewBuilder
+    private var footerUpdateButton: some View {
+        switch updater.state {
+        case .available(let release):
+            Button {
+                Task {
+                    await updater.downloadAndInstallUpdate(
+                        proxyHost: activeProxyHost,
+                        proxyPort: activeProxyPort
+                    )
+                }
+            } label: {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("更新 \(release.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(footerBlueButtonBackground(progress: nil))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("发现新版本 \(release.tagName) — 点击一键下载并重启更新（右键查看详情）")
+            .contextMenu {
+                Button("查看更新日志（设置）") {
+                    openSettingsWindow(section: .general)
+                }
+                Button("在 GitHub 查看") {
+                    NSWorkspace.shared.open(release.htmlURL)
+                }
+            }
+
+        case .downloading(let progress, _):
+            Button {} label: {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("更新 \(Int(progress * 100))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(footerBlueButtonBackground(progress: progress))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .fixedSize(horizontal: true, vertical: false)
+
+        case .installing:
+            Button {} label: {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                    Text("安装中...")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(footerBlueButtonBackground(progress: nil))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .fixedSize(horizontal: true, vertical: false)
+
+        case .checking:
+            Button {} label: {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("检查中")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(footerNeutralButtonBackground)
+                .overlay(footerNeutralButtonBorder)
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .fixedSize(horizontal: true, vertical: false)
+
+        case .upToDate:
+            Button {
+                Task {
+                    await updater.checkForUpdates(
+                        manual: true,
+                        includePrerelease: engine.settings.receiveBetaUpdates,
+                        proxyHost: activeProxyHost,
+                        proxyPort: activeProxyPort
+                    )
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.safe)
+                    Text("已最新")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(palette.textPrimary)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(footerNeutralButtonBackground)
+                .overlay(footerNeutralButtonBorder)
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("当前已是最新版本 v\(UpdateManager.currentVersion) — 点击重新检查")
+
+        case .error(let msg):
+            Button {
+                Task {
+                    if updater.availableUpdate != nil {
+                        await updater.downloadAndInstallUpdate(
+                            proxyHost: activeProxyHost,
+                            proxyPort: activeProxyPort
+                        )
+                    } else {
+                        await updater.checkForUpdates(
+                            manual: true,
+                            includePrerelease: engine.settings.receiveBetaUpdates,
+                            proxyHost: activeProxyHost,
+                            proxyPort: activeProxyPort
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.arrow.circlepath")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("重试更新")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.danger)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(palette.danger.opacity(0.18))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.danger.opacity(0.45), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("更新失败：\(msg) — 点击重试")
+
+        case .idle:
+            Button {
+                Task {
+                    await updater.checkForUpdates(
+                        manual: true,
+                        includePrerelease: engine.settings.receiveBetaUpdates,
+                        proxyHost: activeProxyHost,
+                        proxyPort: activeProxyPort
+                    )
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("检查更新")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(footerNeutralButtonBackground)
+                .overlay(footerNeutralButtonBorder)
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("检查 GitHub Releases 更新（当前 v\(UpdateManager.currentVersion)）")
+        }
+    }
+
+    private var footerNeutralButtonBackground: some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(palette.isDark ? Color.white.opacity(0.13) : Color.white.opacity(0.68))
+    }
+
+    private var footerNeutralButtonBorder: some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(palette.isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14), lineWidth: 0.7)
+    }
+
+    private func footerBlueButtonBackground(progress: Double?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return ZStack(alignment: .leading) {
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.039, green: 0.518, blue: 1.0),
+                        Color(red: 0.0, green: 0.400, blue: 0.902)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            if let progress {
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(width: geo.size.width * min(max(progress, 0), 1))
+                }
+                .clipShape(shape)
+            }
+        }
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -255,9 +560,14 @@ struct TunnelPill: View {
     @Environment(\.appPalette) private var palette
     let label: String
     let active: Bool
+    var iconPath: String? = nil
+    var appNameHint: String? = nil
 
     var body: some View {
-        HStack(spacing: 3.5) {
+        HStack(spacing: 4) {
+            if let iconPath {
+                AppIconView(bundlePath: iconPath, fallbackSymbol: "network", size: 12, appNameHint: appNameHint)
+            }
             Circle()
                 .fill(active ? palette.safe : palette.textMuted.opacity(0.5))
                 .frame(width: 5, height: 5)

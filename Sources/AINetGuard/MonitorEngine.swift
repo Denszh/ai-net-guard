@@ -29,6 +29,11 @@ final class MonitorEngine: ObservableObject {
     @Published var globeFrameIndex: Int = 2
     @Published var lastUpdated: Date = Date()
     @Published var isProbing: Bool = false
+    @Published var killSwitchPausedUntil: Date? = nil
+    @Published var killSwitchPauseRemainingSec: Int = 0
+    @Published var isGuardEscorting: Bool = false
+    @Published var networkGuardNotice: String? = nil
+    @Published var webRTCProbe: WebRTCProbeResult? = nil
 
     private var prevPidBytes: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
     private var prevSampleTime: Date?
@@ -43,6 +48,9 @@ final class MonitorEngine: ObservableObject {
     private var pathMonitor: NWPathMonitor?
     private var pathDebounceTask: Task<Void, Never>?
     private var hasHandledInitialPath: Bool = false
+    private var pauseCountdownTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    private var wakeEscortTask: Task<Void, Never>?
 
     private var fastTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
@@ -110,15 +118,26 @@ final class MonitorEngine: ObservableObject {
                 }
                 self.pathDebounceTask?.cancel()
                 self.pathDebounceTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                     guard let self, !Task.isCancelled else { return }
-                    await self.runExitProbes()
-                    await self.runHealthAudit()
+                    self.triggerWakeOrNetworkGuard(reason: "网络切换")
                 }
             }
         }
         monitor.start(queue: DispatchQueue(label: "ai.netguard.pathmonitor", qos: .utility))
         pathMonitor = monitor
+
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.triggerWakeOrNetworkGuard(reason: "系统唤醒")
+                }
+            }
+        }
     }
 
     func stopMonitoring() {
@@ -126,11 +145,19 @@ final class MonitorEngine: ObservableObject {
         slowTask?.cancel()
         spinTask?.cancel()
         pathDebounceTask?.cancel()
+        wakeEscortTask?.cancel()
+        pauseCountdownTask?.cancel()
         pathMonitor?.cancel()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         fastTask = nil
         slowTask = nil
         spinTask = nil
         pathDebounceTask = nil
+        wakeEscortTask = nil
+        pauseCountdownTask = nil
         pathMonitor = nil
     }
 
@@ -148,6 +175,8 @@ final class MonitorEngine: ObservableObject {
             old.killSwitchAction == newSettings.killSwitchAction &&
             old.autoResumeOnProxyRestore == newSettings.autoResumeOnProxyRestore &&
             old.killSwitchOnExitIPDrift == newSettings.killSwitchOnExitIPDrift &&
+            old.autoCheckUpdates == newSettings.autoCheckUpdates &&
+            old.receiveBetaUpdates == newSettings.receiveBetaUpdates &&
             old.monitoredApps == newSettings.monitoredApps
 
         let intervalChanged = newSettings.refreshIntervalSeconds != old.refreshIntervalSeconds
@@ -167,6 +196,10 @@ final class MonitorEngine: ObservableObject {
 
         if modeChanged {
             syncGlobeSpinner()
+        }
+
+        if newSettings.autoCheckUpdates != old.autoCheckUpdates {
+            UpdateManager.shared.rescheduleBackgroundChecks(engine: self)
         }
 
         if onlyVisualChange {
@@ -262,6 +295,8 @@ final class MonitorEngine: ObservableObject {
         var detectedAlerts: [LeakAlert] = []
         var aggSpeedIn: Double = 0
         var aggSpeedOut: Double = 0
+        var aggSafeSpeed: Double = 0
+        var aggLeakSpeed: Double = 0
         var deltaInByApp: [String: UInt64] = [:]
         var deltaOutByApp: [String: UInt64] = [:]
         var appNamesMap: [String: String] = [:]
@@ -305,13 +340,6 @@ final class MonitorEngine: ObservableObject {
             aggSpeedIn += speedIn
             aggSpeedOut += speedOut
 
-            var hist = historyByApp[appConfig.id] ?? []
-            hist.append(TrafficPoint(timestamp: sampleTime, bytesInPerSec: speedIn, bytesOutPerSec: speedOut))
-            if hist.count > 60 {
-                hist.removeFirst(hist.count - 60)
-            }
-            historyByApp[appConfig.id] = hist
-
             for conn in nonIPC {
                 let sKey = "\(appConfig.id)-\(conn.remoteEndpoint)"
                 activeSessionIds.append(sKey)
@@ -345,7 +373,27 @@ final class MonitorEngine: ObservableObject {
 
             let directLeakConns = nonIPC.filter { $0.routeKind == .directLeak }
             let hasDirectLeak = !directLeakConns.isEmpty
-            if hasDirectLeak { anyAppHasLeak = true }
+            let webrtcLeakConns = nonIPC.filter { $0.isWebRTCLeak }
+            let hasWebRTCLeak = !webrtcLeakConns.isEmpty
+            if hasDirectLeak {
+                anyAppHasLeak = true
+                aggLeakSpeed += (speedIn + speedOut)
+            } else {
+                aggSafeSpeed += (speedIn + speedOut)
+            }
+
+            var hist = historyByApp[appConfig.id] ?? []
+            hist.append(TrafficPoint(
+                timestamp: sampleTime,
+                bytesInPerSec: speedIn,
+                bytesOutPerSec: speedOut,
+                safeBytesPerSec: hasDirectLeak ? 0 : (speedIn + speedOut),
+                leakBytesPerSec: hasDirectLeak ? (speedIn + speedOut) : 0
+            ))
+            if hist.count > 60 {
+                hist.removeFirst(hist.count - 60)
+            }
+            historyByApp[appConfig.id] = hist
             let hasTunnelOnlyWarning = appConfig.requireExplicitProxy
                 && !hasDirectLeak
                 && nonIPC.contains(where: { $0.routeKind == .shadowrocketTUN })
@@ -386,8 +434,10 @@ final class MonitorEngine: ObservableObject {
                         pid: leakConn.pid,
                         localEndpoint: leakConn.localEndpoint,
                         remoteEndpoint: leakConn.remoteEndpoint,
-                        severity: "leak",
-                        message: "\(appConfig.name) (\(leakConn.processName)) 发生直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
+                        severity: leakConn.isWebRTCLeak ? "webrtc_leak" : "leak",
+                        message: leakConn.isWebRTCLeak
+                            ? "\(appConfig.name) (\(leakConn.processName)) 发生 WebRTC/UDP 直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
+                            : "\(appConfig.name) (\(leakConn.processName)) 发生直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
                     ))
                 }
             }
@@ -424,7 +474,7 @@ final class MonitorEngine: ObservableObject {
                 }
             }
 
-            if currentSettings.killSwitchEnabled && appConfig.protectWithKillSwitch && !pids.isEmpty {
+            if isKillSwitchEffectivelyActive && appConfig.protectWithKillSwitch && !pids.isEmpty {
                 let proxyMissing = appConfig.requireExplicitProxy && !appPortOpen && !nonIPC.isEmpty
                 let geoTriggered = (geoViolation != nil && !nonIPC.isEmpty)
                 let ipDriftTriggered = currentSettings.killSwitchOnExitIPDrift && appConfig.freezeOnExitIPChange && exitIPDrift != nil
@@ -479,6 +529,7 @@ final class MonitorEngine: ObservableObject {
                 history: hist,
                 primaryRoute: primaryRoute,
                 hasDirectLeak: hasDirectLeak,
+                hasWebRTCLeak: hasWebRTCLeak,
                 hasTunnelOnlyWarning: hasTunnelOnlyWarning,
                 isFrozen: frozenApps[appConfig.id] != nil,
                 appExitProbe: appProbe,
@@ -500,7 +551,13 @@ final class MonitorEngine: ObservableObject {
             return lhs.config.name < rhs.config.name
         }
 
-        globalHistory.append(TrafficPoint(timestamp: sampleTime, bytesInPerSec: aggSpeedIn, bytesOutPerSec: aggSpeedOut))
+        globalHistory.append(TrafficPoint(
+            timestamp: sampleTime,
+            bytesInPerSec: aggSpeedIn,
+            bytesOutPerSec: aggSpeedOut,
+            safeBytesPerSec: aggSafeSpeed,
+            leakBytesPerSec: aggLeakSpeed
+        ))
         if globalHistory.count > 60 {
             globalHistory.removeFirst(globalHistory.count - 60)
         }
@@ -577,12 +634,14 @@ final class MonitorEngine: ObservableObject {
         let h = tunnelHealth
         let snaps = snapshots
         let probe = claudeProbe
+        let wp = webRTCProbe
         let report = await Task.detached(priority: .utility) {
             HealthAuditEngine.runAudit(
                 settings: s,
                 tunnelHealth: h,
                 snapshots: snaps,
-                claudeProbe: probe
+                claudeProbe: probe,
+                webRTCProbe: wp
             )
         }.value
         healthReport = report
@@ -903,6 +962,35 @@ final class MonitorEngine: ObservableObject {
         }
         exitProbesByApp = appMap
 
+        var knownProxyIPs = Set(appMap.values.compactMap(\.ip).filter { !$0.isEmpty })
+        if let cip = cProbe?.ip, !cip.isEmpty { knownProxyIPs.insert(cip) }
+        if let gip = gProbe?.ip, !gip.isEmpty { knownProxyIPs.insert(gip) }
+        if !s.expectedExitIP.isEmpty { knownProxyIPs.insert(s.expectedExitIP) }
+        let activeWebRTCLeakApps = snapshots.filter(\.hasWebRTCLeak).map(\.config.name)
+        let wpResult = await Task.detached(priority: .utility) {
+            SystemCollectors.probeWebRTCLeak(
+                knownProxyExitIPs: knownProxyIPs,
+                activeWebRTCLeakApps: activeWebRTCLeakApps
+            )
+        }.value
+        webRTCProbe = wpResult
+        if wpResult.status == .leaked {
+            let wKey = "webrtc-\(wpResult.stunExposedIP ?? activeWebRTCLeakApps.joined(separator: ","))"
+            if shouldEmitAlert(key: wKey, now: Date()) {
+                prependAlerts([
+                    LeakAlert(
+                        appName: "WebRTC 泄漏",
+                        processName: "STUNProbe",
+                        pid: 0,
+                        localEndpoint: wpResult.stunServer ?? "UDP",
+                        remoteEndpoint: wpResult.stunExposedIP ?? "-",
+                        severity: "webrtc_leak",
+                        message: wpResult.detail
+                    )
+                ])
+            }
+        }
+
         if let ms = cProbe?.latencyMs ?? gProbe?.latencyMs {
             var updatedStats = dailyStats
             StatsStore.recordProbeLatency(in: &updatedStats, latencyMs: ms)
@@ -1000,6 +1088,7 @@ final class MonitorEngine: ObservableObject {
                 let content = UNMutableNotificationContent()
                 switch alert.severity {
                 case "leak": content.title = "🚨 AI 直连泄漏告警"
+                case "webrtc_leak": content.title = "📡 WebRTC / UDP 泄漏告警"
                 case "killswitch": content.title = "🛡️ 断网保护已触发"
                 default: content.title = "⚠️ AI 出口异常"
                 }
@@ -1017,13 +1106,13 @@ final class MonitorEngine: ObservableObject {
     }
 
     var overallStatus: OverallStatus {
-        if snapshots.contains(where: { $0.hasDirectLeak || $0.geoViolationMessage != nil || $0.exitIPDriftMessage != nil }) {
+        if snapshots.contains(where: { $0.hasDirectLeak || $0.hasWebRTCLeak || $0.geoViolationMessage != nil || $0.exitIPDriftMessage != nil }) {
             return .leak
         }
         if tunnelHealth.proxyPortOpen, claudeProbe?.matchesExpected == false {
             return .leak
         }
-        if !frozenApps.isEmpty || !tunnelHealth.proxyPortOpen || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
+        if !frozenApps.isEmpty || !tunnelHealth.proxyPortOpen || webRTCProbe?.status == .leaked || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
             return .warning
         }
         return .safe
@@ -1039,6 +1128,115 @@ final class MonitorEngine: ObservableObject {
 
     var totalSessionBytes: UInt64 {
         snapshots.reduce(0) { $0 + $1.totalBytesIn + $1.totalBytesOut }
+    }
+
+    var peakTotalSpeedBps: Double {
+        globalHistory.map { $0.bytesInPerSec + $0.bytesOutPerSec }.max() ?? 0
+    }
+
+    var latestSafeSpeedBps: Double {
+        globalHistory.last?.safeBytesPerSec ?? 0
+    }
+
+    var latestLeakSpeedBps: Double {
+        globalHistory.last?.leakBytesPerSec ?? 0
+    }
+
+    var isKillSwitchPaused: Bool {
+        guard let until = killSwitchPausedUntil else { return false }
+        return until > Date()
+    }
+
+    var isKillSwitchEffectivelyActive: Bool {
+        settings.killSwitchEnabled && !isKillSwitchPaused
+    }
+
+    var killSwitchPauseRemainingText: String? {
+        guard isKillSwitchPaused else { return nil }
+        let sec = max(0, killSwitchPauseRemainingSec)
+        return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    func pauseKillSwitch(minutes: Int) {
+        let clamped = max(1, minutes)
+        let targetDate = Date().addingTimeInterval(Double(clamped * 60))
+        killSwitchPausedUntil = targetDate
+        killSwitchPauseRemainingSec = clamped * 60
+        resumeAllFrozenApps()
+
+        pauseCountdownTask?.cancel()
+        pauseCountdownTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                guard let until = self.killSwitchPausedUntil else { break }
+                let remaining = Int(ceil(until.timeIntervalSinceNow))
+                if remaining <= 0 {
+                    self.killSwitchPausedUntil = nil
+                    self.killSwitchPauseRemainingSec = 0
+                    await self.runExitProbes()
+                    await self.refreshSample()
+                    break
+                }
+                self.killSwitchPauseRemainingSec = remaining
+            }
+        }
+    }
+
+    func resumeKillSwitchImmediately() {
+        pauseCountdownTask?.cancel()
+        pauseCountdownTask = nil
+        killSwitchPausedUntil = nil
+        killSwitchPauseRemainingSec = 0
+        Task {
+            await self.refreshSample()
+            await self.runExitProbes()
+        }
+    }
+
+    func triggerWakeOrNetworkGuard(reason: String) {
+        wakeEscortTask?.cancel()
+        isGuardEscorting = true
+        networkGuardNotice = "\(reason) · 高频核验代理与出口中..."
+
+        wakeEscortTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            await self.refreshSample()
+
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled else { return }
+            await self.refreshSample()
+            await self.runExitProbes()
+
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self.refreshSample()
+            await self.runHealthAudit()
+
+            self.isGuardEscorting = false
+            let summary = self.tunnelHealth.proxyPortOpen
+                ? "\(reason)完成 · 代理通道正常"
+                : "\(reason)完成 · 未检测到本地代理"
+            self.networkGuardNotice = summary
+
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            if self.networkGuardNotice == summary {
+                self.networkGuardNotice = nil
+            }
+        }
+    }
+
+    func triggerQuickReverify() {
+        if tunnelHealth.proxyPortOpen,
+           settings.autoResumeOnProxyRestore,
+           !frozenApps.isEmpty,
+           !snapshots.contains(where: \.hasDirectLeak) {
+            resumeAllFrozenApps()
+        }
+        triggerWakeOrNetworkGuard(reason: "手动复检")
     }
 
     var menuBarLabelText: String {

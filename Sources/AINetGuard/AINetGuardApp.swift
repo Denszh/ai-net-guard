@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let engine = MonitorEngine(startLoops: true)
         self.engine = engine
         self.statusController = StatusItemController(engine: engine)
+        UpdateManager.shared.startBackgroundChecks(engine: engine)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

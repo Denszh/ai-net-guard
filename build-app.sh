@@ -27,12 +27,22 @@ mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
 chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
 
-# Generate macOS AppIcon.icns directly in CoreGraphics (PNG-backed ic07/ic08/ic09/ic10 chunks)
-swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" <<'SWIFT'
+# Generate macOS AppIcon.icns from assets/AppIcon.png (or CoreGraphics fallback)
+ICON_SRC="$PROJECT_DIR/assets/AppIcon.png"
+swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" "$ICON_SRC" <<'SWIFT'
 import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+
+let outPath = CommandLine.arguments[1]
+let srcPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
+let srcImage: CGImage? = {
+    guard !srcPath.isEmpty,
+          let url = URL(fileURLWithPath: srcPath) as CFURL?,
+          let imgSrc = CGImageSourceCreateWithURL(url, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(imgSrc, 0, nil)
+}()
 
 func renderPNG(size: Int) -> Data {
     let cs = CGColorSpaceCreateDeviceRGB()
@@ -55,37 +65,44 @@ func renderPNG(size: Int) -> Data {
     ctx.addPath(bgPath)
     ctx.clip()
 
-    let colors = [
-        CGColor(red: 0.06, green: 0.56, blue: 0.45, alpha: 1.0),
-        CGColor(red: 0.08, green: 0.28, blue: 0.58, alpha: 1.0)
-    ] as CFArray
-    if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
-        ctx.drawLinearGradient(grad, start: CGPoint(x: 80, y: 944), end: CGPoint(x: 944, y: 80), options: [])
+    if let img = srcImage {
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: rect)
+    } else {
+        let colors = [
+            CGColor(red: 0.06, green: 0.56, blue: 0.45, alpha: 1.0),
+            CGColor(red: 0.08, green: 0.28, blue: 0.58, alpha: 1.0)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 80, y: 944), end: CGPoint(x: 944, y: 80), options: [])
+        }
     }
     ctx.restoreGState()
 
-    let shield = CGMutablePath()
-    shield.move(to: CGPoint(x: 512, y: 790))
-    shield.addLine(to: CGPoint(x: 730, y: 700))
-    shield.addCurve(to: CGPoint(x: 512, y: 240), control1: CGPoint(x: 726, y: 470), control2: CGPoint(x: 640, y: 310))
-    shield.addCurve(to: CGPoint(x: 294, y: 700), control1: CGPoint(x: 384, y: 310), control2: CGPoint(x: 298, y: 470))
-    shield.closeSubpath()
+    if srcImage == nil {
+        let shield = CGMutablePath()
+        shield.move(to: CGPoint(x: 512, y: 790))
+        shield.addLine(to: CGPoint(x: 730, y: 700))
+        shield.addCurve(to: CGPoint(x: 512, y: 240), control1: CGPoint(x: 726, y: 470), control2: CGPoint(x: 640, y: 310))
+        shield.addCurve(to: CGPoint(x: 294, y: 700), control1: CGPoint(x: 384, y: 310), control2: CGPoint(x: 298, y: 470))
+        shield.closeSubpath()
 
-    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
-    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
-    ctx.setLineWidth(44)
-    ctx.setLineJoin(.round)
-    ctx.addPath(shield)
-    ctx.drawPath(using: .fillStroke)
+        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+        ctx.setLineWidth(44)
+        ctx.setLineJoin(.round)
+        ctx.addPath(shield)
+        ctx.drawPath(using: .fillStroke)
 
-    let check = CGMutablePath()
-    check.move(to: CGPoint(x: 418, y: 505))
-    check.addLine(to: CGPoint(x: 488, y: 435))
-    check.addLine(to: CGPoint(x: 616, y: 585))
-    ctx.setLineCap(.round)
-    ctx.setLineWidth(50)
-    ctx.addPath(check)
-    ctx.strokePath()
+        let check = CGMutablePath()
+        check.move(to: CGPoint(x: 418, y: 505))
+        check.addLine(to: CGPoint(x: 488, y: 435))
+        check.addLine(to: CGPoint(x: 616, y: 585))
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(50)
+        ctx.addPath(check)
+        ctx.strokePath()
+    }
 
     let out = NSMutableData()
     guard let cgImg = ctx.makeImage(),
@@ -114,7 +131,7 @@ for (tag, sz) in chunks {
 var icns = Data("icns".data(using: .ascii)!)
 appendUInt32BE(&icns, UInt32(8 + body.count))
 icns.append(body)
-try icns.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT
 
 cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
@@ -139,9 +156,9 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

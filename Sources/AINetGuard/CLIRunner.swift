@@ -15,13 +15,13 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.2.0"
+    static let version = "1.3.0"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
         "version", "-v", "--version",
         "tui", "watch",
-        "setup", "status", "audit", "fix", "rules", "dry-run",
+        "setup", "status", "audit", "fix", "rules", "dry-run", "update",
         "install-cli", "mcp-config", "mcp",
         "--self-test", "--dump-snapshot"
     ]
@@ -133,6 +133,10 @@ enum CLIRunner {
         case "dry-run":
             let asJSON = subArgs.contains("--json")
             let res = dryRunOutput(asJSON: asJSON, style: style)
+            print(res.output)
+            return res.exitCode
+        case "update":
+            let res = runUpdateCommand(args: subArgs, style: style)
             print(res.output)
             return res.exitCode
         default:
@@ -1482,6 +1486,155 @@ enum CLIRunner {
         return CLIExecutionResult(exitCode: report.overallPassed ? 0 : 1, output: card)
     }
 
+    static func runUpdateCommand(args: [String], style: TerminalStyle = .auto()) -> CLIExecutionResult {
+        let checkOnly = args.contains("--check")
+        let asJSON = args.contains("--json")
+        let autoYes = args.contains("--yes") || args.contains("-y")
+
+        let settings = ConfigStore.load()
+        let includePrerelease = args.contains("--prerelease") || settings.receiveBetaUpdates
+        let health = SystemCollectors.collectTunnelHealth(settings: settings)
+        let proxyHost: String? = health.proxyPortOpen ? health.detectedProxyHost : nil
+        let proxyPort: Int? = health.proxyPortOpen ? health.detectedProxyPort : nil
+
+        let checkRes = UpdateManager.checkSync(
+            includePrerelease: includePrerelease,
+            proxyHost: proxyHost,
+            proxyPort: proxyPort
+        )
+
+        switch checkRes {
+        case .failure(let err):
+            if asJSON {
+                return CLIExecutionResult(
+                    exitCode: 1,
+                    output: prettyJSON([
+                        "currentVersion": UpdateManager.currentVersion,
+                        "error": err.localizedDescription
+                    ])
+                )
+            }
+            let card = TerminalUI.renderCard(
+                title: "AI NetGuard 软件更新",
+                rightBadge: style.red("检查失败"),
+                lines: ["无法连接到 GitHub Releases: \(err.localizedDescription)"],
+                width: style.cardWidth,
+                tone: .red,
+                style: style
+            )
+            return CLIExecutionResult(exitCode: 1, output: card)
+
+        case .success(let info):
+            guard let release = info.release else {
+                if asJSON {
+                    return CLIExecutionResult(
+                        exitCode: 0,
+                        output: prettyJSON(["currentVersion": info.current, "hasUpdate": false])
+                    )
+                }
+                let card = TerminalUI.renderCard(
+                    title: "AI NetGuard 软件更新",
+                    rightBadge: style.green("已是最新 ✓"),
+                    lines: ["当前版本 v\(info.current) 已是最新可用版本。"],
+                    width: style.cardWidth,
+                    tone: .green,
+                    style: style
+                )
+                return CLIExecutionResult(exitCode: 0, output: card)
+            }
+
+            if !info.hasUpdate {
+                if asJSON {
+                    return CLIExecutionResult(
+                        exitCode: 0,
+                        output: prettyJSON([
+                            "currentVersion": info.current,
+                            "latestTag": release.tagName,
+                            "latestVersion": release.version,
+                            "hasUpdate": false,
+                            "htmlURL": release.htmlURL.absoluteString
+                        ])
+                    )
+                }
+                let card = TerminalUI.renderCard(
+                    title: "AI NetGuard 软件更新",
+                    rightBadge: style.green("已是最新 ✓"),
+                    lines: [
+                        "\(style.dim("当前版本:")) v\(info.current)",
+                        "\(style.dim("GitHub 最新:")) \(release.tagName)  (\(release.htmlURL.absoluteString))"
+                    ],
+                    width: style.cardWidth,
+                    tone: .green,
+                    style: style
+                )
+                return CLIExecutionResult(exitCode: 0, output: card)
+            }
+
+            if checkOnly {
+                if asJSON {
+                    return CLIExecutionResult(
+                        exitCode: 0,
+                        output: prettyJSON([
+                            "currentVersion": info.current,
+                            "latestTag": release.tagName,
+                            "latestVersion": release.version,
+                            "hasUpdate": true,
+                            "prerelease": release.isPrerelease,
+                            "assetName": release.asset?.name ?? "",
+                            "sha256": release.asset?.sha256Digest ?? "",
+                            "htmlURL": release.htmlURL.absoluteString,
+                            "notes": release.body
+                        ])
+                    )
+                }
+                var lines: [String] = [
+                    "\(style.dim("当前版本:")) v\(info.current)  →  \(style.boldBrand(release.tagName))",
+                    "\(style.dim("安装产物:")) \(release.asset?.name ?? "仅源码包")",
+                    "\(style.dim("发布页面:")) \(release.htmlURL.absoluteString)",
+                    "",
+                    "运行 \(style.brand("ai-netguard update --yes")) 一键下载校验并更新"
+                ]
+                if let sha = release.asset?.sha256Digest, !sha.isEmpty {
+                    lines.insert("\(style.dim("SHA-256:"))  \(sha.prefix(24))…", at: 2)
+                }
+                let card = TerminalUI.renderCard(
+                    title: "发现新版本 \(release.tagName)",
+                    rightBadge: style.boldBrand(release.isPrerelease ? "Preview" : "Release"),
+                    lines: lines,
+                    width: style.cardWidth,
+                    tone: .brand,
+                    style: style
+                )
+                return CLIExecutionResult(exitCode: 0, output: card)
+            }
+
+            if !autoYes {
+                if isatty(STDIN_FILENO) != 0 {
+                    let prompt = "  发现新版本 \(release.tagName)（当前 v\(info.current)），是否下载校验并更新至 \(UpdateManager.resolveTargetAppURL().path)？ [y/N]: "
+                    if let d = prompt.data(using: .utf8) { FileHandle.standardOutput.write(d) }
+                    let ans = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                    guard ans == "y" || ans == "yes" else {
+                        return CLIExecutionResult(exitCode: 0, output: "  已取消更新。")
+                    }
+                } else {
+                    return CLIExecutionResult(exitCode: 1, output: "发现新版本 \(release.tagName)，非交互终端请附加 --yes 确认安装，或附加 --check 仅检查。")
+                }
+            }
+
+            switch UpdateManager.installSync(
+                release: release,
+                proxyHost: proxyHost,
+                proxyPort: proxyPort,
+                restartAfterInstall: true
+            ) {
+            case .success(let msg):
+                return CLIExecutionResult(exitCode: 0, output: asJSON ? prettyJSON(["updated": true, "version": release.tagName, "message": msg]) : "  " + style.green("✓ \(msg)"))
+            case .failure(let err):
+                return CLIExecutionResult(exitCode: 1, output: asJSON ? prettyJSON(["updated": false, "error": err.localizedDescription]) : "  " + style.red("✖ 更新失败: \(err.localizedDescription)"))
+            }
+        }
+    }
+
     private static func value(after flag: String, in args: [String]) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
         return args[idx + 1]
@@ -1517,6 +1670,7 @@ enum CLIRunner {
             [style.brand("ai-netguard fix undo"), "撤销最近一次配置修改 [--list 查看历史]"],
             [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--format ... --policy ... --service-policy ...]"],
             [style.brand("ai-netguard dry-run"), "执行无破坏 3 步断网保护沙盒演练 [--json]"],
+            [style.brand("ai-netguard update"), "检查或一键更新 GitHub Releases [--check] [--yes] [--prerelease]"],
             [style.brand("ai-netguard mcp install"), "一键注册 MCP 到 --client claude|cursor|antigravity [--dry-run]"],
             [style.brand("ai-netguard mcp"), "启动 stdio MCP Server (JSON-RPC 2025-03-26)"]
         ]
