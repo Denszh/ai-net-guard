@@ -24,14 +24,7 @@ AI NetGuard 是一款原生 macOS 菜单栏工具，基于 SwiftUI、AppKit 与 
 
 ## 演示
 
-<div align="center">
-  <a href="https://denszh.github.io/ai-net-guard/#demo-video">
-    <img src="docs/demo-preview-zh.jpg" alt="AI NetGuard 25 秒功能实录演示" width="88%" />
-  </a>
-  <p>
-    <sub>点击画面前往官网交互剧场播放，或直接打开视频文件：<a href="docs/promo-demo.mp4">中文 1080p MP4</a> · <a href="docs/promo-demo-en.mp4">英文 1080p MP4</a></sub>
-  </p>
-</div>
+https://github.com/user-attachments/assets/03f20777-b4a2-4be3-ad87-ee4b358b6d58
 
 - `00:00` **代理闪断隐患** — 切换节点或 TUN 抖动时，桌面端和子进程为什么会悄悄回退直连。
 - `00:08` **每个 AI 出口一眼看清** — 菜单栏浮窗与 3 跳路径图实时区分代理锁死、VPN TUN、内网与直连告警。

@@ -24,14 +24,7 @@ Ordinary proxy clients handle routing, not account protection. When a proxy clie
 
 ## Demo
 
-<div align="center">
-  <a href="https://denszh.github.io/ai-net-guard/#demo-video">
-    <img src="docs/demo-preview-en.jpg" alt="AI NetGuard 25-Second Demo Walkthrough" width="88%" />
-  </a>
-  <p>
-    <sub>Click the preview to watch in the interactive web player, or open the MP4 directly: <a href="docs/promo-demo-en.mp4">English 1080p MP4</a> · <a href="docs/promo-demo.mp4">Chinese 1080p MP4</a></sub>
-  </p>
-</div>
+https://github.com/user-attachments/assets/7f7f3adf-a135-4947-90ec-c2c5f5f0e6d0
 
 - `00:00` **The Drop Risk** — How desktop helpers fall back to direct ISP traffic during proxy restarts or node switches.
 - `00:08` **Live Per-App Exit** — Seeing every guarded AI process, exit IP, ISP purity, and 1-RTT latency in one glance.
