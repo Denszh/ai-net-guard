@@ -109,6 +109,56 @@ enum SelfTest {
         expect("meshIsTailscale", route("100.96.187.25", "100.100.101.73") == .tailscale)
         expect("lanPeerIsIntranet", route("192.168.1.20", "192.168.1.1") == .aTrust)
         expect("physicalPublicIsLeak", route("192.168.1.20", "160.79.104.10") == .directLeak)
+        // Clash Verge 服务模式：内核 verge-mihomo 以 root 运行，lsof 看不到，只能从 ps 识别
+        let psLines = [
+            "/Applications/Shadowrocket.app/Contents/MacOS/Shadowrocket",
+            "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo -d /Users/x/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev -f config.yaml",
+            "/usr/bin/git stash list"
+        ]
+        let picked = SystemCollectors.pickRunningProxyApp(psArgsLines: psLines, portHint: 7897)
+        expect("clashVergeRootCoreByPs", picked?.name == "Clash Verge")
+        expect("ignoreUnrelatedStash", SystemCollectors.pickRunningProxyApp(psArgsLines: ["/usr/bin/git stash list"], portHint: nil) == nil)
+        // 端到端：用客户环境（Clash Verge TUN + Tailscale + Wi-Fi）的 ifconfig / netstat 快照走完整流程
+        let clashIfconfig = """
+        lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+        	inet 127.0.0.1 netmask 0xff000000
+        en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        	inet 192.168.31.20 netmask 0xffffff00 broadcast 192.168.31.255
+        utun6: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+        	inet 100.101.7.9 --> 100.101.7.9 netmask 0xffffffff
+        utun8: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 9000
+        	inet 198.18.0.1 --> 198.18.0.1 netmask 0xfffffffc
+        """
+        let clashRoutes = """
+        Routing tables
+
+        Internet:
+        Destination        Gateway            Flags               Netif Expire
+        default            192.168.31.1       UGScg                 en0
+        1                  198.18.0.2         UGSc                utun8
+        2/7                198.18.0.2         UGSc                utun8
+        4/6                198.18.0.2         UGSc                utun8
+        8/5                198.18.0.2         UGSc                utun8
+        16/4               198.18.0.2         UGSc                utun8
+        32/3               198.18.0.2         UGSc                utun8
+        64/2               198.18.0.2         UGSc                utun8
+        100.64/10          link#25            UCSI                utun6
+        128.0/1            198.18.0.2         UGSc                utun8
+        192.168.31         link#14            UCS                   en0      !
+        """
+        var live = TunnelHealth()
+        SystemCollectors.applyInterfaceRoles(ifconfigOut: clashIfconfig, routesOut: clashRoutes, to: &live)
+        func liveRoute(_ local: String, _ remote: String) -> RouteKind? {
+            NetworkClassifier.classify(localIP: local, remoteIP: remote, remotePort: 443,
+                                       proxyHost: "127.0.0.1", proxyPort: 7897, tunnelHealth: live)
+        }
+        expect("e2eClashTunnelDetected", live.shadowrocketTunnelUp && live.shadowrocketInterface == "utun8")
+        expect("e2eNoFakeIntranetTunnel", !live.aTrustTunnelUp)
+        expect("e2eClaudeViaClashTUN", liveRoute("198.18.0.1", "198.18.0.42") == .shadowrocketTUN)
+        expect("e2eClaudeViaProxyPort", liveRoute("127.0.0.1", "127.0.0.1") == nil || liveRoute("127.0.0.1", "127.0.0.1") == .localIPC)
+        expect("e2eWifiLeakStillCaught", liveRoute("192.168.31.20", "160.79.104.10") == .directLeak)
+        expect("e2eRouterIsLAN", liveRoute("192.168.31.20", "192.168.31.1") == .aTrust)
+        expect("e2eTailscaleMesh", liveRoute("100.101.7.9", "100.120.224.18") == .tailscale)
         expect("benchmarkRangeOverPhysical", route("192.168.1.20", "198.18.1.5") == .aTrust)
         return allPassed
     }

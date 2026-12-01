@@ -5,10 +5,10 @@
 **The macOS & Windows kill switch that stops AI apps from leaking direct traffic**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.1/AINetGuard-v1.3.1-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.1/AINetGuard-v1.3.1-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.1-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.2-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
 </p>
 
@@ -45,9 +45,9 @@ Pick whichever fits your workflow.
 
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.1/AINetGuard-v1.3.1-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-.zip%20(v1.3.1)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.1/AINetGuard-v1.3.1-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.1)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.1/AINetGuard-v1.3.1-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.1)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 build" /></a>
 
 - **macOS**: Unzip and drag `AINetGuard.app` into `/Applications`. Because open-source builds are ad-hoc signed without paid Apple notarization, clear the macOS quarantine attribute once in Terminal before first launch:
 

@@ -121,10 +121,60 @@ enum SystemCollectors {
             }
             return (name, bundlePath)
         }
-        return nil
+        // lsof 看不到其他用户（root）进程的端口：Clash Verge 服务模式 / TUN 模式下内核以 root 运行，
+        // 这时退回从正在运行的进程里找代理客户端。
+        return identifyRunningProxyApp(portHint: port)
+    }
+
+    /// 代理客户端默认监听端口，只在同时运行了多个客户端时用来挑出最可能占用该端口的那个。
+    private static let defaultPortsByProxy: [String: Set<Int>] = [
+        "Clash Verge": [7897, 7898, 7899],
+        "Clash": [7890, 7891, 7892, 7893],
+        "FlClash": [7890],
+        "Stash": [7890],
+        "Shadowrocket": [1082, 1087],
+        "Surge": [6152, 6153],
+        "Quantumult X": [9090],
+        "sing-box": [2080, 2081]
+    ]
+
+    /// 从所有用户的进程里识别正在运行的代理客户端（`ps` 能看到 root 进程，lsof 不能）。
+    static func identifyRunningProxyApp(portHint: Int? = nil) -> (name: String, bundlePath: String?)? {
+        let out = runTool("/bin/ps", args: ["-axo", "args="], timeout: 2.0)
+        return pickRunningProxyApp(psArgsLines: out.split(separator: "\n").map(String.init), portHint: portHint)
+    }
+
+    static func pickRunningProxyApp(psArgsLines: [String], portHint: Int?) -> (name: String, bundlePath: String?)? {
+        var best: (name: String, bundlePath: String?, score: Int)?
+        for raw in psArgsLines {
+            let args = raw.trimmingCharacters(in: .whitespaces)
+            guard !args.isEmpty, !args.contains("AINetGuard") else { continue }
+            let bundlePath = extractAppBundlePath(fromExecArgs: args, requireExists: false)
+            let hint: String
+            if let bundlePath {
+                hint = URL(fileURLWithPath: bundlePath).deletingPathExtension().lastPathComponent
+            } else {
+                // 没有 .app 的命令行内核（mihomo / sing-box）：取可执行文件名
+                let exec = args.split(separator: " ").first.map(String.init) ?? args
+                hint = URL(fileURLWithPath: exec).lastPathComponent
+            }
+            guard let name = knownProxyName(forCommand: hint) else { continue }
+            var score = 1
+            if bundlePath != nil { score += 2 }
+            if let portHint, defaultPortsByProxy[name]?.contains(portHint) == true { score += 4 }
+            if best == nil || score > best!.score {
+                let existing = bundlePath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+                best = (name, existing ?? resolveProxyAppPath(forName: name), score)
+            }
+        }
+        return best.map { ($0.name, $0.bundlePath) }
     }
 
     private static func canonicalProxyName(forCommand cmd: String) -> String {
+        knownProxyName(forCommand: cmd) ?? cmd
+    }
+
+    private static func knownProxyName(forCommand cmd: String) -> String? {
         let lower = cmd.lowercased()
         if lower.contains("macpacket") || lower.contains("shadow") { return "Shadowrocket" }
         if lower.contains("flclash") { return "FlClash" }
@@ -140,17 +190,17 @@ enum SystemCollectors {
         if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
         if lower.contains("nekoray") || lower.contains("nekobox") { return "NekoBox" }
         if lower.contains("trojan") { return "Trojan" }
-        return cmd
+        return nil
     }
 
-    private static func extractAppBundlePath(fromExecArgs args: String) -> String? {
+    private static func extractAppBundlePath(fromExecArgs args: String, requireExists: Bool = true) -> String? {
         guard !args.isEmpty else { return nil }
         let searchRange = args.startIndex..<args.endIndex
         var cursor = searchRange.lowerBound
         while let range = args.range(of: ".app/", options: .caseInsensitive, range: cursor..<args.endIndex) {
             let candidate = String(args[..<range.lowerBound]) + ".app"
             if !candidate.lowercased().hasSuffix(".appex"),
-               FileManager.default.fileExists(atPath: candidate) {
+               !requireExists || FileManager.default.fileExists(atPath: candidate) {
                 return candidate
             }
             cursor = range.upperBound
@@ -252,13 +302,8 @@ enum SystemCollectors {
         return (settings.proxyHost, settings.proxyPort, false, "未检测到本地代理", nil, nil)
     }
 
-    /// 读取 IPv4 路由表，按网卡汇总“非网卡作用域”的路由。
+    /// 解析 IPv4 路由表，按网卡汇总“非网卡作用域”的路由。
     /// 带 `I`（IFSCOPE）标志的路由只对绑定了该网卡的 socket 生效，不代表系统默认出口，所以跳过。
-    private static func routesByInterface() -> [String: [IPv4Subnet]] {
-        let out = runTool("/usr/sbin/netstat", args: ["-rn", "-f", "inet"], timeout: 2.5)
-        return parseRoutingTable(out)
-    }
-
     static func parseRoutingTable(_ out: String) -> [String: [IPv4Subnet]] {
         var result: [String: [IPv4Subnet]] = [:]
         for rawLine in out.split(separator: "\n") {
@@ -284,18 +329,9 @@ enum SystemCollectors {
         return nil
     }
 
-    static func collectTunnelHealth(settings: AppSettings) -> TunnelHealth {
-        var health = TunnelHealth()
-        let proxyInfo = detectActiveProxy(settings: settings)
-        health.detectedProxyHost = proxyInfo.host
-        health.detectedProxyPort = proxyInfo.port
-        health.detectedProxySource = proxyInfo.source
-        health.proxyPortOpen = proxyInfo.open
-        health.detectedProxyAppName = proxyInfo.appName
-        health.detectedProxyAppPath = proxyInfo.appPath
-
-        let routes = routesByInterface()
-        let ifconfigOut = runTool("/sbin/ifconfig", args: [])
+    /// 由 ifconfig 与 netstat 的输出推导每张网卡的角色与隧道信息（纯函数，便于用真实快照测试）。
+    static func applyInterfaceRoles(ifconfigOut: String, routesOut: String, to health: inout TunnelHealth) {
+        let routes = parseRoutingTable(routesOut)
         var currentIface: String?
         var ifaceIPv4s: [String: [String]] = [:]
         var ifaceAllIPs: [String: Set<String>] = [:]
@@ -346,7 +382,10 @@ enum SystemCollectors {
                 health.localSubnets.append(contentsOf: ifaceSubnets[iface] ?? [])
             } else if v4s.contains(where: { NetworkClassifier.isTailscaleCGNAT($0) }) {
                 role = .mesh
-            } else if NetworkClassifier.isFullTunnel(routes: ifaceRoutes) {
+            } else if NetworkClassifier.isFullTunnel(routes: ifaceRoutes)
+                        || v4s.contains(where: { NetworkClassifier.isFakeIP28($0) || NetworkClassifier.isFakeIP198($0) }) {
+                // 隧道自身地址在 fake-ip 段（Clash 默认 198.18.0.1、Shadowrocket 28.0.0.1）只可能是代理 TUN，
+                // 即使用户自定义了 route-address 只接管部分网段，也按 TUN 处理。
                 role = .fullTunnel
             } else {
                 role = .splitTunnel
@@ -377,6 +416,33 @@ enum SystemCollectors {
                 if health.aTrustInterface == nil { health.aTrustInterface = iface }
                 health.aTrustIPs.formUnion(allIPs)
                 tunnels.append(TunnelInfo(interface: iface, label: "内网", ips: Array(allIPs).sorted()))
+            }
+        }
+        health.activeTunnels = tunnels
+    }
+
+    static func collectTunnelHealth(settings: AppSettings) -> TunnelHealth {
+        var health = TunnelHealth()
+        let proxyInfo = detectActiveProxy(settings: settings)
+        health.detectedProxyHost = proxyInfo.host
+        health.detectedProxyPort = proxyInfo.port
+        health.detectedProxySource = proxyInfo.source
+        health.proxyPortOpen = proxyInfo.open
+        health.detectedProxyAppName = proxyInfo.appName
+        health.detectedProxyAppPath = proxyInfo.appPath
+
+        applyInterfaceRoles(
+            ifconfigOut: runTool("/sbin/ifconfig", args: []),
+            routesOut: runTool("/usr/sbin/netstat", args: ["-rn", "-f", "inet"], timeout: 2.5),
+            to: &health
+        )
+        let tunnels = health.activeTunnels
+        if health.detectedProxyAppPath == nil && health.shadowrocketTunnelUp,
+           let running = identifyRunningProxyApp(portHint: proxyInfo.open ? proxyInfo.port : nil),
+           let runningPath = running.bundlePath {
+            health.detectedProxyAppPath = runningPath
+            if health.detectedProxyAppName == nil {
+                health.detectedProxyAppName = running.name
             }
         }
         if health.detectedProxyAppPath == nil && health.shadowrocketTunnelUp,

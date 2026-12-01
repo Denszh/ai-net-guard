@@ -472,6 +472,13 @@ func IdentifyListener(port int) (name string, appPath string, ok bool) {
 		hint = cmdLine
 	}
 	if hint == "" {
+		// 以 SYSTEM 身份运行的服务（如 Clash Verge 服务模式的 verge-mihomo.exe）可能打不开进程句柄，
+		// 进程快照里的可执行文件名不需要句柄也能拿到。
+		if entry, ok := CollectProcesses()[pid]; ok {
+			hint = entry.ExecutableBasename
+		}
+	}
+	if hint == "" {
 		hint = fmt.Sprintf("pid-%d", pid)
 	}
 	canon := CanonicalProxyName(hint)
