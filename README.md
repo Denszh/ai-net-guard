@@ -2,10 +2,11 @@
 
 <img src="docs/promo-poster-en.jpg" alt="AI NetGuard" width="100%" />
 
-**The macOS kill switch that stops AI apps from leaking direct traffic**
+**The macOS & Windows kill switch that stops AI apps from leaking direct traffic**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-macos-arm64.zip"><img src="https://img.shields.io/badge/Download-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
   <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.0-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
@@ -18,7 +19,10 @@
 
 </div>
 
-AI NetGuard is a native macOS menu bar guard built with SwiftUI, AppKit, and Liquid Glass that watches the real network exit of your AI apps and stops accidental direct connections before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
+AI NetGuard is a native **macOS & Windows** network guard that watches the real egress of your AI apps and stops accidental direct connections before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
+
+- **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass (`SIGSTOP` / `SIGCONT` freeze, `lsof` + `utun` + `NWPathMonitor`).
+- **Windows 10/11**: Single-binary Go + Win32 native app with System Tray + Web Console (`http://127.0.0.1:17899`), `NtSuspendProcess` / `NtResumeProcess` freeze, `GetExtendedTcpTable` / `GetExtendedUdpTable` socket attribution, and Wintun/TUN detection.
 
 Ordinary proxy clients handle routing, not account protection. When a proxy client restarts, a node drops, an Electron helper ignores local ports, or your Mac wakes from sleep a few seconds before your proxy reconnects, apps like Claude, Antigravity, Cursor, ChatGPT, and CLI tools silently fall back to your real ISP IP. AI NetGuard watches every process route live and freezes or stops leaking apps the instant traffic steps out of line.
 
@@ -33,7 +37,7 @@ https://github.com/user-attachments/assets/7f7f3adf-a135-4947-90ec-c2c5f5f0e6d0
 
 ## Quick Start
 
-AI NetGuard runs natively on **macOS 14.0+** (full Liquid Glass material on macOS 26/27+).
+AI NetGuard runs natively on **macOS 14.0+** (full Liquid Glass material on macOS 26/27+) and **Windows 10/11 (x64 & ARM64)**.
 
 ### 1. Install
 
@@ -41,26 +45,41 @@ Pick whichever fits your workflow.
 
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.0)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-.zip%20(v1.3.0)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.0)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.0/AINetGuard-v1.3.0-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.0)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 build" /></a>
 
-Unzip and drag `AINetGuard.app` into `/Applications`. Because open-source builds are ad-hoc signed without paid Apple notarization, clear the macOS quarantine attribute once in Terminal before first launch:
+- **macOS**: Unzip and drag `AINetGuard.app` into `/Applications`. Because open-source builds are ad-hoc signed without paid Apple notarization, clear the macOS quarantine attribute once in Terminal before first launch:
 
-```bash
-xattr -dr com.apple.quarantine /Applications/AINetGuard.app
-open /Applications/AINetGuard.app
-```
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/AINetGuard.app
+  open /Applications/AINetGuard.app
+  ```
+
+- **Windows**: Unzip and double-click `ai-netguard-tray-windows-amd64.exe` to run silently in the system tray (opens the local Web Console at `http://127.0.0.1:17899`), or install the CLI to PATH in PowerShell:
+
+  ```powershell
+  .\ai-netguard-windows-amd64.exe install-cli
+  ```
 
 **1.2 Build from source & install CLI**
 
-Requires Xcode on macOS:
+- **macOS** (requires Xcode):
 
-```bash
-git clone https://github.com/Denszh/ai-net-guard.git
-cd ai-net-guard
-./build-app.sh --install
-open ~/Applications/AINetGuard.app
-/Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli
-```
+  ```bash
+  git clone https://github.com/Denszh/ai-net-guard.git
+  cd ai-net-guard
+  ./build-app.sh --install
+  open ~/Applications/AINetGuard.app
+  /Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli
+  ```
+
+- **Windows** (pure Go 1.22+, zero CGO — see [windows/README.md](windows/README.md)):
+
+  ```bash
+  cd ai-net-guard/windows
+  ./build.sh
+  ```
 
 **1.3 Let your AI agent set it up**
 
@@ -151,6 +170,7 @@ Run the built-in self-test suite (43 unit tests) or live snapshot dump directly 
 ## Docs
 
 - Interactive showcase, FAQ & live route simulator: [denszh.github.io/ai-net-guard](https://denszh.github.io/ai-net-guard/)
+- Windows version guide & CLI reference: [windows/README.md](windows/README.md)
 - Architecture & telemetry design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - AI agent operating playbook: [AGENTS.md](AGENTS.md)
 
