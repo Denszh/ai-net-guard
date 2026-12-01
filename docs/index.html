@@ -743,15 +743,39 @@
     }
 
     .app-glyph {
-      width: 32px;
-      height: 32px;
+      width: 34px;
+      height: 34px;
       border-radius: 9px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: transparent;
+      border: none;
+      padding: 0;
+      overflow: visible;
+    }
+
+    .app-glyph img {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      object-fit: contain;
+      display: block;
+      filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.38));
+    }
+
+    .app-glyph.light-squircle {
+      background: rgba(248, 250, 252, 0.96);
+      padding: 4px;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+
+    .app-glyph.light-squircle img {
+      width: 100%;
+      height: 100%;
+      border-radius: 4px;
+      filter: none;
     }
 
     .node-title {
@@ -838,16 +862,24 @@
     }
 
     .proxy-hub-icon {
-      width: 38px;
-      height: 38px;
+      width: 44px;
+      height: 44px;
       margin: 0 auto 9px;
-      border-radius: 11px;
-      background: rgba(20, 184, 166, 0.15);
-      border: 1px solid rgba(94, 234, 212, 0.3);
+      border-radius: 10px;
+      background: transparent;
+      border: none;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: var(--teal-300);
+    }
+
+    .proxy-hub-icon img {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      object-fit: contain;
+      display: block;
+      filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
     }
 
     .proxy-hub-name {
@@ -1979,10 +2011,8 @@
                 <div class="apps-col" id="leftAppsCol">
                   <button type="button" class="node-card" data-app="antigravity">
                     <div class="node-left">
-                      <div class="app-glyph" style="color:#60A5FA;">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M12 3 4 20h4l4-9 4 9h4L12 3z"/>
-                        </svg>
+                      <div class="app-glyph light-squircle">
+                        <img src="./icons/antigravity.png" alt="Antigravity" width="34" height="34" />
                       </div>
                       <div>
                         <div class="node-title">Antigravity</div>
@@ -1994,10 +2024,8 @@
 
                   <button type="button" class="node-card" data-app="claude">
                     <div class="node-left">
-                      <div class="app-glyph" style="color:#5EEAD4;">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <line x1="12" y1="3" x2="12" y2="21"/><line x1="4.2" y1="7.5" x2="19.8" y2="16.5"/><line x1="19.8" y1="7.5" x2="4.2" y2="16.5"/>
-                        </svg>
+                      <div class="app-glyph">
+                        <img src="./icons/claude.png" alt="Claude" width="34" height="34" />
                       </div>
                       <div>
                         <div class="node-title">Claude</div>
@@ -2009,10 +2037,8 @@
 
                   <button type="button" class="node-card" data-app="cursor">
                     <div class="node-left">
-                      <div class="app-glyph" style="color:#A78BFA;">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M12 2 20 7v10l-8 5-8-5V7l8-5z"/><path d="M12 22V12"/><path d="m20 7-8 5-8-5"/>
-                        </svg>
+                      <div class="app-glyph">
+                        <img src="./icons/cursor.png" alt="Cursor" width="34" height="34" />
                       </div>
                       <div>
                         <div class="node-title">Cursor</div>
@@ -2046,10 +2072,7 @@
                 <!-- Center Proxy Node -->
                 <div class="proxy-hub" id="proxyHubCard">
                   <div class="proxy-hub-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
-                      <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>
-                    </svg>
+                    <img src="./icons/shadowrocket.png" alt="Shadowrocket" width="44" height="44" />
                   </div>
                   <div class="proxy-hub-name" id="proxyHubName">Shadowrocket</div>
                   <div class="proxy-hub-meta" id="proxyHubMeta">:1087 · utun7</div>
@@ -2301,23 +2324,38 @@
               <div class="stage-scene active" data-scene="0">
                 <div class="scene-list">
                   <div class="scene-row highlight">
-                    <div>
-                      <div class="node-title">Claude Desktop</div>
-                      <div class="node-sub" data-zh="已锁定 Shadowrocket :1087 · 203.0.113.88" data-en="Locked via :1087 · 203.0.113.88">已锁定 Shadowrocket :1087 · 203.0.113.88</div>
+                    <div class="node-left">
+                      <div class="app-glyph" style="width:28px;height:28px;">
+                        <img src="./icons/claude.png" alt="Claude" style="width:28px;height:28px;border-radius:7px;" />
+                      </div>
+                      <div>
+                        <div class="node-title">Claude Desktop</div>
+                        <div class="node-sub" data-zh="已锁定 Shadowrocket :1087 · 203.0.113.88" data-en="Locked via :1087 · 203.0.113.88">已锁定 Shadowrocket :1087 · 203.0.113.88</div>
+                      </div>
                     </div>
                     <span class="scene-tag">JP / NRT · 42ms</span>
                   </div>
                   <div class="scene-row">
-                    <div>
-                      <div class="node-title">Antigravity</div>
-                      <div class="node-sub" data-zh="已锁定 utun7 虚拟网卡 · 198.51.100.42" data-en="Locked via utun7 · 198.51.100.42">已锁定 utun7 虚拟网卡 · 198.51.100.42</div>
+                    <div class="node-left">
+                      <div class="app-glyph light-squircle" style="width:28px;height:28px;">
+                        <img src="./icons/antigravity.png" alt="Antigravity" style="border-radius:4px;" />
+                      </div>
+                      <div>
+                        <div class="node-title">Antigravity</div>
+                        <div class="node-sub" data-zh="已锁定 utun7 虚拟网卡 · 198.51.100.42" data-en="Locked via utun7 · 198.51.100.42">已锁定 utun7 虚拟网卡 · 198.51.100.42</div>
+                      </div>
                     </div>
                     <span class="scene-tag">US / SEA · 48ms</span>
                   </div>
                   <div class="scene-row">
-                    <div>
-                      <div class="node-title">Cursor</div>
-                      <div class="node-sub" data-zh="已锁定 :1087 · 192.0.2.64" data-en="Locked via :1087 · 192.0.2.64">已锁定 :1087 · 192.0.2.64</div>
+                    <div class="node-left">
+                      <div class="app-glyph" style="width:28px;height:28px;">
+                        <img src="./icons/cursor.png" alt="Cursor" style="width:28px;height:28px;border-radius:7px;" />
+                      </div>
+                      <div>
+                        <div class="node-title">Cursor</div>
+                        <div class="node-sub" data-zh="已锁定 :1087 · 192.0.2.64" data-en="Locked via :1087 · 192.0.2.64">已锁定 :1087 · 192.0.2.64</div>
+                      </div>
                     </div>
                     <span class="scene-tag">SG / SIN · 61ms</span>
                   </div>
