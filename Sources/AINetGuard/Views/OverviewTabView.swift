@@ -327,22 +327,6 @@ struct OverviewTabView: View {
 
                 KillSwitchPauseControl(engine: engine)
 
-                if probe?.ip != nil {
-                    Button {
-                        engine.lockCurrentExitAsBaseline()
-                    } label: {
-                        Text(hasBaseline ? "换固定IP" : "固定IP")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 3)
-                            .liquidGlassPill()
-                            .foregroundStyle(palette.textPrimary)
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("记住当前出口 IP，一旦代理切节点或 IP 突然变动就自动告警/拦截")
-                }
-
                 Toggle("", isOn: Binding(
                     get: { engine.settings.killSwitchEnabled },
                     set: { val in
@@ -637,10 +621,12 @@ struct SecurityHealthStrip: View {
                 label: compact ? "断网防漏" : "断网防直连",
                 state: engine.isKillSwitchEffectivelyActive ? .ok : (engine.isKillSwitchPaused ? .paused : .off)
             )
-            checkPill(
-                label: compact ? "固定IP" : "固定出口 IP",
-                state: baselineOk.map { $0 ? .ok : .alert } ?? .off
-            )
+            if let baselineOk {
+                checkPill(
+                    label: compact ? "出口基准" : "基准校验",
+                    state: baselineOk ? .ok : .alert
+                )
+            }
             checkPill(
                 label: compact ? "WebRTC" : "WebRTC 防漏",
                 state: webRTCBadgeState.state

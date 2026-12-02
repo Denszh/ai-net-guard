@@ -16,11 +16,12 @@ struct ToolsTabView: View {
     let onJumpToLeakSessions: () -> Void
 
     @State private var subTab: ToolsSubTab = .audit
-    @State private var ruleFormat: RuleClientFormat = .shadowrocket
+    @State private var ruleFormat: RuleClientFormat = RuleGenerator.detectedClientFormat()
     @State private var policyName: String = "PROXY"
     @State private var splitPoliciesByService: Bool = false
     @State private var servicePolicies: [RuleServiceGroup: String] = [:]
     @State private var selectedServices: Set<RuleServiceGroup> = [.claude, .openai, .cursor]
+    @State private var includeCustomApps: Bool = true
     @State private var ruleFeedback: String? = nil
     @State private var auditFeedback: String? = nil
     @State private var showApplyGuide: Bool = false
@@ -266,11 +267,13 @@ struct ToolsTabView: View {
 
     private var rulesView: some View {
         let activeOverrides = splitPoliciesByService ? servicePolicies : [:]
+        let customSpecs = includeCustomApps ? RuleGenerator.customApps(from: engine.settings, fallbackPolicy: policyName) : []
         let generated = RuleGenerator.generate(
             format: ruleFormat,
             services: selectedServices,
             policyName: policyName,
-            perServicePolicies: activeOverrides
+            perServicePolicies: activeOverrides,
+            customApps: customSpecs
         )
         let guide = RuleGenerator.guide(for: ruleFormat)
         let clientApp = RuleGenerator.detectedClientApp(for: ruleFormat)
@@ -385,6 +388,42 @@ struct ToolsTabView: View {
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                let configuredCustomApps = RuleGenerator.customApps(from: engine.settings, fallbackPolicy: policyName)
+                if !configuredCustomApps.isEmpty {
+                    HStack(spacing: 5) {
+                        Button {
+                            includeCustomApps.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: includeCustomApps ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 10))
+                                Text("含自定义应用 (\(configuredCustomApps.count))")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(includeCustomApps ? palette.tunnel.opacity(0.18) : palette.pillBg)
+                            .foregroundStyle(includeCustomApps ? palette.tunnel : palette.textSecondary)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(configuredCustomApps, id: \.appName) { item in
+                                    Text("\(item.appName) → \(item.policy)")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2.5)
+                                        .background(palette.pillBg)
+                                        .foregroundStyle(palette.textSecondary)
+                                        .clipShape(Capsule())
+                                }
+                            }
                         }
                     }
                 }

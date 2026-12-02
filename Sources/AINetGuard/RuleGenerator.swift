@@ -8,12 +8,62 @@ enum RuleGenerator {
         let quicDomains: [String]
     }
 
+    struct CustomAppRuleSpec: Hashable {
+        let appName: String
+        let policy: String
+        let domains: [String]
+        let processNames: [String]
+    }
+
     struct ResolvedServiceRules {
         let service: RuleServiceGroup
         let policy: String
         let exactDomains: [String]
         let domainSuffixes: [String]
         let cidrs: [String]
+    }
+
+    struct ResolvedCustomAppRules {
+        let appName: String
+        let policy: String
+        let domainSuffixes: [String]
+        let processNames: [String]
+    }
+
+    static func customApps(from settings: AppSettings, fallbackPolicy: String? = nil) -> [CustomAppRuleSpec] {
+        let fallback = (fallbackPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var specs: [CustomAppRuleSpec] = []
+        for app in settings.monitoredApps where app.enabled {
+            let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPol = pol.isEmpty ? fallback : pol
+            let explicitDomains = app.customRuleDomains
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+
+            if app.builtInRuleServiceGroup != nil {
+                guard !explicitDomains.isEmpty, !resolvedPol.isEmpty else { continue }
+                specs.append(CustomAppRuleSpec(
+                    appName: app.name,
+                    policy: resolvedPol,
+                    domains: explicitDomains,
+                    processNames: []
+                ))
+                continue
+            }
+
+            guard !pol.isEmpty || !explicitDomains.isEmpty else { continue }
+            let effectivePolicy = resolvedPol.isEmpty ? "PROXY" : resolvedPol
+            let domains = explicitDomains.isEmpty
+                ? MonitoredAppConfig.suggestedRuleDomains(forAppName: app.name, id: app.id)
+                : explicitDomains
+            specs.append(CustomAppRuleSpec(
+                appName: app.name,
+                policy: effectivePolicy,
+                domains: domains,
+                processNames: app.inferredProcessNames
+            ))
+        }
+        return specs
     }
 
     private static func spec(for service: RuleServiceGroup) -> ServiceRuleSpec {
@@ -72,7 +122,8 @@ enum RuleGenerator {
         format: RuleClientFormat,
         services: Set<RuleServiceGroup>,
         policyName: String,
-        perServicePolicies: [RuleServiceGroup: String] = [:]
+        perServicePolicies: [RuleServiceGroup: String] = [:],
+        customApps: [CustomAppRuleSpec] = []
     ) -> String {
         let defaultPolicy = policyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "PROXY"
@@ -82,6 +133,7 @@ enum RuleGenerator {
         var seenExact = Set<String>()
         var seenDomain = Set<String>()
         var seenCidr = Set<String>()
+        var seenProc = Set<String>()
         var quicDomains: [String] = []
         var grouped: [ResolvedServiceRules] = []
 
@@ -107,6 +159,26 @@ enum RuleGenerator {
             }
         }
 
+        var resolvedCustomApps: [ResolvedCustomAppRules] = []
+        for custom in customApps {
+            let pol = custom.policy.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePolicy = pol.isEmpty ? defaultPolicy : pol
+            let dom = custom.domains
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty && seenDomain.insert($0).inserted }
+            let procs = custom.processNames
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seenProc.insert($0.lowercased()).inserted }
+            if !dom.isEmpty || !procs.isEmpty {
+                resolvedCustomApps.append(ResolvedCustomAppRules(
+                    appName: custom.appName,
+                    policy: effectivePolicy,
+                    domainSuffixes: dom,
+                    processNames: procs
+                ))
+            }
+        }
+
         switch format {
         case .shadowrocket:
             return renderSectionedRules(
@@ -117,7 +189,9 @@ enum RuleGenerator {
                     "[Rule]"
                 ],
                 quicLines: quicDomains.map { "AND,((PROTOCOL,UDP),(DEST-PORT,443),(DOMAIN-SUFFIX,\($0))),REJECT" },
-                grouped: grouped
+                grouped: grouped,
+                customApps: resolvedCustomApps,
+                supportsProcessRules: false
             )
 
         case .surge:
@@ -129,7 +203,9 @@ enum RuleGenerator {
                     "[Rule]"
                 ],
                 quicLines: quicDomains.map { "AND,((PROTOCOL,UDP),(DEST-PORT,443),(DOMAIN-SUFFIX,\($0))),REJECT" },
-                grouped: grouped
+                grouped: grouped,
+                customApps: resolvedCustomApps,
+                supportsProcessRules: true
             )
 
         case .loon:
@@ -141,7 +217,9 @@ enum RuleGenerator {
                     "[Rule]"
                 ],
                 quicLines: quicDomains.map { "AND,((PROTOCOL,UDP),(DEST-PORT,443),(DOMAIN-SUFFIX,\($0))),REJECT" },
-                grouped: grouped
+                grouped: grouped,
+                customApps: resolvedCustomApps,
+                supportsProcessRules: true
             )
 
         case .surfboard:
@@ -151,7 +229,9 @@ enum RuleGenerator {
                     "[Rule]"
                 ],
                 quicLines: quicDomains.map { "AND,((PROTOCOL,UDP),(DEST-PORT,443),(DOMAIN-SUFFIX,\($0))),REJECT" },
-                grouped: grouped
+                grouped: grouped,
+                customApps: resolvedCustomApps,
+                supportsProcessRules: true
             )
 
         case .clash:
@@ -177,6 +257,15 @@ enum RuleGenerator {
                     lines.append("  - IP-CIDR,\(c),\(item.policy),no-resolve")
                 }
             }
+            for custom in resolvedCustomApps {
+                lines.append("  # 自定义应用: \(custom.appName) → \(custom.policy)")
+                for p in custom.processNames {
+                    lines.append("  - PROCESS-NAME,\(p),\(custom.policy)")
+                }
+                for d in custom.domainSuffixes {
+                    lines.append("  - DOMAIN-SUFFIX,\(d),\(custom.policy)")
+                }
+            }
             return lines.joined(separator: "\n")
 
         case .quantumultX:
@@ -195,6 +284,16 @@ enum RuleGenerator {
                     lines.append("ip-cidr, \(c), \(item.policy)")
                 }
             }
+            for custom in resolvedCustomApps {
+                lines.append("# 自定义应用: \(custom.appName) → \(custom.policy)")
+                if custom.domainSuffixes.isEmpty {
+                    lines.append("# Quantumult X 需按域名匹配，请为 \(custom.appName) 补充 customRuleDomains")
+                } else {
+                    for d in custom.domainSuffixes {
+                        lines.append("host-suffix, \(d), \(custom.policy)")
+                    }
+                }
+            }
             return lines.joined(separator: "\n")
 
         case .singBox:
@@ -211,6 +310,7 @@ enum RuleGenerator {
             var exactByPolicy: [String: [String]] = [:]
             var suffixByPolicy: [String: [String]] = [:]
             var cidrByPolicy: [String: [String]] = [:]
+            var procByPolicy: [String: [String]] = [:]
 
             for item in grouped {
                 if !orderedPolicies.contains(item.policy) {
@@ -220,9 +320,17 @@ enum RuleGenerator {
                 suffixByPolicy[item.policy, default: []].append(contentsOf: item.domainSuffixes)
                 cidrByPolicy[item.policy, default: []].append(contentsOf: item.cidrs)
             }
+            for custom in resolvedCustomApps {
+                if !orderedPolicies.contains(custom.policy) {
+                    orderedPolicies.append(custom.policy)
+                }
+                suffixByPolicy[custom.policy, default: []].append(contentsOf: custom.domainSuffixes)
+                procByPolicy[custom.policy, default: []].append(contentsOf: custom.processNames)
+            }
 
             for pol in orderedPolicies {
                 var ruleObj: [String: Any] = ["outbound": pol]
+                if let procs = procByPolicy[pol], !procs.isEmpty { ruleObj["process_name"] = procs }
                 if let ex = exactByPolicy[pol], !ex.isEmpty { ruleObj["domain"] = ex }
                 if let suf = suffixByPolicy[pol], !suf.isEmpty { ruleObj["domain_suffix"] = suf }
                 if let cid = cidrByPolicy[pol], !cid.isEmpty { ruleObj["ip_cidr"] = cid }
@@ -245,7 +353,9 @@ enum RuleGenerator {
     private static func renderSectionedRules(
         header: [String],
         quicLines: [String],
-        grouped: [ResolvedServiceRules]
+        grouped: [ResolvedServiceRules],
+        customApps: [ResolvedCustomAppRules] = [],
+        supportsProcessRules: Bool = false
     ) -> String {
         var lines = header
         if !quicLines.isEmpty {
@@ -264,6 +374,19 @@ enum RuleGenerator {
             }
             for c in item.cidrs {
                 lines.append("IP-CIDR,\(c),\(item.policy),no-resolve")
+            }
+        }
+        for custom in customApps {
+            lines.append("# 自定义应用: \(custom.appName) → \(custom.policy)")
+            if supportsProcessRules {
+                for p in custom.processNames {
+                    lines.append("PROCESS-NAME,\(p),\(custom.policy)")
+                }
+            } else if custom.domainSuffixes.isEmpty {
+                lines.append("# 此客户端需按域名分流，请为 \(custom.appName) 补充规则域名")
+            }
+            for d in custom.domainSuffixes {
+                lines.append("DOMAIN-SUFFIX,\(d),\(custom.policy)")
             }
         }
         return lines.joined(separator: "\n")
@@ -393,6 +516,32 @@ enum RuleGenerator {
             return (name, path)
         }
         return nil
+    }
+
+    static func detectedClientFormat(proxySource: String = "") -> RuleClientFormat {
+        let candidateName = !proxySource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? proxySource
+            : (detectedAnyProxyApp()?.name ?? "")
+        let n = candidateName.lowercased()
+        if n.contains("clash") || n.contains("flclash") || n.contains("stash") || n.contains("mihomo") { return .clash }
+        if n.contains("surge") { return .surge }
+        if n.contains("quantumult") || n.contains("quanx") { return .quantumultX }
+        if n.contains("loon") { return .loon }
+        if n.contains("surfboard") { return .surfboard }
+        if n.contains("sing-box") || n.contains("singbox") || n.contains("hiddify") || n.contains("v2ray") { return .singBox }
+        return .shadowrocket
+    }
+
+    static func cliFormatArg(_ format: RuleClientFormat) -> String {
+        switch format {
+        case .shadowrocket: return "shadowrocket"
+        case .clash: return "clash"
+        case .surge: return "surge"
+        case .quantumultX: return "quantumultx"
+        case .loon: return "loon"
+        case .surfboard: return "surfboard"
+        case .singBox: return "singbox"
+        }
     }
 
     static func detectedAnyProxyApp() -> (name: String, path: String)? {

@@ -6,6 +6,7 @@
 
 <p>
   <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
   <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
   <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.2-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
@@ -45,7 +46,8 @@ Pick whichever fits your workflow.
 
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
 <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 build" /></a>
 <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 build" /></a>
 
@@ -69,7 +71,8 @@ Pick whichever fits your workflow.
   ```bash
   git clone https://github.com/Denszh/ai-net-guard.git
   cd ai-net-guard
-  ./build-app.sh --install
+  ./build-app.sh --install             # Apple Silicon / current Mac
+  ./build-app.sh --package-all         # Package both arm64 & Intel x64 .zip
   open ~/Applications/AINetGuard.app
   /Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli
   ```

@@ -7,6 +7,7 @@ enum MCPServer {
     static let instructions =
         "AI NetGuard monitors local AI client egress, proxy/VPN tunnels, and Kill Switch protection on macOS. " +
         "For first-time Claude onboarding, call setup_claude_guard(dry_run: true) first to verify whether the current exit IP is a clean static residential/ISP IP in a supported region, confirm the node name and per-app split requirements with the user, then apply setup_claude_guard(dry_run: false). " +
+        "To add or route any custom app (e.g. Google Chrome -> US-Node), call manage_app(action: \"route\", app: ..., policy: ..., countries: ...) and then generate_proxy_rules(include_custom_apps: true) in one workflow. " +
         "Set probe_exit: false on get_network_status or run_health_audit for instant local socket inspection without outbound probe latency. " +
         "Mutating calls via apply_fix or setup_claude_guard automatically snapshot previous configs under ~/Library/Application Support/AINetGuard/backups/ and hot-reload the running menu bar app within 3 seconds; " +
         "call undo_last_fix at any time to revert the most recent configuration change."
@@ -230,9 +231,46 @@ enum MCPServer {
                             "type": "object",
                             "description": "Optional per-service policy overrides, e.g. {\"claude\":\"JP-ISP\",\"gemini\":\"US-Node\"}."
                         ],
+                        "include_custom_apps": [
+                            "type": "boolean",
+                            "description": "Whether to automatically include enabled custom monitored apps that have custom_policy or custom_rule_domains configured (default: true)."
+                        ],
                         "export_path": ["type": "string", "description": "Optional file path to save generated rules."]
                     ],
                     "required": ["format"]
+                ]
+            ],
+            [
+                "name": "manage_app",
+                "title": "AI NetGuard — Add or Route Any App",
+                "description": "One-shot tool for AI agents to list, add/update, or remove ANY monitored app (e.g. Google Chrome, Notion, Gemini CLI) with dedicated node policy, country geo-fence, rule domains, optional proxy port, and Kill Switch. Automatically finds matching .app bundles in /Applications, seeds common domains, creates a backup (reversible via undo_last_fix), and hot-reloads the menu bar app within 3 seconds.",
+                "annotations": [
+                    "title": "AI NetGuard — Add or Route Any App",
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                ],
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": [
+                            "type": "string",
+                            "enum": ["list", "route", "remove"],
+                            "description": "list: return all monitored apps; route: add or update app routing/geo-fence/Kill Switch in one step; remove: remove a non-Claude app."
+                        ],
+                        "app": ["type": "string", "description": "App name, bundle path, or id (e.g. 'Google Chrome', 'Perplexity', 'gemini'). Required for route/remove."],
+                        "policy": ["type": "string", "description": "Proxy node or policy group name for this app (e.g. 'US-Node')."],
+                        "countries": ["type": "string", "description": "Allowed or blocked ISO country code(s), e.g. 'US' or '!CN'."],
+                        "domains": ["type": "string", "description": "Comma-separated domain suffixes for proxy rules (auto-populated for common apps if omitted)."],
+                        "pattern": ["type": "string", "description": "Optional comma-separated process keywords for CLI/background apps."],
+                        "bundle_path": ["type": "string", "description": "Optional explicit .app bundle path."],
+                        "host": ["type": "string", "description": "Optional dedicated proxy host (default: 127.0.0.1 when port > 0)."],
+                        "port": ["type": "integer", "description": "Optional dedicated local proxy port (>0 to bind separate port; 0 to follow global proxy)."],
+                        "ip_lock": ["type": "boolean", "description": "Freeze on same-country exit IP change (default false for non-Claude apps)."],
+                        "kill_switch": ["type": "boolean", "description": "Protect this app with Kill Switch (default true when adding/routing)."]
+                    ],
+                    "required": ["action"]
                 ]
             ],
             [
@@ -480,6 +518,9 @@ enum MCPServer {
             if let out = exportPath, !out.isEmpty {
                 args += ["--out", out]
             }
+            if (arguments["include_custom_apps"] as? Bool) ?? true {
+                args.append("--include-apps")
+            }
             let res = CLIRunner.runRulesCommand(args: args)
             let structured: [String: Any] = [
                 "format": fmt,
@@ -492,6 +533,65 @@ enum MCPServer {
                 structuredContent: structured,
                 isError: res.exitCode != 0
             )
+
+        case "manage_app":
+            guard let action = arguments["action"] as? String else {
+                return ToolOutcome(markdown: "Missing required `action` argument.", structuredContent: nil, isError: true)
+            }
+            switch action {
+            case "list":
+                let settings = ConfigStore.load()
+                let apps = settings.monitoredApps.map(CLIRunner.appDictionary)
+                let lines = settings.monitoredApps.map { app in
+                    "- **\(app.name)** (`\(app.id)`): enabled=\(app.enabled), countries=`\(app.expectedCountries.isEmpty ? "-" : app.expectedCountries)`, policy=`\(app.customPolicyName.isEmpty ? "-" : app.customPolicyName)`, port=\(app.customProxyPort)"
+                }
+                return ToolOutcome(
+                    markdown: "### Monitored Apps (\(apps.count))\n\n" + lines.joined(separator: "\n"),
+                    structuredContent: ["apps": apps],
+                    isError: false
+                )
+            case "route":
+                guard let appQuery = arguments["app"] as? String, !appQuery.isEmpty else {
+                    return ToolOutcome(markdown: "`manage_app(action: \"route\")` requires `app`.", structuredContent: nil, isError: true)
+                }
+                let domains = (arguments["domains"] as? String).map {
+                    $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+                let patterns = (arguments["pattern"] as? String).map {
+                    $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                }
+                let outcome = CLIRunner.upsertMonitoredApp(CLIRunner.AppRouteRequest(
+                    appQuery: appQuery,
+                    bundlePath: arguments["bundle_path"] as? String,
+                    processPatterns: patterns,
+                    policy: arguments["policy"] as? String,
+                    countries: arguments["countries"] as? String,
+                    domains: domains,
+                    proxyHost: arguments["host"] as? String,
+                    proxyPort: arguments["port"] as? Int,
+                    ipLock: arguments["ip_lock"] as? Bool,
+                    killSwitch: arguments["kill_switch"] as? Bool
+                ))
+                return ToolOutcome(
+                    markdown: outcome.exitCode == 0
+                        ? "**App routed:** \(outcome.message)\n\n_Backup created; call `undo_last_fix` to revert. Next, call `generate_proxy_rules` to get updated rules for the proxy client._"
+                        : "**Failed:** \(outcome.message)",
+                    structuredContent: outcome.structured,
+                    isError: outcome.exitCode != 0
+                )
+            case "remove":
+                guard let appQuery = arguments["app"] as? String, !appQuery.isEmpty else {
+                    return ToolOutcome(markdown: "`manage_app(action: \"remove\")` requires `app`.", structuredContent: nil, isError: true)
+                }
+                let outcome = CLIRunner.removeMonitoredApp(appQuery: appQuery)
+                return ToolOutcome(
+                    markdown: outcome.message,
+                    structuredContent: outcome.structured,
+                    isError: outcome.exitCode != 0
+                )
+            default:
+                return ToolOutcome(markdown: "Unknown `manage_app` action: `\(action)`", structuredContent: nil, isError: true)
+            }
 
         case "run_kill_switch_dry_run":
             let res = CLIRunner.dryRunOutput(asJSON: true, style: .plain())

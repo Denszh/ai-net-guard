@@ -61,15 +61,19 @@ ai-netguard mcp install --client claude   # 可选: cursor | antigravity
 - 锁定当前静态出口 IP 与国家基准
 - 死绑 `~/.claude/settings.json` 本地代理环境变量（自动保留内网 `NO_PROXY`）
 
-### 第 4 步：按需为其他应用配分流（示例）
+### 第 4 步：按需为其他应用或新增应用配分流（一步完成）
 ```bash
-# 例：让 Antigravity 在规则中分流到美国策略组，且允许同地区/跨节点换 IP 不冻结
+# 例 1：一步新增任意应用（如 Google Chrome）并分流到美国节点（自动匹配 .app + 预填常见域名 + 开启断网锁）
+ai-netguard app route --app "Google Chrome" --policy "US-Node" --countries US
+
+# 例 2：让已有应用（如 Antigravity）走不同节点，且允许同地区/跨节点换 IP 不冻结
 ai-netguard fix ip-lock --app antigravity --off
 ai-netguard fix app-proxy --app antigravity --clear --policy "US-Node"
 
-# 生成防风控分流规则（支持 shadowrocket | clash | surge | quantumultx | loon | surfboard | singbox）
-ai-netguard rules --format clash --policy "<Claude节点名>" --services claude,openai,cursor,gemini --service-policy "claude=<Claude节点名>,gemini=US-Node"
+# 生成防风控分流规则（--include-apps 会自动带上所有自定义应用与域名/PROCESS-NAME 规则）
+ai-netguard rules --format clash --policy "<Claude节点名>" --services claude,openai,cursor,gemini --service-policy "claude=<Claude节点名>,gemini=US-Node" --include-apps
 ```
+> 若已接入 MCP，可直接调用 `manage_app(action: "route", app: "Google Chrome", policy: "US-Node", countries: "US")` 与 `generate_proxy_rules`，无需让用户手动操作 UI；若客户端为 Clash/FlClash/Surge/sing-box，Agent 可直接协助写入并重载规则配置。
 > 注意：若用户客户端为 **Shadowrocket**，其 macOS 沙盒版无模块文件本地导入按钮，请提示用户复制纯文本并在「配置 → 模块 → + → 编辑纯文本」或主 `.conf` 的 `[Rule]` 顶部粘贴开启。
 
 ### 第 5 步：复检验证

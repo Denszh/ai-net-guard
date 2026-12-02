@@ -302,12 +302,81 @@ enum AgentPromptBuilder {
             lines.append("\"\(exe)\" install-cli")
         }
         let targetFile = exportedPath ?? "~/Downloads/ai-netguard-\(formatArg).\(format.fileExtension)"
-        lines.append("\(cmd) rules --format \(formatArg) --policy \"\(policy)\" --services \(serviceSlugs) --out \"\(targetFile)\"")
+        lines.append("\(cmd) rules --format \(formatArg) --policy \"\(policy)\" --services \(serviceSlugs) --include-apps --out \"\(targetFile)\"")
         lines.append(contentsOf: ["```", "", "客户端生效步骤："])
         for (idx, step) in guide.steps.enumerated() {
             lines.append("\(idx + 1). \(step)")
         }
         lines.append("完成后请运行 `\(cmd) audit` 验证是否已消除直连泄漏。")
+        return lines.joined(separator: "\n")
+    }
+
+    static func customAppRoutePrompt(
+        appName: String,
+        bundlePath: String? = nil,
+        policyName: String = "",
+        countries: String = "",
+        domains: [String] = [],
+        port: Int = 0,
+        health: TunnelHealth
+    ) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let cleanApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "<应用名>" : appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPolicy = policyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCountries = countries.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanDomains = domains.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let effectiveDomains = cleanDomains.isEmpty
+            ? MonitoredAppConfig.suggestedRuleDomains(forAppName: cleanApp)
+            : cleanDomains
+        let detectedClient = RuleGenerator.detectedAnyProxyApp()
+        let suggestedFormat = RuleGenerator.cliFormatArg(
+            RuleGenerator.detectedClientFormat(proxySource: detectedClient?.name ?? health.detectedProxySource)
+        )
+
+        var routeCmd = "\(cmd) app route --app \"\(cleanApp)\""
+        if let bundlePath, !bundlePath.isEmpty {
+            routeCmd += " --bundle \"\(bundlePath)\""
+        }
+        routeCmd += " --policy \"\(cleanPolicy.isEmpty ? "<你的目标节点名>" : cleanPolicy)\""
+        if !cleanCountries.isEmpty {
+            routeCmd += " --countries \(cleanCountries)"
+        }
+        if !effectiveDomains.isEmpty {
+            routeCmd += " --domains \"\(effectiveDomains.joined(separator: ","))\""
+        }
+        if port > 0 {
+            routeCmd += " --port \(port)"
+        }
+
+        var lines: [String] = []
+        lines.append("请作为我的 macOS 网络配置助手，帮我全自动把【\(cleanApp)】接入 AI NetGuard 并分流到\(cleanCountries.isEmpty ? "指定" : " \(cleanCountries) ")节点，尽量不要让我手动改配置：")
+        lines.append("")
+        lines.append("当前本机代理：\(detectedClient?.name ?? health.detectedProxySource)（\(health.detectedProxyHost):\(health.detectedProxyPort)，\(health.proxyPortOpen ? "在线" : "离线")）。")
+        lines.append("")
+        lines.append("【第 1 步：确认或自动探测节点名（若我未指定）】")
+        if cleanPolicy.isEmpty {
+            lines.append("- 我尚未填写具体节点名。请先检查本机代理客户端配置（或问我一句确认）找出合适的\(cleanCountries.isEmpty ? "目标" : " \(cleanCountries) ")节点/策略组名称。")
+        } else {
+            lines.append("- 目标节点/策略组名已指定为：`\(cleanPolicy)`。")
+        }
+        lines.append("")
+        lines.append("【第 2 步：一步写入 AI NetGuard 监控与分流规则（CLI 或 MCP `manage_app`）】")
+        lines.append("```bash")
+        if !isCLIInstalled() {
+            lines.append("\"\(exe)\" install-cli")
+        }
+        lines.append("# 如果已接入 MCP，可直接调用 manage_app(action: \"route\", app: \"\(cleanApp)\", ...)")
+        lines.append(routeCmd)
+        lines.append("```")
+        lines.append("")
+        lines.append("【第 3 步：生成并自动应用代理客户端分流规则】")
+        lines.append("```bash")
+        lines.append("\(cmd) rules --format \(suggestedFormat) --include-apps")
+        lines.append("```")
+        lines.append("- 若本机为 Clash / FlClash / Mihomo / Surge / sing-box 等支持配置文件直写或覆写的客户端，请直接帮我把上述规则追加/覆写到对应配置文件顶部并重载生效；")
+        lines.append("- 若本机为 Shadowrocket 沙盒版（无本地导入接口），请直接把最终可粘贴的 `[Rule]` / 模块文本发给我并提示粘贴位置。")
+        lines.append("- 完成后运行 `\(cmd) audit` 确认无直连泄漏且配置生效（修改前均已自动备份，不满意可 `\(cmd) fix undo` 还原）。")
         return lines.joined(separator: "\n")
     }
 }

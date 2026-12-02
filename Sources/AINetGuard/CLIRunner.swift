@@ -21,7 +21,7 @@ enum CLIRunner {
         "help", "-h", "--help",
         "version", "-v", "--version",
         "tui", "watch",
-        "setup", "status", "audit", "fix", "rules", "dry-run", "update",
+        "setup", "status", "audit", "fix", "app", "rules", "dry-run", "update",
         "install-cli", "mcp-config", "mcp",
         "--self-test", "--dump-snapshot"
     ]
@@ -124,6 +124,10 @@ enum CLIRunner {
             return res.exitCode
         case "setup":
             let res = runSetupCommand(args: subArgs, style: style)
+            print(res.output)
+            return res.exitCode
+        case "app":
+            let res = runAppCommand(args: subArgs, style: style)
             print(res.output)
             return res.exitCode
         case "rules":
@@ -1387,6 +1391,321 @@ enum CLIRunner {
         }
     }
 
+    // MARK: - App Management & One-Step Per-App Routing
+
+    struct AppRouteRequest {
+        let appQuery: String
+        var bundlePath: String? = nil
+        var processPatterns: [String]? = nil
+        var policy: String? = nil
+        var countries: String? = nil
+        var ipPrefix: String? = nil
+        var domains: [String]? = nil
+        var proxyHost: String? = nil
+        var proxyPort: Int? = nil
+        var ipLock: Bool? = nil
+        var killSwitch: Bool? = nil
+        var requireExplicitProxy: Bool? = nil
+        var probeURL: String? = nil
+    }
+
+    struct AppMutationOutcome {
+        let exitCode: Int32
+        let message: String
+        let structured: [String: Any]
+    }
+
+    static func appDictionary(_ app: MonitoredAppConfig) -> [String: Any] {
+        [
+            "id": app.id,
+            "name": app.name,
+            "bundlePath": app.bundlePath ?? "",
+            "processPatterns": app.processPatterns,
+            "enabled": app.enabled,
+            "protectWithKillSwitch": app.protectWithKillSwitch,
+            "freezeOnExitIPChange": app.freezeOnExitIPChange,
+            "requireExplicitProxy": app.requireExplicitProxy,
+            "expectedCountries": app.expectedCountries,
+            "expectedIPPrefix": app.expectedIPPrefix,
+            "customPolicyName": app.customPolicyName,
+            "customRuleDomains": app.customRuleDomains,
+            "customProxyHost": app.customProxyHost,
+            "customProxyPort": app.customProxyPort,
+            "probeURL": app.probeURL
+        ]
+    }
+
+    private static func findMatchingInstalledApp(query: String, installed: [InstalledAppInfo]) -> InstalledAppInfo? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return nil }
+        if let exact = installed.first(where: { $0.name.lowercased() == q || $0.bundlePath.lowercased() == q }) {
+            return exact
+        }
+        if let prefix = installed.first(where: { $0.name.lowercased().hasPrefix(q) }) {
+            return prefix
+        }
+        return installed.first(where: { $0.name.lowercased().contains(q) })
+    }
+
+    private static func findMonitoredAppIndex(query: String, in apps: [MonitoredAppConfig]) -> Int? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return nil }
+        if let exact = apps.firstIndex(where: {
+            $0.id.lowercased() == q
+                || $0.name.lowercased() == q
+                || ($0.bundlePath?.lowercased() == q)
+        }) {
+            return exact
+        }
+        return apps.firstIndex(where: {
+            $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q)
+        })
+    }
+
+    static func upsertMonitoredApp(
+        _ req: AppRouteRequest,
+        installedApps: [InstalledAppInfo] = ConfigStore.scanInstalledApplications(),
+        saveChanges: Bool = true
+    ) -> AppMutationOutcome {
+        let trimmedQuery = req.appQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty else {
+            return AppMutationOutcome(exitCode: 1, message: "必须提供应用名或 ID（--app）", structured: ["success": false, "error": "missing app"])
+        }
+
+        var settings = ConfigStore.load()
+        if saveChanges {
+            _ = ConfigBackup.snapshot(reason: "app route \(trimmedQuery)", paths: [ConfigStore.configURL])
+        }
+
+        let created: Bool
+        let targetIdx: Int
+        if let existingIdx = findMonitoredAppIndex(query: trimmedQuery, in: settings.monitoredApps) {
+            created = false
+            targetIdx = existingIdx
+            settings.monitoredApps[targetIdx].enabled = true
+        } else {
+            created = true
+            let matchedBundle = req.bundlePath.flatMap { $0.isEmpty ? nil : $0 }
+                ?? findMatchingInstalledApp(query: trimmedQuery, installed: installedApps)?.bundlePath
+            let matchedInfo = matchedBundle.map { path in
+                InstalledAppInfo(
+                    name: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
+                    bundlePath: path
+                )
+            }
+            let displayName = matchedInfo?.name ?? trimmedQuery
+            let existingIds = Set(settings.monitoredApps.map(\.id))
+            let newId = MonitoredAppConfig.inferAppId(from: displayName, existingIds: existingIds)
+            let patterns: [String] = {
+                if let p = req.processPatterns, !p.isEmpty { return p }
+                if let bp = matchedBundle { return [bp] }
+                return [trimmedQuery]
+            }()
+            let suggestedDomains = MonitoredAppConfig.suggestedRuleDomains(forAppName: displayName, id: newId)
+            let newApp = MonitoredAppConfig(
+                id: newId,
+                name: displayName,
+                bundlePath: matchedBundle,
+                processPatterns: patterns,
+                enabled: true,
+                isPriority: false,
+                requireExplicitProxy: false,
+                protectWithKillSwitch: true,
+                freezeOnExitIPChange: false,
+                iconSymbol: matchedBundle != nil ? "app.badge.checkmark" : "terminal",
+                probeURL: MonitoredAppConfig.defaultProbeURL(for: newId),
+                customRuleDomains: suggestedDomains
+            )
+            settings.monitoredApps.append(newApp)
+            targetIdx = settings.monitoredApps.count - 1
+        }
+
+        if let bp = req.bundlePath, !bp.isEmpty {
+            settings.monitoredApps[targetIdx].bundlePath = bp
+            if !settings.monitoredApps[targetIdx].processPatterns.contains(bp) {
+                settings.monitoredApps[targetIdx].processPatterns.insert(bp, at: 0)
+            }
+        }
+        if let pats = req.processPatterns, !pats.isEmpty {
+            settings.monitoredApps[targetIdx].processPatterns = pats
+        }
+        if let pol = req.policy {
+            settings.monitoredApps[targetIdx].customPolicyName = pol.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let c = req.countries {
+            settings.monitoredApps[targetIdx].expectedCountries = c.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }
+        if let p = req.ipPrefix {
+            settings.monitoredApps[targetIdx].expectedIPPrefix = p.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let doms = req.domains {
+            settings.monitoredApps[targetIdx].customRuleDomains = doms
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        } else if settings.monitoredApps[targetIdx].customRuleDomains.isEmpty {
+            let suggested = MonitoredAppConfig.suggestedRuleDomains(
+                forAppName: settings.monitoredApps[targetIdx].name,
+                id: settings.monitoredApps[targetIdx].id
+            )
+            if !suggested.isEmpty {
+                settings.monitoredApps[targetIdx].customRuleDomains = suggested
+            }
+        }
+        if let port = req.proxyPort {
+            if port <= 0 {
+                settings.monitoredApps[targetIdx].customProxyHost = ""
+                settings.monitoredApps[targetIdx].customProxyPort = 0
+            } else {
+                let h = (req.proxyHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                settings.monitoredApps[targetIdx].customProxyHost = h.isEmpty ? "127.0.0.1" : h
+                settings.monitoredApps[targetIdx].customProxyPort = port
+            }
+        } else if let host = req.proxyHost, !host.isEmpty, settings.monitoredApps[targetIdx].customProxyPort > 0 {
+            settings.monitoredApps[targetIdx].customProxyHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let lock = req.ipLock {
+            settings.monitoredApps[targetIdx].freezeOnExitIPChange = lock
+            if lock {
+                settings.monitoredApps[targetIdx].protectWithKillSwitch = true
+                settings.killSwitchOnExitIPDrift = true
+            }
+        }
+        if let ks = req.killSwitch {
+            settings.monitoredApps[targetIdx].protectWithKillSwitch = ks
+        }
+        if let reqExplicit = req.requireExplicitProxy {
+            settings.monitoredApps[targetIdx].requireExplicitProxy = reqExplicit
+        }
+        if let probe = req.probeURL, !probe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.monitoredApps[targetIdx].probeURL = probe.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        if saveChanges {
+            ConfigStore.save(settings)
+        }
+
+        let app = settings.monitoredApps[targetIdx]
+        var details: [String] = []
+        if !app.customPolicyName.isEmpty { details.append("节点=\(app.customPolicyName)") }
+        if !app.expectedCountries.isEmpty { details.append("国家=\(app.expectedCountries)") }
+        if app.customProxyPort > 0 { details.append("独立端口=\(app.customProxyHost):\(app.customProxyPort)") }
+        if !app.customRuleDomains.isEmpty { details.append("域名=\(app.customRuleDomains.count)条") }
+        let msg = "\(created ? "已新增并配置" : "已更新") \(app.name) (\(app.id))"
+            + (details.isEmpty ? "" : " [" + details.joined(separator: ", ") + "]")
+        let structured: [String: Any] = [
+            "success": true,
+            "created": created,
+            "message": msg,
+            "app": appDictionary(app)
+        ]
+        return AppMutationOutcome(exitCode: 0, message: msg, structured: structured)
+    }
+
+    static func removeMonitoredApp(appQuery: String, saveChanges: Bool = true) -> AppMutationOutcome {
+        let trimmed = appQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        var settings = ConfigStore.load()
+        guard let idx = findMonitoredAppIndex(query: trimmed, in: settings.monitoredApps) else {
+            return AppMutationOutcome(exitCode: 1, message: "未找到应用: \(trimmed)", structured: ["success": false, "error": "not found"])
+        }
+        let target = settings.monitoredApps[idx]
+        if target.id == "claude" {
+            return AppMutationOutcome(exitCode: 1, message: "内置核心保护应用 Claude 不可移除", structured: ["success": false, "error": "cannot remove claude"])
+        }
+        if saveChanges {
+            _ = ConfigBackup.snapshot(reason: "app remove \(target.id)", paths: [ConfigStore.configURL])
+            settings.monitoredApps.remove(at: idx)
+            ConfigStore.save(settings)
+        }
+        return AppMutationOutcome(
+            exitCode: 0,
+            message: "已移除监控应用 \(target.name) (\(target.id))",
+            structured: ["success": true, "removedId": target.id, "removedName": target.name]
+        )
+    }
+
+    static func runAppCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        let sub = args.first?.lowercased() ?? "list"
+        let rest = Array(args.dropFirst())
+        let asJSON = args.contains("--json")
+
+        switch sub {
+        case "list":
+            let settings = ConfigStore.load()
+            if asJSON {
+                return CLIExecutionResult(exitCode: 0, output: prettyJSON(["apps": settings.monitoredApps.map(appDictionary)]))
+            }
+            let rows = settings.monitoredApps.map { app in
+                [
+                    app.id,
+                    app.name,
+                    app.enabled ? "启用" : "停用",
+                    app.expectedCountries.isEmpty ? "-" : app.expectedCountries,
+                    app.customPolicyName.isEmpty ? "-" : app.customPolicyName,
+                    app.customProxyPort > 0 ? "\(app.customProxyHost):\(app.customProxyPort)" : "全局",
+                    app.customRuleDomains.isEmpty ? "-" : "\(app.customRuleDomains.count)域"
+                ]
+            }
+            let table = TerminalUI.renderTable(
+                columns: [
+                    .init("ID"), .init("名称"), .init("状态"), .init("国家"),
+                    .init("规则节点"), .init("端口"), .init("自定义域名")
+                ],
+                rows: rows,
+                style: style
+            )
+            return CLIExecutionResult(exitCode: 0, output: table)
+
+        case "route", "add":
+            guard let appQuery = value(after: "--app", in: rest) ?? value(after: "--name", in: rest) else {
+                return CLIExecutionResult(
+                    exitCode: 1,
+                    output: "用法: ai-netguard app route --app \"Google Chrome\" [--policy US-Node] [--countries US] [--domains google.com,googleapis.com] [--port 7891] [--ip-lock|--no-ip-lock] [--json]"
+                )
+            }
+            let patterns = value(after: "--pattern", in: rest).map {
+                $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            }
+            let domains = value(after: "--domains", in: rest).map {
+                $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            }
+            let portVal = value(after: "--port", in: rest).flatMap(Int.init)
+            let ipLock: Bool? = rest.contains("--ip-lock") ? true : (rest.contains("--no-ip-lock") ? false : nil)
+            let killSwitch: Bool? = rest.contains("--kill-switch") ? true : (rest.contains("--no-kill-switch") ? false : nil)
+
+            let outcome = upsertMonitoredApp(AppRouteRequest(
+                appQuery: appQuery,
+                bundlePath: value(after: "--bundle", in: rest),
+                processPatterns: patterns,
+                policy: value(after: "--policy", in: rest),
+                countries: value(after: "--countries", in: rest),
+                ipPrefix: value(after: "--ip-prefix", in: rest),
+                domains: domains,
+                proxyHost: value(after: "--host", in: rest),
+                proxyPort: portVal,
+                ipLock: ipLock,
+                killSwitch: killSwitch,
+                probeURL: value(after: "--probe-url", in: rest)
+            ))
+            if asJSON {
+                return CLIExecutionResult(exitCode: outcome.exitCode, output: prettyJSON(outcome.structured))
+            }
+            return CLIExecutionResult(exitCode: outcome.exitCode, output: (outcome.exitCode == 0 ? style.green("✓ ") : style.red("✖ ")) + outcome.message)
+
+        case "remove", "rm", "delete":
+            guard let appQuery = value(after: "--app", in: rest) else {
+                return CLIExecutionResult(exitCode: 1, output: "用法: ai-netguard app remove --app <id-or-name> [--json]")
+            }
+            let outcome = removeMonitoredApp(appQuery: appQuery)
+            if asJSON {
+                return CLIExecutionResult(exitCode: outcome.exitCode, output: prettyJSON(outcome.structured))
+            }
+            return CLIExecutionResult(exitCode: outcome.exitCode, output: (outcome.exitCode == 0 ? style.green("✓ ") : style.red("✖ ")) + outcome.message)
+
+        default:
+            return CLIExecutionResult(exitCode: 1, output: "用法: ai-netguard app <list|route|remove> ...")
+        }
+    }
+
     // MARK: - Rules & Dry-Run Output
 
     static func runRulesCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
@@ -1406,18 +1725,20 @@ enum CLIRunner {
 
         let policy = value(after: "--policy", in: args) ?? "PROXY"
         let servicesRaw = value(after: "--services", in: args) ?? "claude,openai,cursor"
+        let explicitNoServices = servicesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
         var services = Set<RuleServiceGroup>()
-        for token in servicesRaw.split(separator: ",") {
-            switch token.trimmingCharacters(in: .whitespaces).lowercased() {
-            case "claude", "anthropic": services.insert(.claude)
-            case "openai", "chatgpt": services.insert(.openai)
-            case "cursor": services.insert(.cursor)
-            case "grok", "xai": services.insert(.grok)
-            case "gemini", "antigravity": services.insert(.gemini)
-            default: break
+        if !explicitNoServices {
+            for token in servicesRaw.split(separator: ",") {
+                switch token.trimmingCharacters(in: .whitespaces).lowercased() {
+                case "claude", "anthropic": services.insert(.claude)
+                case "openai", "chatgpt": services.insert(.openai)
+                case "cursor": services.insert(.cursor)
+                case "grok", "xai": services.insert(.grok)
+                case "gemini", "antigravity": services.insert(.gemini)
+                default: break
+                }
             }
         }
-        if services.isEmpty { services = [.claude, .openai, .cursor] }
 
         var perServicePolicies: [RuleServiceGroup: String] = [:]
         if let rawPairs = value(after: "--service-policy", in: args) {
@@ -1432,11 +1753,42 @@ enum CLIRunner {
             }
         }
 
+        var customApps: [RuleGenerator.CustomAppRuleSpec] = []
+        if args.contains("--include-apps") {
+            let settings = ConfigStore.load()
+            customApps.append(contentsOf: RuleGenerator.customApps(from: settings, fallbackPolicy: policy))
+        }
+        if let customAppArg = value(after: "--custom-app", in: args) {
+            // Format: "Name|Policy|domain1,domain2|proc1,proc2"
+            let parts = customAppArg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            if !parts.isEmpty && !parts[0].isEmpty {
+                let appName = parts[0]
+                let appPol = parts.count > 1 && !parts[1].isEmpty ? parts[1] : policy
+                let appDoms = parts.count > 2
+                    ? parts[2].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    : MonitoredAppConfig.suggestedRuleDomains(forAppName: appName)
+                let appProcs = parts.count > 3
+                    ? parts[3].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    : [appName]
+                customApps.append(RuleGenerator.CustomAppRuleSpec(
+                    appName: appName,
+                    policy: appPol,
+                    domains: appDoms,
+                    processNames: appProcs
+                ))
+            }
+        }
+
+        if services.isEmpty && customApps.isEmpty && !explicitNoServices {
+            services = [.claude, .openai, .cursor]
+        }
+
         let generated = RuleGenerator.generate(
             format: format,
             services: services,
             policyName: policy,
-            perServicePolicies: perServicePolicies
+            perServicePolicies: perServicePolicies,
+            customApps: customApps
         )
         if let outPath = value(after: "--out", in: args) {
             let expanded = (outPath as NSString).expandingTildeInPath
@@ -1667,8 +2019,9 @@ enum CLIRunner {
             [style.brand("ai-netguard status"), "输出代理、隧道、AI 进程表格 [--json] [--no-probe]"],
             [style.brand("ai-netguard audit"), "运行 6 项分级体检 [--fix [--yes|--dry-run]] [--json]"],
             [style.brand("ai-netguard fix <目标>"), "修复项: kill-switch | ip-lock | app-proxy | claude-cli | lock-exit | proxy | geo | all"],
+            [style.brand("ai-netguard app <动作>"), "一步新增或分流任意应用: list | route --app ... --policy ... --countries ... | remove"],
             [style.brand("ai-netguard fix undo"), "撤销最近一次配置修改 [--list 查看历史]"],
-            [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--format ... --policy ... --service-policy ...]"],
+            [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--format ... --policy ... --include-apps]"],
             [style.brand("ai-netguard dry-run"), "执行无破坏 3 步断网保护沙盒演练 [--json]"],
             [style.brand("ai-netguard update"), "检查或一键更新 GitHub Releases [--check] [--yes] [--prerelease]"],
             [style.brand("ai-netguard mcp install"), "一键注册 MCP 到 --client claude|cursor|antigravity [--dry-run]"],

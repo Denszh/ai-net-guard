@@ -397,6 +397,7 @@ final class UpdateManager: ObservableObject {
             let preferredArch = "x64"
             #endif
             let chosenAsset = zipAssets.first { $0.name.lowercased().contains(preferredArch) }
+                ?? zipAssets.first { $0.name.lowercased().contains("universal") }
                 ?? zipAssets.first { $0.name.lowercased().contains("macos") }
                 ?? zipAssets.first
 

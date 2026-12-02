@@ -6,6 +6,7 @@
 
 <p>
   <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel 版本" /></a>
   <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 版本" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/官方网站-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="AI NetGuard 官网" /></a>
   <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.2-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="最新版本" /></a>
@@ -45,7 +46,8 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
 
 **1.1 直接下载应用**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.2)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Intel Mac 预编译包" /></a>
 <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 预编译包" /></a>
 <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.2/AINetGuard-v1.3.2-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.2)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows ARM64 预编译包" /></a>
 
@@ -69,7 +71,8 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
   ```bash
   git clone https://github.com/Denszh/ai-net-guard.git
   cd ai-net-guard
-  ./build-app.sh --install
+  ./build-app.sh --install             # 本机架构构建并安装
+  ./build-app.sh --package-all         # 同时打包 Apple Silicon 与 Intel x64 .zip
   open ~/Applications/AINetGuard.app
   /Applications/AINetGuard.app/Contents/MacOS/AINetGuard install-cli
   ```

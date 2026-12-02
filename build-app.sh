@@ -3,9 +3,44 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-STAGE_APP="$PROJECT_DIR/.build/release/${APP_NAME}.app"
+VERSION="1.3.2"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
+DIST_DIR="$PROJECT_DIR/dist"
+
+ARCH="$(uname -m)"
+DO_INSTALL=0
+DO_PACKAGE=0
+PACKAGE_ALL=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install)
+      DO_INSTALL=1
+      ;;
+    --package)
+      DO_PACKAGE=1
+      ;;
+    --package-all)
+      DO_PACKAGE=1
+      PACKAGE_ALL=1
+      ;;
+    --arch)
+      shift
+      if [ $# -eq 0 ]; then
+        echo "Missing value for --arch (expected arm64 or x86_64)" >&2
+        exit 1
+      fi
+      ARCH="$1"
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      echo "Usage: ./build-app.sh [--arch arm64|x86_64] [--install] [--package] [--package-all]" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 cd "$PROJECT_DIR"
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
@@ -14,22 +49,42 @@ fi
 export TMPDIR="/tmp"
 export CLANG_MODULE_CACHE_PATH="/tmp/ainetguard-clang-cache"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
-swift build -c release --disable-sandbox --scratch-path "$PROJECT_DIR/.build" --cache-path /tmp/ainetguard-spm-cache
 
-BIN_PATH="$PROJECT_DIR/.build/release/${APP_NAME}"
-if [ ! -x "$BIN_PATH" ]; then
-  echo "Binary not found at $BIN_PATH" >&2
-  exit 1
-fi
+build_for_arch() {
+  local TARGET_ARCH="$1"
+  local ARCH_SLUG="$TARGET_ARCH"
+  if [ "$TARGET_ARCH" = "x86_64" ] || [ "$TARGET_ARCH" = "x64" ]; then
+    TARGET_ARCH="x86_64"
+    ARCH_SLUG="x64"
+  elif [ "$TARGET_ARCH" = "arm64" ]; then
+    TARGET_ARCH="arm64"
+    ARCH_SLUG="arm64"
+  else
+    echo "Unsupported macOS arch: $TARGET_ARCH (expected arm64 or x86_64)" >&2
+    exit 1
+  fi
 
-rm -rf "$STAGE_APP"
-mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
-cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
-chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+  local SCRATCH_PATH="$PROJECT_DIR/.build"
+  if [ "$TARGET_ARCH" != "$(uname -m)" ]; then
+    SCRATCH_PATH="/tmp/ainetguard-build-${TARGET_ARCH}"
+  fi
+  local STAGE_APP="$SCRATCH_PATH/release/${APP_NAME}.app"
 
-# Generate macOS AppIcon.icns from assets/AppIcon.png (or CoreGraphics fallback)
-ICON_SRC="$PROJECT_DIR/assets/AppIcon.png"
-swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" "$ICON_SRC" <<'SWIFT'
+  swift build -c release --disable-sandbox --arch "$TARGET_ARCH" --scratch-path "$SCRATCH_PATH" --cache-path /tmp/ainetguard-spm-cache
+
+  local BIN_PATH="$SCRATCH_PATH/release/${APP_NAME}"
+  if [ ! -x "$BIN_PATH" ]; then
+    echo "Binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
+
+  rm -rf "$STAGE_APP"
+  mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+  cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+  chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+
+  local ICON_SRC="$PROJECT_DIR/assets/AppIcon.png"
+  swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" "$ICON_SRC" <<'SWIFT'
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -134,7 +189,7 @@ icns.append(body)
 try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT
 
-cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
+  cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -156,7 +211,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.2</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
     <string>7</string>
     <key>LSMinimumSystemVersion</key>
@@ -169,13 +224,29 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$STAGE_APP"
-echo "Staged app at: $STAGE_APP"
+  codesign --force --deep --sign - "$STAGE_APP"
+  echo "Staged app ($TARGET_ARCH) at: $STAGE_APP"
 
-if [ "${1:-}" = "--install" ]; then
-  mkdir -p "$INSTALL_DIR"
-  rm -rf "$INSTALL_APP"
-  cp -R "$STAGE_APP" "$INSTALL_APP"
-  codesign --force --deep --sign - "$INSTALL_APP"
-  echo "Installed app at: $INSTALL_APP"
+  if [ "$DO_PACKAGE" -eq 1 ]; then
+    mkdir -p "$DIST_DIR"
+    local ZIP_PATH="$DIST_DIR/${APP_NAME}-v${VERSION}-macos-${ARCH_SLUG}.zip"
+    rm -f "$ZIP_PATH"
+    ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
+    echo "Packaged zip at: $ZIP_PATH"
+  fi
+
+  if [ "$DO_INSTALL" -eq 1 ] && [ "$TARGET_ARCH" = "$(uname -m)" ]; then
+    mkdir -p "$INSTALL_DIR"
+    rm -rf "$INSTALL_APP"
+    cp -R "$STAGE_APP" "$INSTALL_APP"
+    codesign --force --deep --sign - "$INSTALL_APP"
+    echo "Installed app at: $INSTALL_APP"
+  fi
+}
+
+if [ "$PACKAGE_ALL" -eq 1 ]; then
+  build_for_arch "arm64"
+  build_for_arch "x86_64"
+else
+  build_for_arch "$ARCH"
 fi

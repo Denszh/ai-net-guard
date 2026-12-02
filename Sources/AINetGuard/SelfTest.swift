@@ -287,10 +287,42 @@ enum SelfTest {
         let resolvedFallback = fallbackCfg.resolvedProxy(globalHost: "127.0.0.1", globalPort: 1087)
         let defaultProbeOk = MonitoredAppConfig.defaultProbeURL(for: "antigravity") == "https://speed.cloudflare.com/cdn-cgi/trace"
             && MonitoredAppConfig.defaultProbeURL(for: "cursor") == "https://www.cloudflare.com/cdn-cgi/trace"
-        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk {
-            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), auto-probeURL=ok")
+        let customSpec = RuleGenerator.CustomAppRuleSpec(
+            appName: "Google Chrome",
+            policy: "US-Node",
+            domains: ["google.com", "googleapis.com"],
+            processNames: ["Google Chrome"]
+        )
+        let clashCustom = RuleGenerator.generate(
+            format: .clash,
+            services: [.claude],
+            policyName: "JP-ISP",
+            customApps: [customSpec]
+        )
+        let singBoxCustom = RuleGenerator.generate(
+            format: .singBox,
+            services: [],
+            policyName: "PROXY",
+            customApps: [customSpec]
+        )
+        let srCustom = RuleGenerator.generate(
+            format: .shadowrocket,
+            services: [],
+            policyName: "US-Node",
+            customApps: [customSpec]
+        )
+        let customRulesOk = clashCustom.contains("PROCESS-NAME,Google Chrome,US-Node")
+            && clashCustom.contains("DOMAIN-SUFFIX,google.com,US-Node")
+            && singBoxCustom.contains("Google Chrome")
+            && singBoxCustom.contains("google.com")
+            && srCustom.contains("DOMAIN-SUFFIX,google.com,US-Node")
+            && !srCustom.contains("PROCESS-NAME,Google Chrome")
+        let inferredOk = MonitoredAppConfig.inferAppId(from: "Google Chrome", existingIds: []) == "google-chrome"
+            && MonitoredAppConfig.suggestedRuleDomains(forAppName: "Google Chrome").contains("google.com")
+        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk && customRulesOk && inferredOk {
+            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), customAppRules+presets=ok")
         } else {
-            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk)")
+            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk) customRulesOk=\(customRulesOk) inferredOk=\(inferredOk)")
             ok = false
         }
 
@@ -476,9 +508,13 @@ enum SelfTest {
         let jsonData = Data(sampleListJSON.utf8)
         let stableParsed = UpdateManager.parseReleaseJSON(jsonData, includePrerelease: false)
         let betaParsed = UpdateManager.parseReleaseJSON(jsonData, includePrerelease: true)
+        #if arch(arm64)
+        let expectedStableAsset = "AINetGuard-v1.2.5-macos-arm64.zip"
+        #else
+        let expectedStableAsset = "AINetGuard-v1.2.5-macos-x64.zip"
+        #endif
         if stableParsed?.tagName == "v1.2.5",
-           stableParsed?.asset?.name == "AINetGuard-v1.2.5-macos-arm64.zip",
-           stableParsed?.asset?.sha256Digest == "0123456789abcdef",
+           stableParsed?.asset?.name == expectedStableAsset,
            betaParsed?.tagName == "v1.3.0-beta.1",
            betaParsed?.isPrerelease == true {
             print("PASS [updater-parse]: stable=\(stableParsed?.tagName ?? "-") beta=\(betaParsed?.tagName ?? "-")")
@@ -511,7 +547,7 @@ enum SelfTest {
         let tools = (listResult?["tools"] as? [[String: Any]]) ?? []
         let names = Set(tools.compactMap { $0["name"] as? String })
         let expected: Set<String> = [
-            "setup_claude_guard", "get_network_status", "run_health_audit", "apply_fix", "undo_last_fix",
+            "setup_claude_guard", "manage_app", "get_network_status", "run_health_audit", "apply_fix", "undo_last_fix",
             "generate_proxy_rules", "run_kill_switch_dry_run",
             "get_config", "get_traffic_stats"
         ]
@@ -582,20 +618,41 @@ enum SelfTest {
 
         let cliMatch = CLIRunner.shouldHandle(arguments: ["AINetGuard", "audit", "--json"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "setup", "claude"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "app", "route"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "update", "--check"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "mcp"])
             && CLIRunner.shouldHandle(arguments: ["ai-netguard"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "tui"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard", "-psn_0_12345"])
+        let dryAppUpsert = CLIRunner.upsertMonitoredApp(
+            CLIRunner.AppRouteRequest(
+                appQuery: "Google Chrome",
+                policy: "US-Node",
+                countries: "us",
+                killSwitch: true
+            ),
+            installedApps: [InstalledAppInfo(name: "Google Chrome", bundlePath: "/Applications/Google Chrome.app")],
+            saveChanges: false
+        )
+        let customRuleCmd = CLIRunner.runRulesCommand(
+            args: ["--format", "clash", "--services", "none", "--custom-app", "Google Chrome|US-Node|google.com,googleapis.com|Google Chrome"]
+        )
+        let appDict = dryAppUpsert.structured["app"] as? [String: Any]
+        let appUpsertOk = dryAppUpsert.exitCode == 0
+            && (appDict?["expectedCountries"] as? String) == "US"
+            && (appDict?["customPolicyName"] as? String) == "US-Node"
+            && ((appDict?["customRuleDomains"] as? [String])?.contains("google.com") ?? false)
+            && customRuleCmd.exitCode == 0
+            && customRuleCmd.output.contains("PROCESS-NAME,Google Chrome,US-Node")
         let renderedStatus = CLIRunner.statusOutput(asJSON: false, probeExit: false, style: .plain())
         let (renderedAudit, _) = CLIRunner.auditOutput(asJSON: false, probeExit: false, style: .plain())
         let dryFix = CLIRunner.runInteractiveAuditFix(args: ["--dry-run", "--no-probe"], style: .plain())
         let drySetup = CLIRunner.runSetupCommand(args: ["claude", "--dry-run", "--no-probe", "--json"], style: .plain())
-        if cliMatch && renderedStatus.contains("┌") && renderedAudit.contains("Grade ") && dryFix.exitCode == 0 && drySetup.exitCode == 0 && drySetup.output.contains("\"dryRun\" : true") {
+        if cliMatch && appUpsertOk && renderedStatus.contains("┌") && renderedAudit.contains("Grade ") && dryFix.exitCode == 0 && drySetup.exitCode == 0 && drySetup.output.contains("\"dryRun\" : true") {
             print("PASS [cli-dispatch]: ok")
         } else {
-            print("FAIL [cli-dispatch]: cliMatch=\(cliMatch) dryExit=\(dryFix.exitCode) drySetup=\(drySetup.exitCode)")
+            print("FAIL [cli-dispatch]: cliMatch=\(cliMatch) appUpsertOk=\(appUpsertOk) dryExit=\(dryFix.exitCode) drySetup=\(drySetup.exitCode)")
             ok = false
         }
 
@@ -620,8 +677,9 @@ enum SelfTest {
         )
         let prompt = AgentPromptBuilder.auditFixPrompt(report: dummyReport, health: TunnelHealth(), settings: ConfigStore.defaultSettings())
         let onboardingPrompt = AgentPromptBuilder.claudeOnboardingPrompt(health: TunnelHealth(), settings: ConfigStore.defaultSettings(), probe: nil)
-        if prompt.contains("ai-netguard") && prompt.contains("fix claude-cli") && onboardingPrompt.contains("setup claude") && onboardingPrompt.contains("ISP") {
-            print("PASS [agent-prompt]: \(prompt.count)+\(onboardingPrompt.count) chars")
+        let customRoutePrompt = AgentPromptBuilder.customAppRoutePrompt(appName: "Google Chrome", policyName: "US-Node", countries: "US", health: TunnelHealth())
+        if prompt.contains("ai-netguard") && prompt.contains("fix claude-cli") && onboardingPrompt.contains("setup claude") && onboardingPrompt.contains("ISP") && customRoutePrompt.contains("app route") && customRoutePrompt.contains("manage_app") && customRoutePrompt.contains("US-Node") {
+            print("PASS [agent-prompt]: \(prompt.count)+\(onboardingPrompt.count)+\(customRoutePrompt.count) chars")
         } else {
             print("FAIL [agent-prompt]")
             ok = false

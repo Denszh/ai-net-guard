@@ -130,11 +130,12 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     var customProxyHost: String
     var customProxyPort: Int
     var customPolicyName: String
+    var customRuleDomains: [String]
 
     enum CodingKeys: String, CodingKey {
         case id, name, bundlePath, processPatterns, enabled, isPriority, requireExplicitProxy, protectWithKillSwitch, freezeOnExitIPChange, iconSymbol
         case expectedCountries, expectedIPPrefix, probeURL
-        case customProxyHost, customProxyPort, customPolicyName
+        case customProxyHost, customProxyPort, customPolicyName, customRuleDomains
     }
 
     init(
@@ -153,7 +154,8 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         probeURL: String = "https://1.1.1.1/cdn-cgi/trace",
         customProxyHost: String = "",
         customProxyPort: Int = 0,
-        customPolicyName: String = ""
+        customPolicyName: String = "",
+        customRuleDomains: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -171,6 +173,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         self.customProxyHost = customProxyHost
         self.customProxyPort = customProxyPort
         self.customPolicyName = customPolicyName
+        self.customRuleDomains = customRuleDomains
     }
 
     init(from decoder: Decoder) throws {
@@ -192,6 +195,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         customProxyHost = try c.decodeIfPresent(String.self, forKey: .customProxyHost) ?? ""
         customProxyPort = try c.decodeIfPresent(Int.self, forKey: .customProxyPort) ?? 0
         customPolicyName = try c.decodeIfPresent(String.self, forKey: .customPolicyName) ?? ""
+        customRuleDomains = try c.decodeIfPresent([String].self, forKey: .customRuleDomains) ?? []
     }
 
     static func defaultProbeURL(for id: String) -> String {
@@ -202,6 +206,118 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         case "grokbot": return "https://grok.com/cdn-cgi/trace"
         case "antigravity", "gemini-cli": return "https://speed.cloudflare.com/cdn-cgi/trace"
         default: return "https://1.1.1.1/cdn-cgi/trace"
+        }
+    }
+
+    static func inferAppId(from name: String, existingIds: Set<String> = []) -> String {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: String = {
+            if lower.contains("claude") { return "claude" }
+            if lower.contains("cursor") { return "cursor" }
+            if lower.contains("antigravity") { return "antigravity" }
+            if lower.contains("chatgpt") { return "chatgpt" }
+            if lower.contains("grok") { return "grokbot" }
+            let slug = lower.unicodeScalars.map { scalar -> Character in
+                CharacterSet.alphanumerics.contains(scalar) ? Character(scalar) : "-"
+            }
+            let collapsed = String(slug)
+                .split(separator: "-")
+                .joined(separator: "-")
+            return collapsed.isEmpty ? "custom-app" : collapsed
+        }()
+        if !existingIds.contains(base) {
+            return base
+        }
+        var suffix = 2
+        while existingIds.contains("\(base)-\(suffix)") {
+            suffix += 1
+        }
+        return "\(base)-\(suffix)"
+    }
+
+    static func suggestedRuleDomains(forAppName name: String, id: String = "") -> [String] {
+        let key = "\(id) \(name)".lowercased()
+        if key.contains("chrome") || key.contains("google") {
+            return ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gemini.google.com", "aistudio.google.com"]
+        }
+        if key.contains("gemini") || key.contains("antigravity") {
+            return ["gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "makersuite.google.com", "antigravity.google", "cloudcode-pa.googleapis.com"]
+        }
+        if key.contains("claude") {
+            return ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"]
+        }
+        if key.contains("chatgpt") || key.contains("openai") || key.contains("codex") {
+            return ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"]
+        }
+        if key.contains("cursor") {
+            return ["cursor.sh", "cursor.com", "cursorapi.com", "anysphere.co"]
+        }
+        if key.contains("grok") {
+            return ["x.ai", "grok.com", "grok.x.ai"]
+        }
+        if key.contains("perplexity") {
+            return ["perplexity.ai", "pplx.ai"]
+        }
+        if key.contains("poe") {
+            return ["poe.com"]
+        }
+        if key.contains("notion") {
+            return ["notion.so", "notion.site", "notion-static.com"]
+        }
+        if key.contains("discord") {
+            return ["discord.com", "discordapp.com", "discord.gg", "discord.media"]
+        }
+        if key.contains("telegram") {
+            return ["telegram.org", "t.me", "tdesktop.com"]
+        }
+        if key.contains("youtube") {
+            return ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com"]
+        }
+        if key.contains("github") {
+            return ["github.com", "githubusercontent.com", "githubassets.com"]
+        }
+        if key.contains("twitter") || key == "x" {
+            return ["x.com", "twitter.com", "twimg.com", "t.co"]
+        }
+        return []
+    }
+
+    var inferredProcessNames: [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        func appendUnique(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.hasPrefix("@") else { return }
+            if seen.insert(trimmed.lowercased()).inserted {
+                names.append(trimmed)
+            }
+        }
+        if let bundlePath, !bundlePath.isEmpty {
+            let appBase = URL(fileURLWithPath: bundlePath).deletingPathExtension().lastPathComponent
+            appendUnique(appBase)
+        }
+        for pat in processPatterns {
+            let trimmed = pat.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasSuffix(".app") {
+                appendUnique(URL(fileURLWithPath: trimmed).deletingPathExtension().lastPathComponent)
+            } else if !trimmed.contains("/") {
+                appendUnique(trimmed)
+            }
+        }
+        if names.isEmpty {
+            appendUnique(name)
+        }
+        return names
+    }
+
+    var builtInRuleServiceGroup: RuleServiceGroup? {
+        switch id.lowercased() {
+        case "claude": return .claude
+        case "chatgpt", "codex-cli": return .openai
+        case "cursor": return .cursor
+        case "grokbot": return .grok
+        case "antigravity", "gemini", "gemini-cli": return .gemini
+        default: return nil
         }
     }
 

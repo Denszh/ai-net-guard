@@ -458,7 +458,6 @@ struct DashboardWindowView: View {
 
     private var kpiGrid: some View {
         let probe = focusedSnapshot?.appExitProbe ?? engine.claudeProbe ?? engine.generalProbe
-        let hasBaseline = !engine.settings.expectedExitIP.isEmpty || !engine.settings.expectedExitCountry.isEmpty
         let runningCount = engine.snapshots.filter(\.isRunning).count
         let totalConns = engine.snapshots.reduce(0) { $0 + $1.connections.count }
         let latencyText: (text: String, color: Color) = {
@@ -514,15 +513,6 @@ struct DashboardWindowView: View {
                             .foregroundStyle(palette.textSecondary)
                     }
                     Spacer()
-                    if probe?.ip != nil {
-                        Button(hasBaseline ? "换固定 IP" : "固定当前 IP") {
-                            engine.lockCurrentExitAsBaseline()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.tunnel)
-                        .help("记住当前出口 IP，一旦代理切节点或 IP 突然变化就触发防封提醒/拦截")
-                    }
                 }
 
                 Text(probe?.ip ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线"))

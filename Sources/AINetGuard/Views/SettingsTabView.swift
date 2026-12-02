@@ -145,6 +145,10 @@ struct SettingsSectionsContent: View {
     @State private var expandedGeoAppId: String? = nil
     @State private var showAdvancedProbeForAppId: String? = nil
     @State private var pendingDeleteApp: MonitoredAppConfig? = nil
+    @State private var quickRouteCountries: String = ""
+    @State private var quickRoutePolicy: String = ""
+    @State private var quickRoutePort: Int = 0
+    @State private var appActionFeedback: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -639,9 +643,77 @@ struct SettingsSectionsContent: View {
                                     .frame(width: 84)
                             }
                             HStack(spacing: 6) {
-                                Text("自动探测出口已内置（无需手动填写）")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(palette.textMuted)
+                                TextField("规则域名 (逗号分隔，如 google.com,googleapis.com)", text: customDomainsBinding(for: app.id))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                let suggested = MonitoredAppConfig.suggestedRuleDomains(forAppName: app.name, id: app.id)
+                                if !suggested.isEmpty && app.customRuleDomains.isEmpty {
+                                    Button("自动填域名") {
+                                        var s = engine.settings
+                                        if let idx = s.monitoredApps.firstIndex(where: { $0.id == app.id }) {
+                                            s.monitoredApps[idx].customRuleDomains = suggested
+                                            engine.updateSettings(s)
+                                        }
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                Button("复制该应用规则") {
+                                    let fmt = RuleGenerator.detectedClientFormat(proxySource: engine.tunnelHealth.detectedProxySource)
+                                    let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let effectivePol = pol.isEmpty ? "PROXY" : pol
+                                    let domains = app.customRuleDomains.isEmpty
+                                        ? MonitoredAppConfig.suggestedRuleDomains(forAppName: app.name, id: app.id)
+                                        : app.customRuleDomains
+                                    let content: String
+                                    if let builtIn = app.builtInRuleServiceGroup {
+                                        content = RuleGenerator.generate(
+                                            format: fmt,
+                                            services: [builtIn],
+                                            policyName: effectivePol,
+                                            perServicePolicies: [builtIn: effectivePol]
+                                        )
+                                    } else {
+                                        let spec = RuleGenerator.CustomAppRuleSpec(
+                                            appName: app.name,
+                                            policy: effectivePol,
+                                            domains: domains,
+                                            processNames: app.inferredProcessNames
+                                        )
+                                        content = RuleGenerator.generate(
+                                            format: fmt,
+                                            services: [],
+                                            policyName: effectivePol,
+                                            customApps: [spec]
+                                        )
+                                    }
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(content, forType: .string)
+                                    appActionFeedback = "已复制 \(app.name) 的 \(fmt.rawValue) 规则"
+                                }
+                                .controlSize(.mini)
+
+                                Button {
+                                    let prompt = AgentPromptBuilder.customAppRoutePrompt(
+                                        appName: app.name,
+                                        bundlePath: app.bundlePath,
+                                        policyName: app.customPolicyName,
+                                        countries: app.expectedCountries,
+                                        domains: app.customRuleDomains,
+                                        port: app.customProxyPort,
+                                        health: engine.tunnelHealth
+                                    )
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(prompt, forType: .string)
+                                    appActionFeedback = "已复制 Agent 一键配置指令，粘贴给 Claude / Cursor 即可自动完成"
+                                } label: {
+                                    Label("让 Agent 全自动配好", systemImage: "sparkles")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.tunnel)
+                                .controlSize(.mini)
+
                                 Spacer()
                                 Button(showAdvancedProbeForAppId == app.id ? "收起高级" : "高级") {
                                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -651,6 +723,11 @@ struct SettingsSectionsContent: View {
                                 .buttonStyle(.plain)
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(palette.tunnel)
+                            }
+                            if let appActionFeedback {
+                                Text(appActionFeedback)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(palette.safe)
                             }
                             if showAdvancedProbeForAppId == app.id {
                                 HStack(spacing: 6) {
@@ -727,6 +804,81 @@ struct SettingsSectionsContent: View {
 
     private var addAppSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("一步快配分流（可选）:")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer()
+                    Button {
+                        let typedName = (appAddTab == 0 ? appSearchQuery : customName)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let targetName = typedName.isEmpty ? "目标应用" : typedName
+                        let prompt = AgentPromptBuilder.customAppRoutePrompt(
+                            appName: targetName,
+                            policyName: quickRoutePolicy,
+                            countries: quickRouteCountries,
+                            port: quickRoutePort,
+                            health: engine.tunnelHealth
+                        )
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(prompt, forType: .string)
+                        appActionFeedback = "已复制「\(targetName)」Agent 全自动配置指令，粘贴给你的 AI Agent 即可完成"
+                    } label: {
+                        Label("免手动 · 复制给 Agent 配", systemImage: "sparkles")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.tunnel)
+                    .controlSize(.mini)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach([
+                            ("默认出口", ""),
+                            ("🇺🇸 美国 US", "US"),
+                            ("🇯🇵 日本 JP", "JP"),
+                            ("🇸🇬 新加坡 SG", "SG"),
+                            ("🇬🇧 英国 UK", "UK")
+                        ], id: \.1) { item in
+                            let selected = quickRouteCountries == item.1
+                            Button(item.0) {
+                                quickRouteCountries = item.1
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(selected ? palette.tunnel.opacity(0.22) : palette.pillBg)
+                            .foregroundStyle(selected ? palette.tunnel : palette.textSecondary)
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    TextField("目标节点/策略组名 (如 US-Node，可留空)", text: $quickRoutePolicy)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 10.5, design: .monospaced))
+                    TextField("独立端口(0=按规则)", value: $quickRoutePort, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .frame(width: 112)
+                }
+
+                if let appActionFeedback {
+                    Text(appActionFeedback)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(palette.safe)
+                }
+            }
+            .padding(8)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill((palette.isDark ? Color.white : Color.black).opacity(0.04))
+            )
+
             HStack(spacing: 8) {
                 Picker("", selection: $appAddTab) {
                     Text("本机应用 (.app)").tag(0)
@@ -1302,6 +1454,22 @@ struct SettingsSectionsContent: View {
         )
     }
 
+    private func customDomainsBinding(for appId: String) -> Binding<String> {
+        Binding(
+            get: { engine.settings.monitoredApps.first(where: { $0.id == appId })?.customRuleDomains.joined(separator: ", ") ?? "" },
+            set: { val in
+                var s = engine.settings
+                if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+                    s.monitoredApps[idx].customRuleDomains = val
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                        .filter { !$0.isEmpty }
+                    engine.updateSettings(s)
+                }
+            }
+        )
+    }
+
     private func togglePriority(appId: String) {
         var s = engine.settings
         if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
@@ -1348,36 +1516,55 @@ struct SettingsSectionsContent: View {
         engine.updateSettings(s)
     }
 
+    private func makeNewMonitoredApp(
+        id: String,
+        name: String,
+        bundlePath: String?,
+        processPatterns: [String],
+        iconSymbol: String
+    ) -> MonitoredAppConfig {
+        let trimmedPolicy = quickRoutePolicy.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCountries = quickRouteCountries.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let hasQuickRoute = !trimmedPolicy.isEmpty || !trimmedCountries.isEmpty || quickRoutePort > 0
+        return MonitoredAppConfig(
+            id: id,
+            name: name,
+            bundlePath: bundlePath,
+            processPatterns: processPatterns,
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            protectWithKillSwitch: hasQuickRoute,
+            freezeOnExitIPChange: false,
+            iconSymbol: iconSymbol,
+            expectedCountries: trimmedCountries,
+            probeURL: MonitoredAppConfig.defaultProbeURL(for: id),
+            customProxyHost: quickRoutePort > 0 ? "127.0.0.1" : "",
+            customProxyPort: max(0, quickRoutePort),
+            customPolicyName: trimmedPolicy,
+            customRuleDomains: MonitoredAppConfig.suggestedRuleDomains(forAppName: name, id: id)
+        )
+    }
+
     private func addInstalledApp(_ app: InstalledAppInfo) {
         var s = engine.settings
         guard !s.monitoredApps.contains(where: { $0.bundlePath == app.bundlePath }) else {
             return
         }
-        let lowerName = app.name.lowercased()
-        let inferredId: String = {
-            if lowerName.contains("cursor") { return "cursor" }
-            if lowerName.contains("antigravity") { return "antigravity" }
-            if lowerName.contains("chatgpt") { return "chatgpt" }
-            if lowerName.contains("claude") { return "claude" }
-            if lowerName.contains("grok") { return "grokbot" }
-            return lowerName
-        }()
-        let defaultProbe = MonitoredAppConfig.defaultProbeURL(for: inferredId)
-
-        let newCfg = MonitoredAppConfig(
-            id: UUID().uuidString,
+        let inferredId = MonitoredAppConfig.inferAppId(from: app.name, existingIds: Set(s.monitoredApps.map(\.id)))
+        let newCfg = makeNewMonitoredApp(
+            id: inferredId,
             name: app.name,
             bundlePath: app.bundlePath,
             processPatterns: [app.bundlePath],
-            enabled: true,
-            isPriority: false,
-            requireExplicitProxy: false,
-            protectWithKillSwitch: false,
-            iconSymbol: "app.badge.checkmark",
-            probeURL: defaultProbe
+            iconSymbol: "app.badge.checkmark"
         )
         s.monitoredApps.append(newCfg)
         engine.updateSettings(s)
+        expandedGeoAppId = newCfg.id
+        appActionFeedback = (newCfg.hasGeoFenceRule || newCfg.hasCustomProxy || !newCfg.customPolicyName.isEmpty)
+            ? "已添加 \(app.name) 并应用分流配置，可直接复制规则或交给 Agent 自动生效"
+            : "已添加 \(app.name) 至监控列表"
     }
 
     private func addCustomApp() {
@@ -1385,19 +1572,21 @@ struct SettingsSectionsContent: View {
         let pattern = customPattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !pattern.isEmpty else { return }
         var s = engine.settings
-        let newCfg = MonitoredAppConfig(
-            id: UUID().uuidString,
+        let inferredId = MonitoredAppConfig.inferAppId(from: name, existingIds: Set(s.monitoredApps.map(\.id)))
+        let patterns = pattern.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let newCfg = makeNewMonitoredApp(
+            id: inferredId,
             name: name,
             bundlePath: nil,
-            processPatterns: pattern.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) },
-            enabled: true,
-            isPriority: false,
-            requireExplicitProxy: false,
-            protectWithKillSwitch: false,
+            processPatterns: patterns,
             iconSymbol: "terminal"
         )
         s.monitoredApps.append(newCfg)
         engine.updateSettings(s)
+        expandedGeoAppId = newCfg.id
+        appActionFeedback = (newCfg.hasGeoFenceRule || newCfg.hasCustomProxy || !newCfg.customPolicyName.isEmpty)
+            ? "已添加 \(name) 并应用分流配置，可直接复制规则或交给 Agent 自动生效"
+            : "已添加 \(name) 至监控列表"
         customName = ""
         customPattern = ""
     }
