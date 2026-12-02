@@ -177,10 +177,14 @@ Run the built-in self-test suite (43 unit tests) or live snapshot dump directly 
 ## Star History
 
 <a href="https://github.com/Denszh/ai-net-guard/stargazers">
+<!-- star-history:start -->
+<!-- Generated every 3 hours by .github/workflows/star-history.yml and published
+     to the 'star-history' branch so main stays free of bot commits. -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Denszh/ai-net-guard&type=Date&theme=dark">
-  <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Denszh/ai-net-guard&type=Date">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Denszh/ai-net-guard/star-history/star-history-dark.svg">
+  <img alt="Star History Chart" src="https://raw.githubusercontent.com/Denszh/ai-net-guard/star-history/star-history-light.svg">
 </picture>
+<!-- star-history:end -->
 </a>
 
 ## License

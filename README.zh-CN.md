@@ -177,10 +177,14 @@ ai-netguard mcp install --client claude                  # 一键注册 MCP 2025
 ## Star 历史
 
 <a href="https://github.com/Denszh/ai-net-guard/stargazers">
+<!-- star-history:start -->
+<!-- 由 .github/workflows/star-history.yml 每 3 小时自动生成并推送至
+     'star-history' 分支，避免污染 main 分支提交历史。 -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Denszh/ai-net-guard&type=Date&theme=dark">
-  <img alt="Star 增长趋势" src="https://api.star-history.com/svg?repos=Denszh/ai-net-guard&type=Date">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Denszh/ai-net-guard/star-history/star-history-dark.svg">
+  <img alt="Star 增长趋势" src="https://raw.githubusercontent.com/Denszh/ai-net-guard/star-history/star-history-light.svg">
 </picture>
+<!-- star-history:end -->
 </a>
 
 ## 许可
