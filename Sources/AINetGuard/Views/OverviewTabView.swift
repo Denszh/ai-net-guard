@@ -734,7 +734,8 @@ struct AppMonitorRow: View {
 
     private var subtitleText: String {
         var parts: [String] = []
-        if let probe = snapshot.appExitProbe, let ip = probe.ip, !ip.isEmpty {
+        if let probe = snapshot.appExitProbe, ((probe.ip != nil && !probe.ip!.isEmpty) || (probe.country != nil && !probe.country!.isEmpty)) {
+            let ipStr = probe.ip ?? ""
             let loc: String
             if let country = probe.country, !country.isEmpty {
                 if let colo = probe.colo, !colo.isEmpty {
@@ -745,7 +746,11 @@ struct AppMonitorRow: View {
             } else {
                 loc = ""
             }
-            parts.append(loc.isEmpty ? ip : "\(ip) \(loc)")
+            if !ipStr.isEmpty {
+                parts.append(loc.isEmpty ? ipStr : "\(ipStr) \(loc)")
+            } else if !loc.isEmpty {
+                parts.append(loc)
+            }
         } else if !snapshot.isRunning {
             parts.append("未运行")
         }
@@ -854,8 +859,8 @@ struct AppMonitorRow: View {
                 Text("累计 \(ByteFormatter.total(snapshot.totalBytesIn + snapshot.totalBytesOut))")
                 Text("\(snapshot.connections.count) 连接")
                 Spacer()
-                if let p = snapshot.appExitProbe, let ip = p.ip {
-                    Text("\(ip) (\(p.country ?? "?"))")
+                if let p = snapshot.appExitProbe, (p.ip != nil || p.country != nil) {
+                    Text("\(p.ip ?? p.colo ?? "-") (\(p.country ?? "?"))")
                         .foregroundStyle(snapshot.geoViolationMessage == nil && snapshot.exitIPDriftMessage == nil ? palette.safe : palette.danger)
                 }
             }

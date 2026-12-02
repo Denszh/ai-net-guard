@@ -268,9 +268,51 @@ enum MCPServer {
                         "host": ["type": "string", "description": "Optional dedicated proxy host (default: 127.0.0.1 when port > 0)."],
                         "port": ["type": "integer", "description": "Optional dedicated local proxy port (>0 to bind separate port; 0 to follow global proxy)."],
                         "ip_lock": ["type": "boolean", "description": "Freeze on same-country exit IP change (default false for non-Claude apps)."],
-                        "kill_switch": ["type": "boolean", "description": "Protect this app with Kill Switch (default true when adding/routing)."]
+                        "kill_switch": ["type": "boolean", "description": "Protect this app with Kill Switch (default true when adding/routing)."],
+                        "verify": ["type": "boolean", "description": "If true, immediately probes the live exit country/IP via the proxy port to confirm rules actually took effect."]
                     ],
                     "required": ["action"]
+                ]
+            ],
+            [
+                "name": "verify_route",
+                "title": "AI NetGuard — Verify Live Proxy/App Exit",
+                "description": "Verify whether proxy/client rules actually route traffic to the expected country (catches un-reloaded client memory caches and node-name vs actual-geo mismatches).",
+                "annotations": [
+                    "title": "AI NetGuard — Verify Live Proxy/App Exit",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true
+                ],
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "app": ["type": "string", "description": "Optional app name or id to verify (uses its probeURL and expectedCountries)."],
+                        "url": ["type": "string", "description": "Optional probe URL inside the target rule (e.g. https://www.youtube.com/ or https://speed.cloudflare.com/cdn-cgi/trace)."],
+                        "countries": ["type": "string", "description": "Expected ISO country code(s), e.g. 'US'."],
+                        "host": ["type": "string", "description": "Optional proxy host."],
+                        "port": ["type": "integer", "description": "Optional proxy port."]
+                    ]
+                ]
+            ],
+            [
+                "name": "list_proxy_nodes",
+                "title": "AI NetGuard — Probe Local Proxy Nodes",
+                "description": "Inspect active proxy port exit IP/country and Clash/Mihomo controller selector groups. Warns that node display names do not guarantee real exit geography.",
+                "annotations": [
+                    "title": "AI NetGuard — Probe Local Proxy Nodes",
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true
+                ],
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "probe": ["type": "boolean", "description": "Whether to probe ISP/ASN details via ipwho.is (default: true)."],
+                        "port": ["type": "integer", "description": "Optional specific local proxy port to probe."]
+                    ]
                 ]
             ],
             [
@@ -572,9 +614,25 @@ enum MCPServer {
                     ipLock: arguments["ip_lock"] as? Bool,
                     killSwitch: arguments["kill_switch"] as? Bool
                 ))
+                if outcome.exitCode == 0 && (arguments["verify"] as? Bool) == true {
+                    let verifyOutcome = CLIRunner.verifyAppRoute(
+                        appQuery: appQuery,
+                        explicitCountries: arguments["countries"] as? String
+                    )
+                    var merged = outcome.structured
+                    merged["verification"] = verifyOutcome.structured
+                    merged["verified"] = verifyOutcome.passed
+                    return ToolOutcome(
+                        markdown: "**App routed:** \(outcome.message)\n\n"
+                            + (verifyOutcome.passed ? "**Live verify PASS:** " : "**Live verify FAILED (rules not active or node geo mismatch):** ")
+                            + verifyOutcome.message,
+                        structuredContent: merged,
+                        isError: !verifyOutcome.passed
+                    )
+                }
                 return ToolOutcome(
                     markdown: outcome.exitCode == 0
-                        ? "**App routed:** \(outcome.message)\n\n_Backup created; call `undo_last_fix` to revert. Next, call `generate_proxy_rules` to get updated rules for the proxy client._"
+                        ? "**App routed:** \(outcome.message)\n\n_Backup created; call `undo_last_fix` to revert. Next, call `generate_proxy_rules` to get updated rules for the proxy client, then call `verify_route`._"
                         : "**Failed:** \(outcome.message)",
                     structuredContent: outcome.structured,
                     isError: outcome.exitCode != 0
@@ -592,6 +650,36 @@ enum MCPServer {
             default:
                 return ToolOutcome(markdown: "Unknown `manage_app` action: `\(action)`", structuredContent: nil, isError: true)
             }
+
+        case "verify_route":
+            let outcome = CLIRunner.verifyAppRoute(
+                appQuery: arguments["app"] as? String,
+                explicitURL: arguments["url"] as? String,
+                explicitCountries: arguments["countries"] as? String,
+                explicitHost: arguments["host"] as? String,
+                explicitPort: arguments["port"] as? Int
+            )
+            return ToolOutcome(
+                markdown: (outcome.passed ? "**Verify PASS:** " : "**Verify FAILED:** ") + outcome.message,
+                structuredContent: outcome.structured,
+                isError: !outcome.passed
+            )
+
+        case "list_proxy_nodes":
+            var args = ["--json"]
+            if (arguments["probe"] as? Bool) ?? true {
+                args.append("--probe")
+            }
+            if let port = arguments["port"] as? Int, port > 0 {
+                args += ["--port", "\(port)"]
+            }
+            let res = CLIRunner.runNodesCommand(args: args, style: .plain())
+            let structured = decodeJSONObject(res.output)
+            return ToolOutcome(
+                markdown: "### Proxy Nodes & Active Exits\n\n```json\n\(res.output)\n```",
+                structuredContent: structured,
+                isError: res.exitCode != 0
+            )
 
         case "run_kill_switch_dry_run":
             let res = CLIRunner.dryRunOutput(asJSON: true, style: .plain())

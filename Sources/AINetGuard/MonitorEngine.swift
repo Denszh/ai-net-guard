@@ -42,6 +42,7 @@ final class MonitorEngine: ObservableObject {
     private var sessionMap: [String: NetworkSessionRecord] = [:]
     private var lastAlertCooldown: [String: Date] = [:]
     private var wasProxyOpen: Bool = false
+    private var lastProxyReconnectAt: Date? = nil
     private var lastKnownConfigModDate: Date?
     private var lastStableExitIPByApp: [String: String] = [:]
     private var lastObservedGlobalExitIP: String?
@@ -277,6 +278,9 @@ final class MonitorEngine: ObservableObject {
         let (health, pidToAppId, _, connectionsByApp, nettopBytes, customPortStatus) = collected
 
         let proxyTransitionedUp = !wasProxyOpen && health.proxyPortOpen
+        if proxyTransitionedUp {
+            lastProxyReconnectAt = sampleTime
+        }
         wasProxyOpen = health.proxyPortOpen
         tunnelHealth = health
 
@@ -404,7 +408,7 @@ final class MonitorEngine: ObservableObject {
                 : health.proxyPortOpen
 
             let appProbe = exitProbesByApp[appConfig.id] ?? (appConfig.id == "claude" ? claudeProbe : generalProbe)
-            let geoViolation = appPortOpen
+            let geoViolation = (appPortOpen && appConfig.probeReflectsAppExit)
                 ? NetworkClassifier.evaluateGeoFence(
                     expectedCountries: appConfig.expectedCountries,
                     expectedIPPrefix: appConfig.expectedIPPrefix,
@@ -423,6 +427,8 @@ final class MonitorEngine: ObservableObject {
                 )
                 : nil
 
+            let inReconnectGrace = lastProxyReconnectAt.map { sampleTime.timeIntervalSince($0) < 10 } ?? false
+            let transientSuffix = inReconnectGrace ? "（重连窗口瞬时连接，建议复检确认）" : ""
             for leakConn in directLeakConns {
                 let key = "\(appConfig.id)-\(leakConn.remoteIP)"
                 if shouldEmitAlert(key: key, now: sampleTime) {
@@ -435,9 +441,9 @@ final class MonitorEngine: ObservableObject {
                         localEndpoint: leakConn.localEndpoint,
                         remoteEndpoint: leakConn.remoteEndpoint,
                         severity: leakConn.isWebRTCLeak ? "webrtc_leak" : "leak",
-                        message: leakConn.isWebRTCLeak
+                        message: (leakConn.isWebRTCLeak
                             ? "\(appConfig.name) (\(leakConn.processName)) 发生 WebRTC/UDP 直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
-                            : "\(appConfig.name) (\(leakConn.processName)) 发生直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)"
+                            : "\(appConfig.name) (\(leakConn.processName)) 发生直连泄漏：\(leakConn.localEndpoint) → \(leakConn.remoteEndpoint)") + transientSuffix
                     ))
                 }
             }

@@ -30,6 +30,18 @@ enum RuleGenerator {
         let processNames: [String]
     }
 
+    static func perServicePolicies(from settings: AppSettings) -> [RuleServiceGroup: String] {
+        var map: [RuleServiceGroup: String] = [:]
+        for app in settings.monitoredApps where app.enabled {
+            let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pol.isEmpty, let target = app.builtInRuleServiceGroup else { continue }
+            if (map[target] ?? "").isEmpty {
+                map[target] = pol
+            }
+        }
+        return map
+    }
+
     static func customApps(from settings: AppSettings, fallbackPolicy: String? = nil) -> [CustomAppRuleSpec] {
         let fallback = (fallbackPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var specs: [CustomAppRuleSpec] = []
@@ -415,6 +427,107 @@ enum RuleGenerator {
         }
     }
 
+    enum ClientDeliveryMode: String {
+        case configFile = "config-file"
+        case urlScheme = "url-scheme"
+        case uiOnly = "ui-only"
+    }
+
+    static func deliveryMode(for format: RuleClientFormat) -> ClientDeliveryMode {
+        switch format {
+        case .clash, .surge, .singBox:
+            return .configFile
+        case .shadowrocket:
+            return .urlScheme
+        case .quantumultX, .loon, .surfboard:
+            return .uiOnly
+        }
+    }
+
+    /// Merges generated `[Rule]` lines into an existing Shadowrocket `.conf` (or
+    /// builds a minimal `.conf` if `baseConf` is nil), automatically repairing
+    /// the `FINAL,,PROXY` empty-value trap into `FINAL,PROXY`.
+    static func buildShadowrocketConf(
+        baseConf: String?,
+        ruleBlock: String,
+        defaultFinalPolicy: String = "PROXY"
+    ) -> String {
+        let extractedRules = ruleBlock
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter {
+                !$0.isEmpty
+                    && !$0.hasPrefix("#")
+                    && $0 != "[Rule]"
+            }
+
+        let cleanFinal = defaultFinalPolicy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "PROXY"
+            : defaultFinalPolicy.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let baseConf, !baseConf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            var lines = [
+                "[General]",
+                "bypass-system = true",
+                "skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local",
+                "",
+                "[Rule]"
+            ]
+            lines.append(contentsOf: extractedRules)
+            lines.append("FINAL,\(cleanFinal)")
+            return lines.joined(separator: "\n") + "\n"
+        }
+
+        var outputLines: [String] = []
+        var insertedAtRuleHeader = false
+        var sawRuleSection = false
+        var sawFinal = false
+        let existingRuleSet = Set(extractedRules)
+
+        for rawLine in baseConf.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.caseInsensitiveCompare("[Rule]") == .orderedSame {
+                sawRuleSection = true
+                outputLines.append(rawLine)
+                if !insertedAtRuleHeader {
+                    outputLines.append(contentsOf: extractedRules)
+                    insertedAtRuleHeader = true
+                }
+                continue
+            }
+            // Repair Shadowrocket's `FINAL,,PROXY` empty-option trap
+            if trimmed.uppercased().hasPrefix("FINAL,") {
+                sawFinal = true
+                let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false).map {
+                    String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if parts.count >= 3 && parts[1].isEmpty {
+                    let target = parts[2].isEmpty ? cleanFinal : parts[2]
+                    outputLines.append("FINAL,\(target)")
+                } else if parts.count == 2 && !parts[1].isEmpty {
+                    outputLines.append("FINAL,\(parts[1])")
+                } else {
+                    outputLines.append("FINAL,\(cleanFinal)")
+                }
+                continue
+            }
+            if sawRuleSection && existingRuleSet.contains(trimmed) {
+                continue
+            }
+            outputLines.append(rawLine)
+        }
+
+        if !sawRuleSection {
+            outputLines.append("")
+            outputLines.append("[Rule]")
+            outputLines.append(contentsOf: extractedRules)
+        }
+        if !sawFinal {
+            outputLines.append("FINAL,\(cleanFinal)")
+        }
+        return outputLines.joined(separator: "\n") + "\n"
+    }
+
     struct RuleClientGuide {
         let steps: [String]
         let tip: String
@@ -426,11 +539,11 @@ enum RuleGenerator {
         case .shadowrocket:
             return RuleClientGuide(
                 steps: [
-                    "先点上方「复制规则」，再打开 Shadowrocket → 底部「配置」→「模块」",
-                    "点右上角「+」输入名称（如 ai-netguard.module）→ 点该模块「编辑纯文本」粘贴保存并开启",
-                    "或直接编辑当前生效配置（.conf）→「编辑纯文本」，将 [Rule] 内容粘到规则最顶部；节点名需与客户端同名"
+                    "方式一（推荐·纯文本模块）：点「复制规则」→ Shadowrocket「配置」→「模块」→ 右上角「+」→ 编辑纯文本粘贴并开启",
+                    "方式二（半自动导入完整配置）：运行 ai-netguard shadowrocket add --base <你的.conf> 通过本地 HTTP + shadowrocket://config/add/ 一键导入并激活",
+                    "注意：切勿直接改写 iCloud 同步目录内的 .db 文件，且不要用 FINAL,,PROXY（空三字段会导致全直连，必须为 FINAL,PROXY）"
                 ],
-                tip: "Shadowrocket 无本地导入按钮，请直接复制纯文本粘贴；已包含 QUIC (UDP 443) 阻断规则防侧漏。",
+                tip: "Shadowrocket 规则缓存在 App 内存（仅重启隧道不重载）；修改完请用 ai-netguard verify 实测出口地区是否生效。",
                 appPaths: ["/Applications/Shadowrocket.app", "\(NSHomeDirectory())/Applications/Shadowrocket.app"]
             )
         case .clash:

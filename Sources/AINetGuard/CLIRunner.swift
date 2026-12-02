@@ -15,13 +15,13 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.3"
+    static let version = "1.3.4"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
         "version", "-v", "--version",
         "tui", "watch",
-        "setup", "status", "audit", "fix", "app", "rules", "dry-run", "update",
+        "setup", "status", "audit", "fix", "app", "rules", "verify", "nodes", "shadowrocket", "dry-run", "update",
         "install-cli", "mcp-config", "mcp",
         "--self-test", "--dump-snapshot"
     ]
@@ -134,6 +134,18 @@ enum CLIRunner {
             let res = runRulesCommand(args: subArgs, style: style)
             print(res.output)
             return res.exitCode
+        case "verify":
+            let res = runVerifyCommand(args: subArgs, style: style)
+            print(res.output)
+            return res.exitCode
+        case "nodes":
+            let res = runNodesCommand(args: subArgs, style: style)
+            print(res.output)
+            return res.exitCode
+        case "shadowrocket":
+            let res = runShadowrocketCommand(args: subArgs, style: style)
+            print(res.output)
+            return res.exitCode
         case "dry-run":
             let asJSON = subArgs.contains("--json")
             let res = dryRunOutput(asJSON: asJSON, style: style)
@@ -226,7 +238,7 @@ enum CLIRunner {
             let resolved = cfg.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
             let appProbe = probesByKey["\(resolved.host):\(resolved.port)|\(normalizedURL)"] ?? (cfg.hasCustomProxy ? nil : claudeProbe)
 
-            let geoViolation: String? = cfg.hasGeoFenceRule
+            let geoViolation: String? = (cfg.hasGeoFenceRule && cfg.probeReflectsAppExit)
                 ? NetworkClassifier.evaluateGeoFence(
                     expectedCountries: cfg.expectedCountries,
                     expectedIPPrefix: cfg.expectedIPPrefix,
@@ -1656,10 +1668,16 @@ enum CLIRunner {
             return CLIExecutionResult(exitCode: 0, output: table)
 
         case "route", "add":
+            if rest.contains("--help") || rest.contains("-h") {
+                return CLIExecutionResult(
+                    exitCode: 0,
+                    output: "用法: ai-netguard app route --app \"Google Chrome\" [--policy US-Node] [--countries US] [--domains google.com,youtube.com] [--port 7891] [--ip-lock|--no-ip-lock] [--verify] [--json]"
+                )
+            }
             guard let appQuery = value(after: "--app", in: rest) ?? value(after: "--name", in: rest) else {
                 return CLIExecutionResult(
                     exitCode: 1,
-                    output: "用法: ai-netguard app route --app \"Google Chrome\" [--policy US-Node] [--countries US] [--domains google.com,googleapis.com] [--port 7891] [--ip-lock|--no-ip-lock] [--json]"
+                    output: "用法: ai-netguard app route --app \"Google Chrome\" [--policy US-Node] [--countries US] [--domains google.com,googleapis.com] [--port 7891] [--ip-lock|--no-ip-lock] [--verify] [--json]"
                 )
             }
             let patterns = value(after: "--pattern", in: rest).map {
@@ -1686,6 +1704,23 @@ enum CLIRunner {
                 killSwitch: killSwitch,
                 probeURL: value(after: "--probe-url", in: rest)
             ))
+            if outcome.exitCode == 0 && rest.contains("--verify") {
+                let verifyRes = verifyAppRoute(
+                    appQuery: appQuery,
+                    explicitURL: value(after: "--probe-url", in: rest),
+                    explicitCountries: value(after: "--countries", in: rest)
+                )
+                var merged = outcome.structured
+                merged["verification"] = verifyRes.structured
+                merged["verified"] = verifyRes.passed
+                let exitCode: Int32 = verifyRes.passed ? 0 : 2
+                if asJSON {
+                    return CLIExecutionResult(exitCode: exitCode, output: prettyJSON(merged))
+                }
+                let prefix = style.green("✓ ") + outcome.message
+                let verLine = (verifyRes.passed ? style.green("✓ 实测验证通过: ") : style.amber("⚠ 配置已写入但实测未生效: ")) + verifyRes.message
+                return CLIExecutionResult(exitCode: exitCode, output: prefix + "\n" + verLine)
+            }
             if asJSON {
                 return CLIExecutionResult(exitCode: outcome.exitCode, output: prettyJSON(outcome.structured))
             }
@@ -1701,6 +1736,24 @@ enum CLIRunner {
             }
             return CLIExecutionResult(exitCode: outcome.exitCode, output: (outcome.exitCode == 0 ? style.green("✓ ") : style.red("✖ ")) + outcome.message)
 
+        case "help", "--help", "-h":
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: """
+                用法: ai-netguard app <list|route|remove> [参数]
+                  list                                  列出当前全部监控应用与分流配置
+                  route --app <应用名> [选项]            一步新增或更新应用分流（自动匹配 .app + 预填域名）
+                    --policy <节点名>                   代理客户端节点或策略组名
+                    --countries <US|JP|!CN>             允许或禁止的出口国家代码
+                    --domains <d1,d2>                   自定义规则域名后缀
+                    --port <本地端口>                   独立本地代理端口（0=跟随全局）
+                    --ip-lock / --no-ip-lock            是否开启同国家换 IP 冻结
+                    --verify                            写入后立即实测规则/出口是否真实生效
+                    --json                              输出结构化 JSON
+                  remove --app <应用名或ID>             移除监控应用
+                """
+            )
+
         default:
             return CLIExecutionResult(exitCode: 1, output: "用法: ai-netguard app <list|route|remove> ...")
         }
@@ -1709,6 +1762,22 @@ enum CLIRunner {
     // MARK: - Rules & Dry-Run Output
 
     static func runRulesCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        if args.contains("--help") || args.contains("-h") {
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: """
+                用法: ai-netguard rules [选项]
+                  --format <格式>           shadowrocket | clash | surge | quantumultx | loon | surfboard | singbox
+                  --policy <默认节点>       默认节点或策略组名（默认 PROXY；使用 --include-apps 时作为兜底节点）
+                  --services <列表>         claude,openai,cursor,grok,gemini 或 none（仅输出自定义应用）
+                  --service-policy <映射>   如 claude=JP-ISP,gemini=US-Node（优先级高于配置文件）
+                  --include-apps            继承 config.json 中各内置服务及自定义应用的独立节点名与域名
+                  --custom-app <规格>       临时追加自定义应用，格式 "Name|Policy|d1,d2|proc1,proc2"
+                  --out <文件路径>          导出到指定文件
+                """
+            )
+        }
+
         let formatStr = (value(after: "--format", in: args) ?? "shadowrocket").lowercased()
         let format: RuleClientFormat
         switch formatStr {
@@ -1724,6 +1793,7 @@ enum CLIRunner {
         }
 
         let policy = value(after: "--policy", in: args) ?? "PROXY"
+        let hasExplicitServices = value(after: "--services", in: args) != nil
         let servicesRaw = value(after: "--services", in: args) ?? "claude,openai,cursor"
         let explicitNoServices = servicesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
         var services = Set<RuleServiceGroup>()
@@ -1741,6 +1811,18 @@ enum CLIRunner {
         }
 
         var perServicePolicies: [RuleServiceGroup: String] = [:]
+        var customApps: [RuleGenerator.CustomAppRuleSpec] = []
+        if args.contains("--include-apps") {
+            let settings = ConfigStore.load()
+            let savedServicePolicies = RuleGenerator.perServicePolicies(from: settings)
+            for (svc, pol) in savedServicePolicies {
+                perServicePolicies[svc] = pol
+                if !hasExplicitServices && !explicitNoServices {
+                    services.insert(svc)
+                }
+            }
+            customApps.append(contentsOf: RuleGenerator.customApps(from: settings, fallbackPolicy: policy))
+        }
         if let rawPairs = value(after: "--service-policy", in: args) {
             for pair in rawPairs.split(separator: ",") {
                 let kv = pair.split(separator: "=", maxSplits: 1)
@@ -1751,12 +1833,6 @@ enum CLIRunner {
                     perServicePolicies[svc] = v
                 }
             }
-        }
-
-        var customApps: [RuleGenerator.CustomAppRuleSpec] = []
-        if args.contains("--include-apps") {
-            let settings = ConfigStore.load()
-            customApps.append(contentsOf: RuleGenerator.customApps(from: settings, fallbackPolicy: policy))
         }
         if let customAppArg = value(after: "--custom-app", in: args) {
             // Format: "Name|Policy|domain1,domain2|proc1,proc2"
@@ -1805,6 +1881,431 @@ enum CLIRunner {
             }
         }
         return CLIExecutionResult(exitCode: 0, output: generated)
+    }
+
+    // MARK: - Live Route Verification, Node Geo Probe, and Shadowrocket Semi-Auto Add
+
+    struct VerifyOutcome {
+        let passed: Bool
+        let message: String
+        let structured: [String: Any]
+    }
+
+    static func inferredCountryHint(fromPolicyName name: String) -> String? {
+        let upper = name.uppercased()
+        if upper.contains("🇺🇸") || upper.contains("美国") || upper.contains("US") || upper.contains("USA")
+            || upper.contains("SEA") || upper.contains("LAX") || upper.contains("SJC") || upper.contains("NYC") {
+            return "US"
+        }
+        if upper.contains("🇯🇵") || upper.contains("日本") || upper.contains("JP") || upper.contains("NRT")
+            || upper.contains("TYO") || upper.contains("OSA") {
+            return "JP"
+        }
+        if upper.contains("🇸🇬") || upper.contains("新加坡") || upper.contains("SG") || upper.contains("SIN") {
+            return "SG"
+        }
+        if upper.contains("🇬🇧") || upper.contains("英国") || upper.contains("UK") || upper.contains("LHR") {
+            return "GB"
+        }
+        if upper.contains("🇭🇰") || upper.contains("香港") || upper.contains("HK") || upper.contains("HKG") {
+            return "HK"
+        }
+        return nil
+    }
+
+    static func verifyAppRoute(
+        appQuery: String? = nil,
+        explicitURL: String? = nil,
+        explicitCountries: String? = nil,
+        explicitHost: String? = nil,
+        explicitPort: Int? = nil
+    ) -> VerifyOutcome {
+        let settings = ConfigStore.load()
+        let health = SystemCollectors.collectTunnelHealth(settings: settings)
+        let app: MonitoredAppConfig? = appQuery.flatMap { q in
+            findMonitoredAppIndex(query: q, in: settings.monitoredApps).map { settings.monitoredApps[$0] }
+        }
+
+        let resolved = app?.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
+            ?? (host: health.detectedProxyHost, port: health.detectedProxyPort)
+        let host = (explicitHost?.isEmpty == false ? explicitHost! : resolved.host)
+        let port = (explicitPort ?? 0) > 0 ? explicitPort! : resolved.port
+
+        let rawURL: String = {
+            if let explicitURL, !explicitURL.isEmpty { return explicitURL }
+            if let app {
+                let p = app.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !p.isEmpty && p != "https://1.1.1.1/cdn-cgi/trace" {
+                    return p
+                }
+                if app.customRuleDomains.contains(where: { $0.contains("youtube") || $0.contains("google") }) {
+                    return "https://www.youtube.com/"
+                }
+                return p.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : p
+            }
+            return "https://speed.cloudflare.com/cdn-cgi/trace"
+        }()
+        let probeURL = rawURL.contains("://") ? rawURL : "https://\(rawURL)"
+        let expectedCountries = (explicitCountries ?? app?.expectedCountries ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+
+        let probe = SystemCollectors.probeExitIP(
+            targetName: app?.name ?? "ProxyVerify",
+            url: probeURL,
+            proxyHost: host,
+            proxyPort: port,
+            expectedIP: nil,
+            expectedCountry: expectedCountries.isEmpty ? nil : expectedCountries
+        )
+
+        let actualCountry = (probe.country ?? "").uppercased()
+        let policyName = app?.customPolicyName ?? ""
+        let policyHint = policyName.isEmpty ? nil : inferredCountryHint(fromPolicyName: policyName)
+
+        let geoErr = expectedCountries.isEmpty
+            ? nil
+            : NetworkClassifier.evaluateGeoFence(
+                expectedCountries: expectedCountries,
+                expectedIPPrefix: app?.expectedIPPrefix ?? "",
+                actualIP: probe.ip,
+                actualCountry: probe.country
+            )
+
+        let nameMismatch: String? = {
+            guard let hint = policyHint, !actualCountry.isEmpty, hint != actualCountry else { return nil }
+            return "节点名称「\(policyName)」看似 \(hint)，但实测出口在 \(actualCountry)（节点名 ≠ 真实地理，或客户端尚未重载）"
+        }()
+
+        let passed = probe.error == nil && !actualCountry.isEmpty && geoErr == nil && nameMismatch == nil
+        let msg: String = {
+            if let err = probe.error {
+                return "探测失败 (\(host):\(port) -> \(probeURL)): \(err)"
+            }
+            let summary = "实测出口 \(probe.ip ?? "-") (\(actualCountry)\(probe.colo.map { " / \($0)" } ?? "")) · \(probe.latencyMs ?? 0)ms [\(probeURL)]"
+            if let geoErr {
+                return "\(summary) — 未通过期望校验: \(geoErr)（客户端可能未重载配置，或所选节点出口不符）"
+            }
+            if let nameMismatch {
+                return "\(summary) — \(nameMismatch)"
+            }
+            return summary
+        }()
+
+        let structured: [String: Any] = [
+            "passed": passed,
+            "app": app?.name ?? "",
+            "policy": policyName,
+            "proxy": "\(host):\(port)",
+            "probeURL": probeURL,
+            "expectedCountries": expectedCountries,
+            "actualIP": probe.ip ?? "",
+            "actualCountry": actualCountry,
+            "colo": probe.colo ?? "",
+            "latencyMs": probe.latencyMs as Any,
+            "error": probe.error ?? "",
+            "message": msg
+        ]
+        return VerifyOutcome(passed: passed, message: msg, structured: structured)
+    }
+
+    static func runVerifyCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        if args.contains("--help") || args.contains("-h") {
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: "用法: ai-netguard verify [--app <应用名>] [--url <探测URL>] [--countries <US>] [--host 127.0.0.1] [--port 1087] [--json]"
+            )
+        }
+        let asJSON = args.contains("--json")
+        let outcome = verifyAppRoute(
+            appQuery: value(after: "--app", in: args),
+            explicitURL: value(after: "--url", in: args),
+            explicitCountries: value(after: "--countries", in: args),
+            explicitHost: value(after: "--host", in: args),
+            explicitPort: value(after: "--port", in: args).flatMap(Int.init)
+        )
+        if asJSON {
+            return CLIExecutionResult(exitCode: outcome.passed ? 0 : 2, output: prettyJSON(outcome.structured))
+        }
+        let prefix = outcome.passed ? style.green("✓ 实测通过: ") : style.red("✖ 实测未通过: ")
+        return CLIExecutionResult(exitCode: outcome.passed ? 0 : 2, output: prefix + outcome.message)
+    }
+
+    static func runNodesCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        if args.contains("--help") || args.contains("-h") {
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: "用法: ai-netguard nodes [--probe] [--port <端口>] [--json]\n  探测本地代理活跃出口与 Clash/Mihomo 控制器节点（提醒：节点名称 ≠ 真实出口地理，务必以实测 country/colo 为准）。"
+            )
+        }
+        let asJSON = args.contains("--json")
+        let doProbe = args.contains("--probe")
+        let settings = ConfigStore.load()
+        let health = SystemCollectors.collectTunnelHealth(settings: settings)
+
+        // Probe local proxy ports (active detected port + any custom port argument)
+        var portsToProbe: [Int] = []
+        if let portArg = value(after: "--port", in: args) {
+            for tok in portArg.split(separator: ",") {
+                if let p = Int(tok.trimmingCharacters(in: .whitespaces)), p > 0, !portsToProbe.contains(p) {
+                    portsToProbe.append(p)
+                }
+            }
+        }
+        if health.proxyPortOpen && !portsToProbe.contains(health.detectedProxyPort) {
+            portsToProbe.insert(health.detectedProxyPort, at: 0)
+        }
+
+        var portProbes: [[String: Any]] = []
+        for p in portsToProbe {
+            let trace = SystemCollectors.probeExitIP(
+                targetName: "Port:\(p)",
+                url: "https://speed.cloudflare.com/cdn-cgi/trace",
+                proxyHost: "127.0.0.1",
+                proxyPort: p,
+                expectedIP: nil,
+                expectedCountry: nil
+            )
+            let quality = doProbe ? SystemCollectors.probeExitIPQuality(proxyHost: "127.0.0.1", proxyPort: p) : nil
+            portProbes.append([
+                "port": p,
+                "ip": trace.ip ?? "",
+                "country": trace.country ?? "",
+                "colo": trace.colo ?? "",
+                "latencyMs": trace.latencyMs as Any,
+                "isp": quality?.isp ?? "",
+                "isDatacenter": quality?.isHostingDatacenter as Any,
+                "error": trace.error ?? ""
+            ])
+        }
+
+        // Probe Clash / Mihomo external-controller API if running locally (non-TCC loopback)
+        var controllerNodes: [[String: Any]] = []
+        var controllerEndpoint: String? = nil
+        for cPort in [9090, 9097, 9099, 54321] {
+            let raw = SystemCollectors.runTool(
+                "/usr/bin/curl",
+                args: ["-sS", "--max-time", "1.5", "http://127.0.0.1:\(cPort)/proxies"],
+                timeout: 2.0
+            )
+            if let data = raw.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let proxies = obj["proxies"] as? [String: [String: Any]] {
+                controllerEndpoint = "http://127.0.0.1:\(cPort)"
+                for (name, info) in proxies.sorted(by: { $0.key < $1.key }) {
+                    let typeStr = (info["type"] as? String) ?? ""
+                    let nowStr = (info["now"] as? String) ?? ""
+                    if typeStr == "Selector" || typeStr == "URLTest" || typeStr == "Fallback" || !nowStr.isEmpty {
+                        controllerNodes.append([
+                            "name": name,
+                            "type": typeStr,
+                            "now": nowStr
+                        ])
+                    }
+                }
+                break
+            }
+        }
+
+        let payload: [String: Any] = [
+            "proxySource": health.detectedProxySource,
+            "portProbes": portProbes,
+            "controllerEndpoint": controllerEndpoint ?? "",
+            "selectorGroups": controllerNodes,
+            "warning": "节点名称仅作参考（部分线路名字标 US 实际出口可能在 JP/HK），请务必以实际出口 IP / country / colo 为准。"
+        ]
+        if asJSON {
+            return CLIExecutionResult(exitCode: 0, output: prettyJSON(payload))
+        }
+
+        var lines: [String] = []
+        lines.append("代理客户端: \(health.detectedProxySource)")
+        for item in portProbes {
+            let p = item["port"] as? Int ?? 0
+            let ip = (item["ip"] as? String ?? "").isEmpty ? "离线" : (item["ip"] as? String ?? "")
+            let c = item["country"] as? String ?? "-"
+            let colo = item["colo"] as? String ?? "-"
+            let isp = item["isp"] as? String ?? ""
+            lines.append("  • 127.0.0.1:\(p) → \(ip) (\(c)/\(colo))\(isp.isEmpty ? "" : " · \(isp)")")
+        }
+        if !controllerNodes.isEmpty {
+            lines.append("Clash/Mihomo 策略组 (\(controllerEndpoint ?? "")):")
+            for g in controllerNodes.prefix(12) {
+                lines.append("  • \(g["name"] ?? "") [\(g["type"] ?? "")] → 当前: \(g["now"] ?? "")")
+            }
+        } else {
+            lines.append("说明: Shadowrocket 等沙盒客户端不暴露节点控制 API，可用 `ai-netguard verify --app <名称>` 实测规则生效后的真实出口。")
+        }
+        return CLIExecutionResult(exitCode: 0, output: lines.joined(separator: "\n"))
+    }
+
+    static func runShadowrocketCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        let sub = args.first?.lowercased() ?? "help"
+        let rest = Array(args.dropFirst())
+        if sub == "--help" || sub == "-h" || sub == "help" {
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: """
+                用法: ai-netguard shadowrocket add [选项]
+                  安全生成完整 Shadowrocket .conf（自动修正 FINAL,,PROXY → FINAL,PROXY，绝不直写 iCloud .db），
+                  并通过本地 127.0.0.1 临时 HTTP 服务触发 shadowrocket://config/add/ 半自动导入激活。
+                  --base <基础.conf>     可选：基于现有导出的 .conf 文本合并（不可传入 Mobile Documents/*.db）
+                  --policy <默认节点>    默认/兜底节点名（默认 PROXY）
+                  --services <列表>      默认按 config.json 中已配置节点的内置服务；可传 none
+                  --name <配置名>        生成文件名（默认用时间戳如 AINetGuard-131500.conf 避免同名弹窗）
+                  --out <输出路径>       可选：同时将完整 .conf 保存到指定路径
+                  --serve-seconds <秒>   本地 HTTP 等待拉取超时（默认 15 秒）
+                  --dry-run              仅生成并打印/保存 .conf，不拉起 Shadowrocket URL scheme
+                """
+            )
+        }
+        guard sub == "add" || sub == "import" else {
+            return CLIExecutionResult(exitCode: 1, output: "未知子命令: \(sub)（支持 ai-netguard shadowrocket add）")
+        }
+
+        if let basePath = value(after: "--base", in: rest) {
+            let expandedBase = (basePath as NSString).expandingTildeInPath
+            if expandedBase.contains("Mobile Documents") || expandedBase.lowercased().hasSuffix(".db") {
+                return CLIExecutionResult(
+                    exitCode: 1,
+                    output: "✖ 安全拦截：禁止直接读写 iCloud 托管目录或 .db 数据库（易触发 iCloud 回滚/0 字节截断）。请先在 Shadowrocket 导出纯文本 .conf 后传入 --base，或省略 --base 生成独立配置。"
+                )
+            }
+        }
+
+        var ruleArgs = ["--format", "shadowrocket", "--include-apps"]
+        if let pol = value(after: "--policy", in: rest) { ruleArgs += ["--policy", pol] }
+        if let svcs = value(after: "--services", in: rest) { ruleArgs += ["--services", svcs] }
+        if let sp = value(after: "--service-policy", in: rest) { ruleArgs += ["--service-policy", sp] }
+        let rulesRes = runRulesCommand(args: ruleArgs, style: .plain())
+        guard rulesRes.exitCode == 0 else { return rulesRes }
+
+        var baseText: String? = nil
+        if let basePath = value(after: "--base", in: rest) {
+            let expanded = (basePath as NSString).expandingTildeInPath
+            guard let content = try? String(contentsOfFile: expanded, encoding: .utf8) else {
+                return CLIExecutionResult(exitCode: 1, output: "✖ 无法读取基础配置: \(expanded)")
+            }
+            baseText = content
+        }
+
+        let defaultFinal = value(after: "--policy", in: rest) ?? "PROXY"
+        let fullConf = RuleGenerator.buildShadowrocketConf(
+            baseConf: baseText,
+            ruleBlock: rulesRes.output,
+            defaultFinalPolicy: defaultFinal
+        )
+
+        if let outPath = value(after: "--out", in: rest) {
+            let expanded = (outPath as NSString).expandingTildeInPath
+            do {
+                let url = URL(fileURLWithPath: expanded)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fullConf.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                return CLIExecutionResult(exitCode: 1, output: "✖ 写入失败: \(error.localizedDescription)")
+            }
+        }
+
+        if rest.contains("--dry-run") {
+            return CLIExecutionResult(exitCode: 0, output: fullConf)
+        }
+
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HHmmss"
+        let rawName = value(after: "--name", in: rest) ?? "AINetGuard-\(fmt.string(from: Date())).conf"
+        let fileName = rawName.hasSuffix(".conf") ? rawName : "\(rawName).conf"
+        let serveSeconds = value(after: "--serve-seconds", in: rest).flatMap(Int.init) ?? 15
+
+        let served = serveOnceOverLoopbackAndOpenShadowrocket(
+            confText: fullConf,
+            fileName: fileName,
+            timeoutSeconds: max(5, min(60, serveSeconds))
+        )
+        if served.fetched {
+            return CLIExecutionResult(
+                exitCode: 0,
+                output: style.green("✓ ") + "Shadowrocket 已拉取配置 \(fileName)（本地 HTTP \(served.urlString)）。建议紧接着运行 `ai-netguard verify` 验证出口国家是否生效。"
+            )
+        }
+        return CLIExecutionResult(
+            exitCode: 2,
+            output: style.amber("⚠ ") + "已触发 \(served.schemeURL)，但在 \(serveSeconds)s 内未收到 Shadowrocket 拉取请求（可能触发了同名确认框或 Shadowrocket 未打开）。可改用 --out 保存后手动导入。"
+        )
+    }
+
+    private static func serveOnceOverLoopbackAndOpenShadowrocket(
+        confText: String,
+        fileName: String,
+        timeoutSeconds: Int
+    ) -> (fetched: Bool, urlString: String, schemeURL: String) {
+        let serverFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard serverFD >= 0 else {
+            return (false, "", "")
+        }
+        defer { Darwin.close(serverFD) }
+
+        var yes: Int32 = 1
+        setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0 // ephemeral port
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindOk = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.bind(serverFD, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindOk == 0, Darwin.listen(serverFD, 4) == 0 else {
+            return (false, "", "")
+        }
+
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let gotName = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.getsockname(serverFD, saPtr, &addrLen)
+            }
+        }
+        guard gotName == 0 else { return (false, "", "") }
+        let port = Int(UInt16(bigEndian: boundAddr.sin_port))
+        let httpURL = "http://127.0.0.1:\(port)/\(fileName)"
+        let schemeURL = "shadowrocket://config/add/\(httpURL)"
+
+        // Non-blocking poll loop while waiting for Shadowrocket to GET the .conf
+        let flags = fcntl(serverFD, F_GETFL, 0)
+        _ = fcntl(serverFD, F_SETFL, flags | O_NONBLOCK)
+
+        _ = SystemCollectors.runTool("/usr/bin/open", args: [schemeURL], timeout: 3.0)
+
+        let bodyData = Data(confText.utf8)
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+        var responseData = Data(header.utf8)
+        responseData.append(bodyData)
+
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        while Date() < deadline {
+            var pfd = pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0)
+            let rc = Darwin.poll(&pfd, 1, 250)
+            if rc > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
+                let clientFD = Darwin.accept(serverFD, nil, nil)
+                if clientFD >= 0 {
+                    var reqBuf = [UInt8](repeating: 0, count: 2048)
+                    _ = Darwin.read(clientFD, &reqBuf, reqBuf.count)
+                    responseData.withUnsafeBytes { rawPtr in
+                        if let base = rawPtr.baseAddress {
+                            _ = Darwin.send(clientFD, base, responseData.count, 0)
+                        }
+                    }
+                    Darwin.close(clientFD)
+                    return (true, httpURL, schemeURL)
+                }
+            }
+        }
+        return (false, httpURL, schemeURL)
     }
 
     static func dryRunOutput(asJSON: Bool, style: TerminalStyle = .auto()) -> CLIExecutionResult {
@@ -2019,9 +2520,12 @@ enum CLIRunner {
             [style.brand("ai-netguard status"), "输出代理、隧道、AI 进程表格 [--json] [--no-probe]"],
             [style.brand("ai-netguard audit"), "运行 6 项分级体检 [--fix [--yes|--dry-run]] [--json]"],
             [style.brand("ai-netguard fix <目标>"), "修复项: kill-switch | ip-lock | app-proxy | claude-cli | lock-exit | proxy | geo | all"],
-            [style.brand("ai-netguard app <动作>"), "一步新增或分流任意应用: list | route --app ... --policy ... --countries ... | remove"],
+            [style.brand("ai-netguard app <动作>"), "一步新增或分流任意应用: list | route --app ... --verify | remove"],
+            [style.brand("ai-netguard verify"), "实测验证代理/应用规则真实出口地区 [--app ... --countries ...]"],
+            [style.brand("ai-netguard nodes"), "探测本地代理出口地区与策略组（警示：节点名≠真实地理）"],
+            [style.brand("ai-netguard shadowrocket add"), "安全生成完整 .conf 并经本地 HTTP + config/add 导入"],
             [style.brand("ai-netguard fix undo"), "撤销最近一次配置修改 [--list 查看历史]"],
-            [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--format ... --policy ... --include-apps]"],
+            [style.brand("ai-netguard rules"), "生成 7 种客户端分流规则 [--help 查看全部参数]"],
             [style.brand("ai-netguard dry-run"), "执行无破坏 3 步断网保护沙盒演练 [--json]"],
             [style.brand("ai-netguard update"), "检查或一键更新 GitHub Releases [--check] [--yes] [--prerelease]"],
             [style.brand("ai-netguard mcp install"), "一键注册 MCP 到 --client claude|cursor|antigravity [--dry-run]"],

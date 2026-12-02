@@ -658,20 +658,8 @@ struct ToolsTabView: View {
     }
 
     private func seedServicePoliciesFromSettings() {
-        for app in engine.settings.monitoredApps {
-            let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !pol.isEmpty else { continue }
-            let target: RuleServiceGroup? = {
-                switch app.id {
-                case "claude": return .claude
-                case "chatgpt", "codex-cli": return .openai
-                case "cursor": return .cursor
-                case "grokbot": return .grok
-                case "antigravity", "gemini": return .gemini
-                default: return nil
-                }
-            }()
-            if let target, (servicePolicies[target] ?? "").isEmpty {
+        for (target, pol) in RuleGenerator.perServicePolicies(from: engine.settings) {
+            if (servicePolicies[target] ?? "").isEmpty {
                 servicePolicies[target] = pol
             }
         }

@@ -61,20 +61,34 @@ ai-netguard mcp install --client claude   # 可选: cursor | antigravity
 - 锁定当前静态出口 IP 与国家基准
 - 死绑 `~/.claude/settings.json` 本地代理环境变量（自动保留内网 `NO_PROXY`）
 
-### 第 4 步：按需为其他应用或新增应用配分流（一步完成）
+### 第 4 步：按需为其他应用或新增应用配分流（一步完成 + 强制实测）
 ```bash
-# 例 1：一步新增任意应用（如 Google Chrome）并分流到美国节点（自动匹配 .app + 预填常见域名 + 开启断网锁）
-ai-netguard app route --app "Google Chrome" --policy "US-Node" --countries US
+# 0) 探测节点真实出口（警示：节点显示名 ≠ 真实地理，务必以实测 country/colo 为准）
+ai-netguard nodes --probe --json
 
-# 例 2：让已有应用（如 Antigravity）走不同节点，且允许同地区/跨节点换 IP 不冻结
+# 1) 一步新增任意应用（如 Google Chrome）并分流到美国节点（自动匹配 .app + 预填域名 + 开启断网锁）
+ai-netguard app route --app "Google Chrome" --policy "US-Node" --countries US --verify
+
+# 2) 让已有应用（如 Antigravity）走不同节点，且允许同地区/跨节点换 IP 不冻结
 ai-netguard fix ip-lock --app antigravity --off
 ai-netguard fix app-proxy --app antigravity --clear --policy "US-Node"
 
-# 生成防风控分流规则（--include-apps 会自动带上所有自定义应用与域名/PROCESS-NAME 规则）
-ai-netguard rules --format clash --policy "<Claude节点名>" --services claude,openai,cursor,gemini --service-policy "claude=<Claude节点名>,gemini=US-Node" --include-apps
+# 3) 生成防风控分流规则（--include-apps 自动继承各应用的独立节点名与自定义域名）
+ai-netguard rules --format clash --policy "<默认兜底节点>" --include-apps
+
+# 4) Shadowrocket 半自动安全导入（经本地 127.0.0.1 HTTP + shadowrocket://config/add/）
+ai-netguard shadowrocket add --base /path/to/exported.conf --policy "<默认兜底节点>"
+
+# 5) 写完必须实测确认规则已生效（区分"写入磁盘"与"客户端内存已加载"）
+ai-netguard verify --app "Google Chrome" --countries US
 ```
-> 若已接入 MCP，可直接调用 `manage_app(action: "route", app: "Google Chrome", policy: "US-Node", countries: "US")` 与 `generate_proxy_rules`，无需让用户手动操作 UI；若客户端为 Clash/FlClash/Surge/sing-box，Agent 可直接协助写入并重载规则配置。
-> 注意：若用户客户端为 **Shadowrocket**，其 macOS 沙盒版无模块文件本地导入按钮，请提示用户复制纯文本并在「配置 → 模块 → + → 编辑纯文本」或主 `.conf` 的 `[Rule]` 顶部粘贴开启。
+> **客户端能力矩阵与 Shadowrocket 红线**：
+> - `config-file` 客户端（Clash Verge / FlClash / Mihomo / Surge / sing-box）：可直接写入覆写规则并触发重载。
+> - `url-scheme` 客户端（**Shadowrocket**）：
+>   1. **严禁直接修改 `~/Library/Mobile Documents/` 下的 iCloud 托管 `.db`**（会被 iCloud 回滚或截断成 0 字节）。
+>   2. **勿用 `shadowrocket://install?module=`**（仅下载不持久化落地）；改用 `ai-netguard shadowrocket add`（本地 HTTP + `shadowrocket://config/add/` 新名导入并自动激活，或提示用户手动粘贴纯文本模块）。
+>   3. **禁止生成 `FINAL,,PROXY`**（空三字段会被解析成无默认策略导致全直连），必须用 `FINAL,PROXY`；且仅重启隧道不会重载 Shadowrocket 内存配置。
+> - 若 MCP 已接入，可直接使用 `manage_app(action: "route", ..., verify: true)`、`list_proxy_nodes` 与 `verify_route`；同一客户端操作失败 2 次即停下来向用户汇报，不要盲目重建整份配置。
 
 ### 第 5 步：复检验证
 ```bash

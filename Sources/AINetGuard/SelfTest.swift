@@ -318,11 +318,59 @@ enum SelfTest {
             && srCustom.contains("DOMAIN-SUFFIX,google.com,US-Node")
             && !srCustom.contains("PROCESS-NAME,Google Chrome")
         let inferredOk = MonitoredAppConfig.inferAppId(from: "Google Chrome", existingIds: []) == "google-chrome"
-            && MonitoredAppConfig.suggestedRuleDomains(forAppName: "Google Chrome").contains("google.com")
-        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk && customRulesOk && inferredOk {
-            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), customAppRules+presets=ok")
+            && MonitoredAppConfig.suggestedRuleDomains(forAppName: "Google Chrome").contains("youtube.com")
+            && MonitoredAppConfig.defaultProbeURL(for: "google-chrome") == "https://www.youtube.com/"
+        let splitAppNoCustomProbe = MonitoredAppConfig(
+            id: "notion",
+            name: "Notion",
+            bundlePath: nil,
+            processPatterns: [],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            iconSymbol: "doc",
+            expectedCountries: "US",
+            probeURL: "https://1.1.1.1/cdn-cgi/trace",
+            customPolicyName: "US-Node"
+        )
+        let chromeAppWithProbe = MonitoredAppConfig(
+            id: "google-chrome",
+            name: "Google Chrome",
+            bundlePath: nil,
+            processPatterns: [],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            iconSymbol: "globe",
+            expectedCountries: "US",
+            probeURL: MonitoredAppConfig.defaultProbeURL(for: "google-chrome"),
+            customPolicyName: "US-Node"
+        )
+        let probeScopeOk = !splitAppNoCustomProbe.probeReflectsAppExit && chromeAppWithProbe.probeReflectsAppExit
+        let srMergedConf = RuleGenerator.buildShadowrocketConf(
+            baseConf: "[General]\nbypass-system = true\n[Rule]\nDOMAIN,example.com,DIRECT\nFINAL,,PROXY\n",
+            ruleBlock: srCustom,
+            defaultFinalPolicy: "PROXY"
+        )
+        let srConfOk = srMergedConf.contains("DOMAIN-SUFFIX,google.com,US-Node")
+            && srMergedConf.contains("FINAL,PROXY")
+            && !srMergedConf.contains("FINAL,,PROXY")
+        let glCode = SystemCollectors.extractRegionCodeFromBody(#"{"foo":1,"GL":"US","bar":2}"#)
+        let regionOnlyGeoOk = NetworkClassifier.evaluateGeoFence(
+            expectedCountries: "US",
+            expectedIPPrefix: "",
+            actualIP: nil,
+            actualCountry: "US"
+        ) == nil && NetworkClassifier.evaluateGeoFence(
+            expectedCountries: "US",
+            expectedIPPrefix: "",
+            actualIP: nil,
+            actualCountry: "JP"
+        ) != nil
+        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk && customRulesOk && inferredOk && probeScopeOk && srConfOk && glCode == "US" && regionOnlyGeoOk {
+            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), customAppRules+srConf+regionGL=ok")
         } else {
-            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk) customRulesOk=\(customRulesOk) inferredOk=\(inferredOk)")
+            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk) customRulesOk=\(customRulesOk) inferredOk=\(inferredOk) probeScopeOk=\(probeScopeOk) srConfOk=\(srConfOk) glCode=\(glCode ?? "nil") regionOnlyGeoOk=\(regionOnlyGeoOk)")
             ok = false
         }
 
@@ -547,7 +595,8 @@ enum SelfTest {
         let tools = (listResult?["tools"] as? [[String: Any]]) ?? []
         let names = Set(tools.compactMap { $0["name"] as? String })
         let expected: Set<String> = [
-            "setup_claude_guard", "manage_app", "get_network_status", "run_health_audit", "apply_fix", "undo_last_fix",
+            "setup_claude_guard", "manage_app", "verify_route", "list_proxy_nodes",
+            "get_network_status", "run_health_audit", "apply_fix", "undo_last_fix",
             "generate_proxy_rules", "run_kill_switch_dry_run",
             "get_config", "get_traffic_stats"
         ]
@@ -619,12 +668,19 @@ enum SelfTest {
         let cliMatch = CLIRunner.shouldHandle(arguments: ["AINetGuard", "audit", "--json"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "setup", "claude"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "app", "route"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "verify"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "nodes"])
+            && CLIRunner.shouldHandle(arguments: ["AINetGuard", "shadowrocket", "add"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "update", "--check"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "mcp"])
             && CLIRunner.shouldHandle(arguments: ["ai-netguard"])
             && CLIRunner.shouldHandle(arguments: ["AINetGuard", "tui"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard"])
             && !CLIRunner.shouldHandle(arguments: ["AINetGuard", "-psn_0_12345"])
+        let rulesHelpCmd = CLIRunner.runRulesCommand(args: ["--help"])
+        let srDbBlock = CLIRunner.runShadowrocketCommand(args: ["add", "--base", "~/Library/Mobile Documents/iCloud/Main.db"])
+        let hintCheck = CLIRunner.inferredCountryHint(fromPolicyName: "US-IEPL-01") == "US"
+            && CLIRunner.inferredCountryHint(fromPolicyName: "JP-NRT-01") == "JP"
         let dryAppUpsert = CLIRunner.upsertMonitoredApp(
             CLIRunner.AppRouteRequest(
                 appQuery: "Google Chrome",
@@ -645,6 +701,9 @@ enum SelfTest {
             && ((appDict?["customRuleDomains"] as? [String])?.contains("google.com") ?? false)
             && customRuleCmd.exitCode == 0
             && customRuleCmd.output.contains("PROCESS-NAME,Google Chrome,US-Node")
+            && rulesHelpCmd.exitCode == 0 && rulesHelpCmd.output.contains("--include-apps")
+            && srDbBlock.exitCode == 1 && srDbBlock.output.contains("iCloud")
+            && hintCheck
         let renderedStatus = CLIRunner.statusOutput(asJSON: false, probeExit: false, style: .plain())
         let (renderedAudit, _) = CLIRunner.auditOutput(asJSON: false, probeExit: false, style: .plain())
         let dryFix = CLIRunner.runInteractiveAuditFix(args: ["--dry-run", "--no-probe"], style: .plain())

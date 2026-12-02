@@ -64,6 +64,15 @@ enum ConfigBackup {
 
             let record = BackupRecord(id: id, createdAt: Date(), reason: reason, files: entries)
             var history = loadJournal(baseDir: baseDir)
+            if let last = history.last,
+               last.reason == reason,
+               Date().timeIntervalSince(last.createdAt) < 120,
+               last.files.map(\.originalPath) == entries.map(\.originalPath) {
+                // Coalesce rapid repeated mutations on the same target within 2 minutes,
+                // keeping the pre-burst snapshot so `fix undo` restores the clean prior state.
+                try? fm.removeItem(at: recordDir)
+                return last
+            }
             history.append(record)
             if history.count > maxRetainedRecords {
                 let dropped = history.prefix(history.count - maxRetainedRecords)

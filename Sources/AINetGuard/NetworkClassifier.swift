@@ -220,7 +220,9 @@ enum NetworkClassifier {
         actualIP: String?,
         actualCountry: String?
     ) -> String? {
-        guard let ip = actualIP, !ip.isEmpty else { return nil }
+        let ip = (actualIP ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let actual = (actualCountry ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !ip.isEmpty || !actual.isEmpty else { return nil }
 
         let countryTokens = expectedCountries
             .uppercased()
@@ -229,7 +231,6 @@ enum NetworkClassifier {
             .filter { !$0.isEmpty }
 
         if !countryTokens.isEmpty {
-            let actual = (actualCountry ?? "").uppercased()
             let blocked = countryTokens.filter { $0.hasPrefix("!") }.map { String($0.dropFirst()) }
             let allowed = countryTokens.filter { !$0.hasPrefix("!") }
 
@@ -242,7 +243,7 @@ enum NetworkClassifier {
         }
 
         let prefix = expectedIPPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prefix.isEmpty && !ip.hasPrefix(prefix) {
+        if !prefix.isEmpty && !ip.isEmpty && !ip.hasPrefix(prefix) {
             return "IP 不符: \(ip) ≠ \(prefix)*"
         }
 

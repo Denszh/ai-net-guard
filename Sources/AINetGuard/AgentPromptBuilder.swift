@@ -354,11 +354,11 @@ enum AgentPromptBuilder {
         lines.append("")
         lines.append("当前本机代理：\(detectedClient?.name ?? health.detectedProxySource)（\(health.detectedProxyHost):\(health.detectedProxyPort)，\(health.proxyPortOpen ? "在线" : "离线")）。")
         lines.append("")
-        lines.append("【第 1 步：确认或自动探测节点名（若我未指定）】")
+        lines.append("【第 1 步：确认并实测节点真实地理（切勿只看节点名）】")
         if cleanPolicy.isEmpty {
-            lines.append("- 我尚未填写具体节点名。请先检查本机代理客户端配置（或问我一句确认）找出合适的\(cleanCountries.isEmpty ? "目标" : " \(cleanCountries) ")节点/策略组名称。")
+            lines.append("- 我尚未填写具体节点名。请先运行 `\(cmd) nodes --probe --json`（或 MCP `list_proxy_nodes`）确认可用节点与真实出口国家（部分节点名标美区实际出口可能在日/港，必须以实测 `country`/`colo` 为准），再向我确认节点名。")
         } else {
-            lines.append("- 目标节点/策略组名已指定为：`\(cleanPolicy)`。")
+            lines.append("- 目标节点/策略组名已指定为：`\(cleanPolicy)`（请务必在最后通过实测出口确认它真的落在期望国家）。")
         }
         lines.append("")
         lines.append("【第 2 步：一步写入 AI NetGuard 监控与分流规则（CLI 或 MCP `manage_app`）】")
@@ -370,13 +370,13 @@ enum AgentPromptBuilder {
         lines.append(routeCmd)
         lines.append("```")
         lines.append("")
-        lines.append("【第 3 步：生成并自动应用代理客户端分流规则】")
+        lines.append("【第 3 步：按客户端能力矩阵应用规则并强制实测验证】")
         lines.append("```bash")
         lines.append("\(cmd) rules --format \(suggestedFormat) --include-apps")
         lines.append("```")
-        lines.append("- 若本机为 Clash / FlClash / Mihomo / Surge / sing-box 等支持配置文件直写或覆写的客户端，请直接帮我把上述规则追加/覆写到对应配置文件顶部并重载生效；")
-        lines.append("- 若本机为 Shadowrocket 沙盒版（无本地导入接口），请直接把最终可粘贴的 `[Rule]` / 模块文本发给我并提示粘贴位置。")
-        lines.append("- 完成后运行 `\(cmd) audit` 确认无直连泄漏且配置生效（修改前均已自动备份，不满意可 `\(cmd) fix undo` 还原）。")
+        lines.append("- **config-file 客户端**（Clash Verge / FlClash / Mihomo / Surge / sing-box）：直接写入规则/覆写配置并重载；")
+        lines.append("- **Shadowrocket（url-scheme 半自动）**：**严禁直接修改 iCloud 目录内 `.db` 文件**（会触发回滚或 0 字节截断），**不要用 `install?module=`**（不落地），**禁止生成 `FINAL,,PROXY`**（必须为 `FINAL,PROXY`）。请用 `\(cmd) shadowrocket add` 通过本地 HTTP + `shadowrocket://config/add/` 一键生成新名配置并自动激活（或引导粘贴到模块）；")
+        lines.append("- **写完必须实测**：运行 `\(cmd) verify --app \"\(cleanApp)\"`（或 MCP `verify_route`）确认命中规则域名后的真实出口国家；若连续 2 次失败请立即停下来汇报，不要盲目重建整份配置（修改前均已自动备份，可随时 `\(cmd) fix undo` 还原）。")
         return lines.joined(separator: "\n")
     }
 }

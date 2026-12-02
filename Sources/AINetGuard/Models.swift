@@ -199,12 +199,13 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     }
 
     static func defaultProbeURL(for id: String) -> String {
-        switch id {
+        switch id.lowercased() {
         case "claude": return "https://claude.ai/cdn-cgi/trace"
         case "chatgpt", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
         case "cursor": return "https://www.cloudflare.com/cdn-cgi/trace"
         case "grokbot": return "https://grok.com/cdn-cgi/trace"
         case "antigravity", "gemini-cli": return "https://speed.cloudflare.com/cdn-cgi/trace"
+        case "google-chrome", "google", "chrome", "youtube": return "https://www.youtube.com/"
         default: return "https://1.1.1.1/cdn-cgi/trace"
         }
     }
@@ -238,7 +239,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     static func suggestedRuleDomains(forAppName name: String, id: String = "") -> [String] {
         let key = "\(id) \(name)".lowercased()
         if key.contains("chrome") || key.contains("google") {
-            return ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gemini.google.com", "aistudio.google.com"]
+            return ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "googlevideo.com", "ytimg.com", "gemini.google.com", "aistudio.google.com"]
         }
         if key.contains("gemini") || key.contains("antigravity") {
             return ["gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "makersuite.google.com", "antigravity.google", "cloudcode-pa.googleapis.com"]
@@ -328,6 +329,15 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
 
     var hasCustomProxy: Bool {
         customProxyPort > 0
+    }
+
+    /// True when exit probing reflects this app's own route rather than falling
+    /// back to the global default node on a single-port domain-split proxy.
+    var probeReflectsAppExit: Bool {
+        if hasCustomProxy { return true }
+        if customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        let trimmed = probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != "https://1.1.1.1/cdn-cgi/trace"
     }
 
     func resolvedProxy(globalHost: String, globalPort: Int) -> (host: String, port: Int) {

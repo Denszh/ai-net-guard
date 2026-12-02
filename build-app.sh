@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-VERSION="1.3.3"
+VERSION="1.3.4"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
 DIST_DIR="$PROJECT_DIR/dist"
@@ -213,7 +213,7 @@ SWIFT
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

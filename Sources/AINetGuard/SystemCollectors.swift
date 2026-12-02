@@ -735,7 +735,14 @@ enum SystemCollectors {
             totalSec: totalSec
         )
 
-        if let ip, !ip.isEmpty {
+        if loc == nil, let gl = extractRegionCodeFromBody(out) {
+            loc = gl
+            if colo == nil {
+                colo = "GL=\(gl)"
+            }
+        }
+
+        if (ip != nil && !ip!.isEmpty) || (loc != nil && !loc!.isEmpty) {
             var matches: Bool?
             if let expIP = expectedIP, !expIP.isEmpty {
                 let countryOk = (expectedCountry == nil || expectedCountry!.isEmpty) || (loc == expectedCountry)
@@ -755,18 +762,29 @@ enum SystemCollectors {
             )
         } else {
             let errText = out.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanErr = errText.isEmpty ? "代理端口 \(proxyPort) 未响应（已断网保护）" : errText
+            let cleanErr = errText.isEmpty ? "代理端口 \(proxyPort) 未响应（已断网保护）" : "未能解析出口地区信息（\(url)）"
             return ExitProbeResult(
                 targetName: targetName,
                 ip: nil,
                 country: nil,
                 colo: nil,
-                latencyMs: nil,
+                latencyMs: latencyMs,
                 error: cleanErr,
                 checkedAt: Date(),
                 matchesExpected: (expectedIP?.isEmpty == false || expectedCountry?.isEmpty == false) ? false : nil
             )
         }
+    }
+
+    static func extractRegionCodeFromBody(_ body: String) -> String? {
+        for pattern in [#""GL"\s*:\s*"([A-Z]{2})""#, #""countryCode"\s*:\s*"([A-Z]{2})""#] {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
+               let range = Range(match.range(at: 1), in: body) {
+                return String(body[range]).uppercased()
+            }
+        }
+        return nil
     }
 
     private static let claudeUnsupportedCountries: Set<String> = [
