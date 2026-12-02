@@ -19,6 +19,7 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
 	"github.com/Denszh/ai-net-guard/windows/internal/tui"
+	"github.com/Denszh/ai-net-guard/windows/internal/updater"
 	"github.com/Denszh/ai-net-guard/windows/internal/web"
 )
 
@@ -113,6 +114,7 @@ func runDaemon(subArgs []string, headless bool) int {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	eng.SetOnRequestQuit(cancel)
 
 	var desktopWin atomic.Pointer[platform.DesktopWindow]
 	showOrOpenUI := func() {
@@ -164,6 +166,10 @@ func runDaemon(subArgs []string, headless bool) int {
 			OnRunAudit: func() {
 				eng.RunHealthAudit()
 			},
+			OnCheckUpdate: func() {
+				showOrOpenUI()
+				eng.CheckForUpdates(true)
+			},
 			OnPowerResume: func() {
 				eng.TriggerWakeOrNetworkGuard("系统唤醒")
 			},
@@ -176,6 +182,14 @@ func runDaemon(subArgs []string, headless bool) int {
 			if eng.State().Settings.EnableLeakNotifications && alert.Severity != "info" {
 				trayCtrl.ShowBalloon("AI NetGuard 安全告警", alert.Message, true)
 			}
+		}
+
+		eng.OnUpdateAvailable = func(st updater.Status) {
+			trayCtrl.ShowBalloon(
+				"AI NetGuard 发现新版本 v"+st.LatestVersion,
+				"点击托盘打开主窗口，可一键校验并自动升级到最新版。",
+				false,
+			)
 		}
 
 		// Periodically refresh tray tooltip

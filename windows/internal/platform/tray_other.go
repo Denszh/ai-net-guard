@@ -13,6 +13,7 @@ type TrayCallbacks struct {
 	OnToggleKS       func()
 	OnTogglePause    func()
 	OnRunAudit       func()
+	OnCheckUpdate    func()
 	OnPowerResume    func()
 	OnExit           func()
 }

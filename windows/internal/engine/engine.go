@@ -14,10 +14,13 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
 	"github.com/Denszh/ai-net-guard/windows/internal/probe"
+	"github.com/Denszh/ai-net-guard/windows/internal/updater"
 )
 
 type EngineState struct {
+	Version                   string                          `json:"version"`
 	Settings                  models.AppSettings              `json:"settings"`
+	UpdateStatus              updater.Status                  `json:"updateStatus"`
 	Snapshots                 []models.AppNetworkSnapshot     `json:"snapshots"`
 	TunnelHealth              models.TunnelHealth             `json:"tunnelHealth"`
 	ClaudeProbe               *models.ExitProbeResult         `json:"claudeProbe,omitempty"`
@@ -83,12 +86,16 @@ type MonitorEngine struct {
 	listeners    map[int]chan struct{}
 	nextListenID int
 
-	OnLeakAlert func(alert models.LeakAlert)
+	updater       *updater.Manager
+	onRequestQuit func()
+
+	OnLeakAlert       func(alert models.LeakAlert)
+	OnUpdateAvailable func(status updater.Status)
 }
 
 func NewMonitorEngine() *MonitorEngine {
 	s := config.Load()
-	return &MonitorEngine{
+	eng := &MonitorEngine{
 		settings:          s,
 		lastConfigModTime: config.ConfigModTime(),
 		exitProbesByApp:   map[string]models.ExitProbeResult{},
@@ -102,11 +109,71 @@ func NewMonitorEngine() *MonitorEngine {
 		stopCh:            make(chan struct{}),
 		listeners:         map[int]chan struct{}{},
 	}
+	eng.updater = updater.NewManager(updater.Options{
+		CurrentVersion: models.AppVersion,
+		GetProxy: func() (string, int, bool) {
+			eng.mu.RLock()
+			defer eng.mu.RUnlock()
+			return eng.tunnelHealth.DetectedProxyHost, eng.tunnelHealth.DetectedProxyPort, eng.tunnelHealth.ProxyPortOpen
+		},
+		GetSettings: func() (bool, bool) {
+			eng.mu.RLock()
+			defer eng.mu.RUnlock()
+			return eng.settings.AutoCheckUpdates, eng.settings.ReceiveBetaUpdates
+		},
+		OnChange: func(_ updater.Status) {
+			eng.notifySubscribers()
+		},
+		OnUpdateFound: func(st updater.Status) {
+			if eng.OnUpdateAvailable != nil {
+				eng.OnUpdateAvailable(st)
+			}
+		},
+		OnRequestQuit: func() {
+			eng.mu.RLock()
+			fn := eng.onRequestQuit
+			eng.mu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		},
+	})
+	return eng
 }
 
 func (e *MonitorEngine) Start() {
 	go e.fastLoop()
 	go e.slowLoop()
+	if e.updater != nil {
+		go e.updater.StartBackground(e.stopCh)
+	}
+}
+
+func (e *MonitorEngine) SetOnRequestQuit(fn func()) {
+	e.mu.Lock()
+	e.onRequestQuit = fn
+	e.mu.Unlock()
+}
+
+func (e *MonitorEngine) UpdateStatus() updater.Status {
+	if e.updater == nil {
+		return updater.Status{State: updater.StateIdle, CurrentVersion: updater.NormalizeVersion(models.AppVersion)}
+	}
+	return e.updater.Status()
+}
+
+func (e *MonitorEngine) CheckForUpdates(manual bool) updater.Status {
+	if e.updater == nil {
+		return updater.Status{State: updater.StateIdle, CurrentVersion: updater.NormalizeVersion(models.AppVersion)}
+	}
+	return e.updater.CheckNow(manual)
+}
+
+func (e *MonitorEngine) InstallUpdate() error {
+	if e.updater == nil {
+		return fmt.Errorf("更新管理器未就绪")
+	}
+	return e.updater.StartDownloadAndInstall()
 }
 
 func (e *MonitorEngine) Stop() {
@@ -166,8 +233,15 @@ func (e *MonitorEngine) State() EngineState {
 		}
 	}
 
+	var updStatus updater.Status
+	if e.updater != nil {
+		updStatus = e.updater.Status()
+	}
+
 	return EngineState{
+		Version:                  updater.NormalizeVersion(models.AppVersion),
 		Settings:                 e.settings,
+		UpdateStatus:             updStatus,
 		Snapshots:                append([]models.AppNetworkSnapshot{}, e.snapshots...),
 		TunnelHealth:             e.tunnelHealth,
 		ClaudeProbe:              e.claudeProbe,

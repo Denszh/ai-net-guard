@@ -75,6 +75,7 @@ const (
 	menuToggleStartup = 1005
 	menuExit          = 1006
 	menuOpenBrowser   = 1007
+	menuCheckUpdate   = 1008
 )
 
 type TrayCallbacks struct {
@@ -86,6 +87,7 @@ type TrayCallbacks struct {
 	OnToggleKS       func()
 	OnTogglePause    func()
 	OnRunAudit       func()
+	OnCheckUpdate    func()
 	OnPowerResume    func()
 	OnExit           func()
 }
@@ -293,6 +295,7 @@ func (t *TrayController) showMenu(hwnd uintptr) {
 		appendItem(mfString, menuPauseResume, "临时暂停保护 (15 分钟)")
 	}
 	appendItem(mfString, menuRunAudit, "立即运行 7 项安全体检")
+	appendItem(mfString, menuCheckUpdate, "检查软件更新")
 	appendItem(mfSeparator, 0, "")
 	startFlag := uintptr(mfString)
 	if autostart {
@@ -329,6 +332,10 @@ func (t *TrayController) showMenu(hwnd uintptr) {
 	case menuRunAudit:
 		if t.cb.OnRunAudit != nil {
 			go t.cb.OnRunAudit()
+		}
+	case menuCheckUpdate:
+		if t.cb.OnCheckUpdate != nil {
+			go t.cb.OnCheckUpdate()
 		}
 	case menuToggleStartup:
 		_ = SetLaunchAtLogin(!autostart)

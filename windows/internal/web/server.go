@@ -75,6 +75,9 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/open-system", s.handleOpenSystem)
 	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
 	mux.HandleFunc("/api/show-window", s.handleShowWindow)
+	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/install", s.handleUpdateInstall)
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -165,6 +168,31 @@ func (s *Server) handleShowWindow(w http.ResponseWriter, r *http.Request) {
 	s.showMu.RUnlock()
 	if fn != nil {
 		fn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.UpdateStatus())
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	st := s.engine.CheckForUpdates(true)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := s.engine.InstallUpdate(); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

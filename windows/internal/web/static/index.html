@@ -174,11 +174,22 @@
       <button onclick="probeNow()" title="立即探测出口 IP、延迟与 WebRTC 防泄漏状态">立即测速</button>
       <button class="primary" onclick="lockExit()" title="把当前出口 IP 锁定为唯一合规基准，换 IP 即告警">固定当前 IP</button>
       <button onclick="openHelp()">? 新手引导</button>
+      <button id="btnUpdateChip" onclick="handleUpdateChipClick()" title="点击检查 GitHub Releases 最新版本">检查更新</button>
       <button onclick="openSettings()">⚙ 设置</button>
     </div>
   </div>
 
   <div id="guardNotice" class="glass card" style="margin-top:10px;display:none;border-color:rgba(245,158,11,.45);color:#fcd34d"></div>
+  <div id="updateBanner" class="glass banner" style="margin-top:10px;display:none">
+    <div style="flex:1;min-width:220px">
+      <div id="updBannerTitle" style="font-weight:700;font-size:13.5px">⬆ 发现新版本</div>
+      <div id="updBannerDesc" class="sub" style="margin-top:3px"></div>
+      <div id="updProgressWrap" style="display:none;margin-top:8px;height:6px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden">
+        <div id="updProgressBar" style="height:100%;width:0%;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .15s"></div>
+      </div>
+    </div>
+    <div class="actions" id="updBannerActions"></div>
+  </div>
 
   <div class="tabs">
     <button class="tab-btn active" onclick="switchTab('overview', this)">看板</button>
@@ -414,6 +425,9 @@
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setAutoResume"> 代理恢复自动解冻</label>
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setIPDrift"> 同国家换 IP 触发断网锁</label>
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setStartup" onchange="toggleStartup(this.checked)"> Windows 开机自动启动</label>
+        <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setAutoCheckUpdates"> 启动后自动检查软件更新</label>
+        <label style="display:block;margin-bottom:8px;font-size:13px"><input type="checkbox" id="setReceiveBetaUpdates"> 接收预览版更新 (Beta)</label>
+        <button onclick="checkForUpdate(false)">立即检查更新</button>
       </div>
       <div class="glass card">
         <div class="section-title">CLI & MCP 接入命令</div>
@@ -573,6 +587,7 @@ function render(state) {
   document.getElementById('subStatus').textContent =
     `${h.detectedProxySource || '-'} · ${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 0}`;
 
+  renderUpdate(state);
   renderOnboarding(state, anyLeak);
 
   document.getElementById('kpiProxy').textContent = h.proxyPortOpen
@@ -1030,6 +1045,8 @@ async function openSettings() {
   document.getElementById('setAutoResume').checked = !!draftSettings.autoResumeOnProxyRestore;
   document.getElementById('setIPDrift').checked = !!draftSettings.killSwitchOnExitIPDrift;
   document.getElementById('setStartup').checked = !!STATE.launchAtLoginEnabled;
+  document.getElementById('setAutoCheckUpdates').checked = draftSettings.autoCheckUpdates !== false;
+  document.getElementById('setReceiveBetaUpdates').checked = !!draftSettings.receiveBetaUpdates;
   renderSettingsApps();
 
   const [disc, mcp] = await Promise.all([api('/api/apps/discover'), api('/api/mcp-info')]);
@@ -1084,6 +1101,8 @@ async function saveSettings() {
   draftSettings.killSwitchAction = document.getElementById('setKSAction').value;
   draftSettings.autoResumeOnProxyRestore = document.getElementById('setAutoResume').checked;
   draftSettings.killSwitchOnExitIPDrift = document.getElementById('setIPDrift').checked;
+  draftSettings.autoCheckUpdates = document.getElementById('setAutoCheckUpdates').checked;
+  draftSettings.receiveBetaUpdates = document.getElementById('setReceiveBetaUpdates').checked;
   await api('/api/settings', 'POST', draftSettings);
   closeSettings();
   toast('设置已保存并生效');
@@ -1102,6 +1121,106 @@ async function undoLast() {
 
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderUpdate(state) {
+  const u = state.updateStatus || {};
+  const ver = state.version || u.currentVersion || '';
+  const chip = document.getElementById('btnUpdateChip');
+  const banner = document.getElementById('updateBanner');
+  const title = document.getElementById('updBannerTitle');
+  const desc = document.getElementById('updBannerDesc');
+  const progWrap = document.getElementById('updProgressWrap');
+  const progBar = document.getElementById('updProgressBar');
+  const acts = document.getElementById('updBannerActions');
+
+  const st = u.state || 'idle';
+  if (st === 'checking') {
+    chip.className = '';
+    chip.textContent = '检查中…';
+  } else if (st === 'available') {
+    chip.className = 'emerald';
+    chip.textContent = `⬆ 更新 v${u.latestVersion}`;
+  } else if (st === 'downloading') {
+    const pct = Math.round((u.downloadProgress || 0) * 100);
+    chip.className = 'primary';
+    chip.textContent = `下载中 ${pct}%`;
+  } else if (st === 'installing') {
+    chip.className = 'emerald';
+    chip.textContent = '正在升级…';
+  } else if (st === 'upToDate') {
+    chip.className = '';
+    chip.textContent = ver ? `✓ v${ver}` : '✓ 已最新';
+  } else if (st === 'error') {
+    chip.className = 'danger';
+    chip.textContent = '更新异常';
+  } else {
+    chip.className = '';
+    chip.textContent = ver ? `v${ver} · 检查更新` : '检查更新';
+  }
+
+  if (st === 'available') {
+    banner.style.display = 'flex';
+    progWrap.style.display = 'none';
+    title.textContent = `⬆ 发现新版本 v${u.latestVersion}（当前 v${u.currentVersion || ver}）`;
+    const sizeMB = u.assetSize ? ` · ${(u.assetSize / (1024 * 1024)).toFixed(1)} MB` : '';
+    desc.textContent = `${u.assetName || ''}${sizeMB} · 下载后自动校验 SHA-256 并静默覆盖升级`;
+    acts.innerHTML = `<button class="emerald" onclick="installUpdate()">立即自动更新</button>`;
+  } else if (st === 'downloading') {
+    const pct = Math.round((u.downloadProgress || 0) * 100);
+    banner.style.display = 'flex';
+    progWrap.style.display = 'block';
+    progBar.style.width = `${pct}%`;
+    title.textContent = `正在下载 v${u.latestVersion} (${pct}%)`;
+    desc.textContent = u.assetName || '正在下载更新包，优先使用本地代理通道…';
+    acts.innerHTML = '';
+  } else if (st === 'installing') {
+    banner.style.display = 'flex';
+    progWrap.style.display = 'block';
+    progBar.style.width = '100%';
+    title.textContent = `正在安装 v${u.latestVersion} 并自动重启…`;
+    desc.textContent = u.sha256Verified ? '✓ SHA-256 校验通过，窗口将在几秒内重启生效' : '正在静默替换安装…';
+    acts.innerHTML = '';
+  } else if (st === 'error') {
+    banner.style.display = 'flex';
+    progWrap.style.display = 'none';
+    title.textContent = '⚠ 检查或下载更新失败';
+    desc.textContent = u.error || '请确认网络连接或代理可用';
+    acts.innerHTML = `<button onclick="checkForUpdate(false)">重试检查</button>`;
+  } else {
+    banner.style.display = 'none';
+  }
+}
+
+function handleUpdateChipClick() {
+  const st = STATE && STATE.updateStatus ? STATE.updateStatus.state : 'idle';
+  if (st === 'available') {
+    installUpdate();
+  } else {
+    checkForUpdate(false);
+  }
+}
+
+async function checkForUpdate(silent) {
+  if (!silent) toast('正在检查 GitHub Releases 最新版本...');
+  const r = await api('/api/update/check', 'POST', {});
+  if (STATE) {
+    STATE.updateStatus = r;
+    renderUpdate(STATE);
+  }
+  if (!silent) {
+    if (r.state === 'available') toast(`发现新版本 v${r.latestVersion}，可点击「立即自动更新」`);
+    else if (r.state === 'upToDate') toast(`当前已是最新版本 v${r.currentVersion}`);
+    else if (r.state === 'error') toast('检查更新失败: ' + (r.error || '未知错误'));
+  }
+}
+
+async function installUpdate() {
+  toast('已开始下载更新并校验 SHA-256...');
+  const r = await api('/api/update/install', 'POST', {});
+  if (!r.ok) {
+    toast(r.error || '启动更新失败');
+  }
 }
 
 function parseStaticIpQuick(raw) {
