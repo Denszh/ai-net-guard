@@ -320,6 +320,7 @@ enum SelfTest {
         let inferredOk = MonitoredAppConfig.inferAppId(from: "Google Chrome", existingIds: []) == "google-chrome"
             && MonitoredAppConfig.suggestedRuleDomains(forAppName: "Google Chrome").contains("youtube.com")
             && MonitoredAppConfig.defaultProbeURL(for: "google-chrome") == "https://www.youtube.com/"
+            && MonitoredAppConfig.defaultProbeURL(for: "E95F5E31-UUID", appName: "Google Chrome") == "https://www.youtube.com/"
         let splitAppNoCustomProbe = MonitoredAppConfig(
             id: "notion",
             name: "Notion",

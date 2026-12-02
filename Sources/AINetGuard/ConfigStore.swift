@@ -237,12 +237,14 @@ enum ConfigStore {
         var migrated = false
         for i in decoded.monitoredApps.indices {
             let id = decoded.monitoredApps[i].id
+            let name = decoded.monitoredApps[i].name
             let cur = decoded.monitoredApps[i].probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (id == "antigravity" || id == "gemini-cli") && (cur.isEmpty || cur == "https://1.1.1.1/cdn-cgi/trace") {
-                decoded.monitoredApps[i].probeURL = MonitoredAppConfig.defaultProbeURL(for: id)
+            let targetDefault = MonitoredAppConfig.defaultProbeURL(for: id, appName: name)
+            if (cur.isEmpty || cur == "https://1.1.1.1/cdn-cgi/trace") && targetDefault != "https://1.1.1.1/cdn-cgi/trace" {
+                decoded.monitoredApps[i].probeURL = targetDefault
                 migrated = true
             } else if id == "cursor" && (cur.isEmpty || cur == "https://cursor.com/cdn-cgi/trace") {
-                decoded.monitoredApps[i].probeURL = MonitoredAppConfig.defaultProbeURL(for: id)
+                decoded.monitoredApps[i].probeURL = targetDefault
                 migrated = true
             }
         }

@@ -1525,7 +1525,7 @@ enum CLIRunner {
                 protectWithKillSwitch: true,
                 freezeOnExitIPChange: false,
                 iconSymbol: matchedBundle != nil ? "app.badge.checkmark" : "terminal",
-                probeURL: MonitoredAppConfig.defaultProbeURL(for: newId),
+                probeURL: MonitoredAppConfig.defaultProbeURL(for: newId, appName: displayName),
                 customRuleDomains: suggestedDomains
             )
             settings.monitoredApps.append(newApp)

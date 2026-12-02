@@ -737,7 +737,7 @@ struct SettingsSectionsContent: View {
                                     Button("恢复默认") {
                                         var s = engine.settings
                                         if let idx = s.monitoredApps.firstIndex(where: { $0.id == app.id }) {
-                                            s.monitoredApps[idx].probeURL = MonitoredAppConfig.defaultProbeURL(for: app.id)
+                                            s.monitoredApps[idx].probeURL = MonitoredAppConfig.defaultProbeURL(for: app.id, appName: app.name)
                                             engine.updateSettings(s)
                                         }
                                     }
@@ -1538,7 +1538,7 @@ struct SettingsSectionsContent: View {
             freezeOnExitIPChange: false,
             iconSymbol: iconSymbol,
             expectedCountries: trimmedCountries,
-            probeURL: MonitoredAppConfig.defaultProbeURL(for: id),
+            probeURL: MonitoredAppConfig.defaultProbeURL(for: id, appName: name),
             customProxyHost: quickRoutePort > 0 ? "127.0.0.1" : "",
             customProxyPort: max(0, quickRoutePort),
             customPolicyName: trimmedPolicy,

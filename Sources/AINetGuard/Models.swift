@@ -191,14 +191,14 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         iconSymbol = try c.decodeIfPresent(String.self, forKey: .iconSymbol) ?? "app.badge.checkmark"
         expectedCountries = try c.decodeIfPresent(String.self, forKey: .expectedCountries) ?? ""
         expectedIPPrefix = try c.decodeIfPresent(String.self, forKey: .expectedIPPrefix) ?? ""
-        probeURL = try c.decodeIfPresent(String.self, forKey: .probeURL) ?? Self.defaultProbeURL(for: id)
+        probeURL = try c.decodeIfPresent(String.self, forKey: .probeURL) ?? Self.defaultProbeURL(for: id, appName: name)
         customProxyHost = try c.decodeIfPresent(String.self, forKey: .customProxyHost) ?? ""
         customProxyPort = try c.decodeIfPresent(Int.self, forKey: .customProxyPort) ?? 0
         customPolicyName = try c.decodeIfPresent(String.self, forKey: .customPolicyName) ?? ""
         customRuleDomains = try c.decodeIfPresent([String].self, forKey: .customRuleDomains) ?? []
     }
 
-    static func defaultProbeURL(for id: String) -> String {
+    static func defaultProbeURL(for id: String, appName: String = "") -> String {
         switch id.lowercased() {
         case "claude": return "https://claude.ai/cdn-cgi/trace"
         case "chatgpt", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
@@ -206,7 +206,12 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         case "grokbot": return "https://grok.com/cdn-cgi/trace"
         case "antigravity", "gemini-cli": return "https://speed.cloudflare.com/cdn-cgi/trace"
         case "google-chrome", "google", "chrome", "youtube": return "https://www.youtube.com/"
-        default: return "https://1.1.1.1/cdn-cgi/trace"
+        default:
+            let lowerName = appName.lowercased()
+            if lowerName.contains("google") || lowerName.contains("chrome") || lowerName.contains("youtube") {
+                return "https://www.youtube.com/"
+            }
+            return "https://1.1.1.1/cdn-cgi/trace"
         }
     }
 

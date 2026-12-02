@@ -515,7 +515,7 @@ struct DashboardWindowView: View {
                     Spacer()
                 }
 
-                Text(probe?.ip ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线"))
+                Text(probe?.ip ?? (probe?.country.map { "\($0) · \(probe?.colo ?? "域名分流")" } ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线")))
                     .font(.system(size: 16, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)

@@ -205,7 +205,7 @@ struct NetworkRouteMapView: View {
                 let snap = displayedSnapshots[idx]
                 let accent = laneAccentColor(at: idx, for: snap)
                 let probe = snap.appExitProbe ?? fallbackProbe
-                let regionTag = probe?.ip != nil ? "\(probe?.country ?? "?")/\(probe?.colo ?? "-")" : statusInfo(for: snap).text
+                let regionTag = (probe?.ip != nil || probe?.country != nil) ? "\(probe?.country ?? "?")/\(probe?.colo ?? "-")" : statusInfo(for: snap).text
 
                 Text("\(snap.config.name) → \(regionTag)")
                     .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
@@ -333,8 +333,8 @@ struct NetworkRouteMapView: View {
                 let hasLeak = snap.hasDirectLeak || snap.hasWebRTCLeak
                 let active = snap.isRunning && !hasLeak && isProxyOnline
                 let flowing = (isFlowing(for: snap) || hasLeak) && isFocused
-                let probeIP = (snap.appExitProbe ?? fallbackProbe)?.ip
-                let rightActive = isProxyOnline && probeIP != nil && !hasLeak
+                let appProbe = snap.appExitProbe ?? fallbackProbe
+                let rightActive = isProxyOnline && (appProbe?.ip != nil || appProbe?.country != nil) && !hasLeak
 
                 let rate = isExplicitFocus ? 0.62 : 0.46
                 let stagger = Double(idx) / Double(max(1, count))
@@ -688,14 +688,23 @@ struct NetworkRouteMapView: View {
         isHighlighted: Bool
     ) -> some View {
         let title: String = {
-            if let p = probe, p.ip != nil {
+            if let p = probe, (p.ip != nil || p.country != nil) {
                 return "\(p.country ?? "?")/\(p.colo ?? "-")"
             }
             if isProbing { return "探测中..." }
             if !isProxyOnline { return "代理离线" }
             return "待探测"
         }()
-        let subtitle: String = probe?.ip ?? (probe?.error ?? "-")
+        let subtitle: String = {
+            if let ip = probe?.ip, !ip.isEmpty { return ip }
+            if let country = probe?.country, !country.isEmpty {
+                if let ms = probe?.latencyMs {
+                    return "\(ms)ms · 域名分流"
+                }
+                return "域名分流生效"
+            }
+            return probe?.error ?? "-"
+        }()
         let isBad = hasLeak || hasWarn
 
         return HStack(spacing: compact ? 4.5 : 6.5) {
