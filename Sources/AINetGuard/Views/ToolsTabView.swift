@@ -448,7 +448,7 @@ struct ToolsTabView: View {
                 .frame(height: (showApplyGuide || splitPoliciesByService || showStaticIpGen) ? 140 : 210)
                 .liquidGlassCard(cornerRadius: 10)
 
-                DisclosureGroup("静态住宅 IP 节点生成器（SOCKS5 / HTTP + 链式代理）", isExpanded: $showStaticIpGen) {
+                DisclosureGroup("已有住宅 IP 转 Clash 配置（SOCKS5 / HTTP + 链式代理）", isExpanded: $showStaticIpGen) {
                     VStack(alignment: .leading, spacing: 6) {
                         TextField("快捷粘贴 IP:端口:账号:密码 或 socks5://user:pass@ip:port", text: $sipQuick)
                             .textFieldStyle(.roundedBorder)

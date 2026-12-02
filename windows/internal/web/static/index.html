@@ -214,7 +214,7 @@
           <div class="actions">
             <button onclick="probeNow()">立即测速</button>
             <button class="emerald" onclick="oneClickClaudeSetup()">一键配置 Claude 防封</button>
-            <button onclick="jumpToStaticIpTool()">配置静态住宅 IP</button>
+            <button onclick="jumpToStaticIpTool()">已有住宅 IP 转配置</button>
           </div>
         </div>
         <div class="onboard-step" id="obStep3">
@@ -330,7 +330,7 @@
 
     <div class="glass card" id="staticIpCard" style="margin-bottom:12px">
       <div class="section-title">
-        <span>🏠 静态住宅 IP 节点生成器（SOCKS5 / HTTP + Clash 链式代理）</span>
+        <span>🏠 已有住宅 IP 转 Clash 配置（SOCKS5 / HTTP + Clash 链式代理）</span>
         <div class="actions">
           <button onclick="copyStaticIpYaml()">复制 Clash 节点 YAML</button>
           <button class="primary" onclick="syncStaticIpToRules()">同步节点名到下方分流规则</button>
@@ -472,7 +472,7 @@
       </div>
       <div class="glossary-item">
         <h4>🏠 静态住宅 IP + 链式代理</h4>
-        <p>如果卖家给的是纯 <code>IP:端口:账密</code> 海外住宅 IP 且国内直连超时，可在「工具 → 静态住宅 IP 生成器」填写机场/TAG策略组名作为 <code>dialer-proxy</code> 中转落地，再点「一键配置 Claude 防封」锁定。</p>
+        <p>如果卖家给的是纯 <code>IP:端口:账密</code> 海外住宅 IP 且国内直连超时，可在「工具 → 已有住宅 IP 转 Clash 配置」填写机场/TAG策略组名作为 <code>dialer-proxy</code> 中转落地，再点「一键配置 Claude 防封」锁定。</p>
       </div>
     </div>
     <div class="sub">💡 提示：关闭 AI NetGuard 窗口不会退出软件，它会缩小到屏幕右下角系统托盘继续在后台守护（右键托盘可随时退出或开关保护）。</div>

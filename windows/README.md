@@ -3,7 +3,7 @@
 面向 Windows 10/11 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）** 原生桌面应用。采用纯 Go + WebView2 + Win32 原生 API（零 CGO、支持 NSIS 安装包）构建，内置：
 
 - **原生桌面窗口 + 系统托盘常驻**（`AI-NetGuard.exe` 带独立图标与深色标题栏，单实例防多开，关闭窗口最小化到托盘；支持 NSIS 安装包 `AINetGuard-v1.3.5-windows-amd64-setup.exe`）
-- **新手 3 步向导 & 静态住宅 IP 节点生成器**（内置名词白话解释、可点击直达修复与 Clash 链式代理 YAML 生成）
+- **新手 3 步向导 & 已有住宅 IP 转 Clash 配置**（内置名词白话解释、可点击直达修复与 Clash 链式代理 YAML 生成）
 - **交互式终端看板（TUI）**（`ai-netguard tui`）
 - **无界面守护 / CLI 工具**（`ai-netguard status | audit | fix | setup claude | rules | dry-run | install-cli`）
 - **MCP 2025 (`stdio`) Server**（`ai-netguard mcp`，支持 `claude` / `cursor` / `antigravity` 一键注册）
