@@ -26,6 +26,15 @@ struct ToolsTabView: View {
     @State private var auditFeedback: String? = nil
     @State private var showApplyGuide: Bool = false
     @State private var lastExportedURL: URL? = nil
+    @State private var showStaticIpGen: Bool = false
+    @State private var sipQuick: String = ""
+    @State private var sipName: String = "静态住宅IP"
+    @State private var sipProto: String = "socks5"
+    @State private var sipHost: String = ""
+    @State private var sipPort: String = "1080"
+    @State private var sipUser: String = ""
+    @State private var sipPass: String = ""
+    @State private var sipDialer: String = "PROXY"
 
     var body: some View {
         VStack(spacing: 8) {
@@ -436,7 +445,83 @@ struct ToolsTabView: View {
                         .textSelection(.enabled)
                         .padding(8)
                 }
-                .frame(height: (showApplyGuide || splitPoliciesByService) ? 150 : 220)
+                .frame(height: (showApplyGuide || splitPoliciesByService || showStaticIpGen) ? 140 : 210)
+                .liquidGlassCard(cornerRadius: 10)
+
+                DisclosureGroup("静态住宅 IP 节点生成器（SOCKS5 / HTTP + 链式代理）", isExpanded: $showStaticIpGen) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("快捷粘贴 IP:端口:账号:密码 或 socks5://user:pass@ip:port", text: $sipQuick)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .onChange(of: sipQuick) { _, val in
+                                parseStaticIpQuick(val)
+                            }
+
+                        HStack(spacing: 5) {
+                            TextField("节点名", text: $sipName)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10))
+                            Picker("", selection: $sipProto) {
+                                Text("SOCKS5").tag("socks5")
+                                Text("HTTP").tag("http")
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 112)
+                        }
+
+                        HStack(spacing: 5) {
+                            TextField("住宅 IP", text: $sipHost)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10, design: .monospaced))
+                            TextField("端口", text: $sipPort)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10, design: .monospaced))
+                                .frame(width: 60)
+                            TextField("中转策略组 (dialer-proxy)", text: $sipDialer)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10))
+                        }
+
+                        HStack(spacing: 5) {
+                            TextField("账号 (可空)", text: $sipUser)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10, design: .monospaced))
+                            TextField("密码 (可空)", text: $sipPass)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10, design: .monospaced))
+                        }
+
+                        Text(staticIpYAML)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .textSelection(.enabled)
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.pillBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        HStack(spacing: 6) {
+                            Button("复制节点 YAML") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(staticIpYAML, forType: .string)
+                                ruleFeedback = "已复制静态住宅 IP Clash 节点配置"
+                            }
+                            .controlSize(.mini)
+
+                            Button("同步到默认节点名") {
+                                let trimmed = sipName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                policyName = trimmed.isEmpty ? "静态住宅IP" : trimmed
+                                ruleFeedback = "已将默认节点名同步为「\(policyName)」"
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.tunnel)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+                .padding(8)
                 .liquidGlassCard(cornerRadius: 10)
 
                 HStack(spacing: 6) {
@@ -662,6 +747,48 @@ struct ToolsTabView: View {
             if (servicePolicies[target] ?? "").isEmpty {
                 servicePolicies[target] = pol
             }
+        }
+    }
+
+    private var staticIpYAML: String {
+        let name = sipName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "静态住宅IP" : sipName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = sipHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "你的住宅IP" : sipHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = sipPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1080" : sipPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = sipUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = sipPass.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dialer = sipDialer.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var lines = [
+            "proxies:",
+            "  - name: \"\(name)\"",
+            "    type: \(sipProto)",
+            "    server: \(host)",
+            "    port: \(port)"
+        ]
+        if !user.isEmpty { lines.append("    username: \"\(user)\"") }
+        if !pass.isEmpty { lines.append("    password: \"\(pass)\"") }
+        if sipProto == "socks5" { lines.append("    udp: true") }
+        if !dialer.isEmpty { lines.append("    dialer-proxy: \"\(dialer)\"") }
+        return lines.joined(separator: "\n")
+    }
+
+    private func parseStaticIpQuick(_ raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return }
+        if s.contains("://"), let url = URL(string: s), let host = url.host {
+            sipProto = (url.scheme?.lowercased().hasPrefix("http") == true) ? "http" : "socks5"
+            sipHost = host
+            if let port = url.port { sipPort = String(port) }
+            sipUser = url.user ?? ""
+            sipPass = url.password ?? ""
+            return
+        }
+        let parts = s.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        if parts.count >= 2 {
+            sipHost = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            sipPort = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if parts.count >= 3 { sipUser = parts[2].trimmingCharacters(in: .whitespacesAndNewlines) }
+            if parts.count >= 4 { sipPass = parts[3...].joined(separator: ":").trimmingCharacters(in: .whitespacesAndNewlines) }
         }
     }
 }

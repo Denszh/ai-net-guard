@@ -5,6 +5,7 @@ package platform
 import (
 	"context"
 	"encoding/binary"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -73,10 +74,12 @@ const (
 	menuRunAudit      = 1004
 	menuToggleStartup = 1005
 	menuExit          = 1006
+	menuOpenBrowser   = 1007
 )
 
 type TrayCallbacks struct {
 	DashboardURL     func() string
+	OnOpenDashboard  func()
 	TooltipText      func() string
 	KillSwitchActive func() bool
 	IsPaused         func() bool
@@ -167,6 +170,9 @@ func StartTray(ctx context.Context, cb TrayCallbacks) *TrayController {
 }
 
 func (t *TrayController) runLoop(ready chan struct{}) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	clsName, _ := syscall.UTF16PtrFromString("AINetGuardTrayWindow")
 
@@ -175,7 +181,9 @@ func (t *TrayController) runLoop(ready chan struct{}) {
 		case wmAppTray:
 			switch uint32(lParam) {
 			case wmLButtonDblClk, wmLButtonUp:
-				if t.cb.DashboardURL != nil {
+				if t.cb.OnOpenDashboard != nil {
+					t.cb.OnOpenDashboard()
+				} else if t.cb.DashboardURL != nil {
 					OpenBrowser(t.cb.DashboardURL())
 				}
 			case wmRButtonUp:
@@ -271,7 +279,8 @@ func (t *TrayController) showMenu(hwnd uintptr) {
 	paused := t.cb.IsPaused != nil && t.cb.IsPaused()
 	autostart := IsLaunchAtLoginEnabled()
 
-	appendItem(mfString, menuOpenDashboard, "打开控制台看板 (Web UI)")
+	appendItem(mfString, menuOpenDashboard, "打开 AI NetGuard 主窗口")
+	appendItem(mfString, menuOpenBrowser, "在浏览器中打开 (127.0.0.1)")
 	appendItem(mfSeparator, 0, "")
 	ksFlag := uintptr(mfString)
 	if ksOn {
@@ -300,6 +309,12 @@ func (t *TrayController) showMenu(hwnd uintptr) {
 
 	switch cmd {
 	case menuOpenDashboard:
+		if t.cb.OnOpenDashboard != nil {
+			t.cb.OnOpenDashboard()
+		} else if t.cb.DashboardURL != nil {
+			OpenBrowser(t.cb.DashboardURL())
+		}
+	case menuOpenBrowser:
 		if t.cb.DashboardURL != nil {
 			OpenBrowser(t.cb.DashboardURL())
 		}

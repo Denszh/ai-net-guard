@@ -19,6 +19,7 @@ struct PopoverRootView: View {
     @State private var selectedTab: PopoverTab = .overview
     @State private var filterAppId: String? = nil
     @State private var filterOnlyAnomalies: Bool = false
+    @State private var showHelpGlossary: Bool = false
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -39,6 +40,9 @@ struct PopoverRootView: View {
                             filterAppId = appId
                             filterOnlyAnomalies = false
                             selectedTab = .connections
+                        },
+                        onJumpToTools: {
+                            selectedTab = .tools
                         }
                     )
                 case .stats:
@@ -119,6 +123,23 @@ struct PopoverRootView: View {
                     color: palette.color(for: engine.overallStatus),
                     filled: true
                 )
+            }
+
+            Button {
+                showHelpGlossary.toggle()
+            } label: {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .help("新手引导与界面名词白话说明")
+            .popover(isPresented: $showHelpGlossary, arrowEdge: .bottom) {
+                HelpGlossaryPopoverView(onReopenOnboarding: {
+                    showHelpGlossary = false
+                    selectedTab = .overview
+                })
+                .environment(\.appPalette, palette)
             }
 
             Button {

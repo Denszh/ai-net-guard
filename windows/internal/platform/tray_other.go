@@ -6,6 +6,7 @@ import "context"
 
 type TrayCallbacks struct {
 	DashboardURL     func() string
+	OnOpenDashboard  func()
 	TooltipText      func() string
 	KillSwitchActive func() bool
 	IsPaused         func() bool

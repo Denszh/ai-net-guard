@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/cli"
@@ -21,9 +22,17 @@ import (
 var staticFS embed.FS
 
 type Server struct {
-	engine   *engine.MonitorEngine
-	listener net.Listener
-	url      string
+	engine       *engine.MonitorEngine
+	listener     net.Listener
+	url          string
+	showMu       sync.RWMutex
+	onShowWindow func()
+}
+
+func (s *Server) SetOnShowWindow(fn func()) {
+	s.showMu.Lock()
+	s.onShowWindow = fn
+	s.showMu.Unlock()
 }
 
 func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
@@ -65,6 +74,7 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/safe-launch", s.handleSafeLaunch)
 	mux.HandleFunc("/api/open-system", s.handleOpenSystem)
 	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
+	mux.HandleFunc("/api/show-window", s.handleShowWindow)
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -143,6 +153,20 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleShowWindow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.showMu.RLock()
+	fn := s.onShowWindow
+	s.showMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {

@@ -103,6 +103,10 @@ func OpenBrowser(url string) {
 	}
 }
 
+func OpenAppWindowOrBrowser(url string) {
+	OpenBrowser(url)
+}
+
 func OpenSystemProxySettings()   {}
 func OpenSystemNetworkSettings() {}
 func OpenFirewallSettings()      {}

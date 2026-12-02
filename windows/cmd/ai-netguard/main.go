@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -82,12 +84,29 @@ func runDaemon(subArgs []string, headless bool) int {
 		}
 	}
 	noBrowser := headless || cli.HasFlag("--no-browser", subArgs)
+	browserMode := cli.HasFlag("--browser", subArgs)
+	startMinimized := cli.HasFlag("--minimized", subArgs)
 	noTray := cli.HasFlag("--no-tray", subArgs)
+
+	if !headless {
+		releaseLock, alreadyRunning := platform.AcquireSingleInstance()
+		if alreadyRunning {
+			if !startMinimized {
+				hc := &http.Client{Timeout: 1500 * time.Millisecond}
+				resp, err := hc.Post(fmt.Sprintf("http://127.0.0.1:%d/api/show-window", port), "application/json", http.NoBody)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+			return 0
+		}
+		defer releaseLock()
+	}
 
 	eng := engine.NewMonitorEngine()
 	srv, err := web.Start(eng, port)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "启动本地 Web 看板失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "启动本地控制台失败: %v\n", err)
 		return 1
 	}
 	defer srv.Close()
@@ -95,10 +114,25 @@ func runDaemon(subArgs []string, headless bool) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	var desktopWin atomic.Pointer[platform.DesktopWindow]
+	showOrOpenUI := func() {
+		if w := desktopWin.Load(); w != nil {
+			w.Show()
+			return
+		}
+		if browserMode {
+			platform.OpenBrowser(srv.URL())
+		} else {
+			platform.OpenAppWindowOrBrowser(srv.URL())
+		}
+	}
+	srv.SetOnShowWindow(showOrOpenUI)
+
 	var trayCtrl *platform.TrayController
 	if !noTray {
 		trayCtrl = platform.StartTray(ctx, platform.TrayCallbacks{
-			DashboardURL: srv.URL,
+			DashboardURL:    srv.URL,
+			OnOpenDashboard: showOrOpenUI,
 			TooltipText: func() string {
 				st := eng.State()
 				ks := "保护关"
@@ -174,12 +208,33 @@ func runDaemon(subArgs []string, headless bool) int {
 	defer eng.Stop()
 
 	fmt.Printf("AI NetGuard v%s 已启动\n", models.AppVersion)
-	fmt.Printf("本地控制台看板: %s\n", srv.URL())
-	if !noBrowser {
-		platform.OpenBrowser(srv.URL())
+	fmt.Printf("本地控制台地址: %s\n", srv.URL())
+
+	if !noBrowser && !browserMode {
+		go func() {
+			<-ctx.Done()
+			if w := desktopWin.Load(); w != nil {
+				w.Quit()
+			}
+		}()
+		if winErr := platform.RunDesktopWindow(srv.URL(), startMinimized, func(w *platform.DesktopWindow) {
+			desktopWin.Store(w)
+		}); winErr != nil {
+			fmt.Fprintf(os.Stderr, "WebView2 窗口不可用，已回退到应用窗口模式: %v\n", winErr)
+			if !startMinimized {
+				platform.OpenAppWindowOrBrowser(srv.URL())
+			}
+			<-ctx.Done()
+		} else {
+			cancel()
+		}
+	} else {
+		if !noBrowser && !startMinimized {
+			showOrOpenUI()
+		}
+		<-ctx.Done()
 	}
 
-	<-ctx.Done()
 	if trayCtrl != nil {
 		trayCtrl.Close()
 	}

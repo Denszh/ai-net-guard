@@ -5,11 +5,11 @@
 **The macOS & Windows kill switch that stops AI apps from leaking direct traffic**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.4-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.5-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
 </p>
 
@@ -23,7 +23,7 @@
 AI NetGuard is a native **macOS & Windows** network guard that watches the real egress of your AI apps and stops accidental direct connections before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
 
 - **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass (`SIGSTOP` / `SIGCONT` freeze, `lsof` + `utun` + `NWPathMonitor`).
-- **Windows 10/11**: Single-binary Go + Win32 native app with System Tray + Web Console (`http://127.0.0.1:17899`), `NtSuspendProcess` / `NtResumeProcess` freeze, `GetExtendedTcpTable` / `GetExtendedUdpTable` socket attribution, and Wintun/TUN detection.
+- **Windows 10/11**: Native Go + WebView2 desktop app (`AI-NetGuard.exe`) with System Tray, NSIS Setup Installer, `NtSuspendProcess` / `NtResumeProcess` freeze, `GetExtendedTcpTable` / `GetExtendedUdpTable` socket attribution, and Wintun/TUN detection.
 
 Ordinary proxy clients handle routing, not account protection. When a proxy client restarts, a node drops, an Electron helper ignores local ports, or your Mac wakes from sleep a few seconds before your proxy reconnects, apps like Claude, Antigravity, Cursor, ChatGPT, and CLI tools silently fall back to your real ISP IP. AI NetGuard watches every process route live and freezes or stops leaking apps the instant traffic steps out of line.
 
@@ -46,10 +46,11 @@ Pick whichever fits your workflow.
 
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.4)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.4)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.4)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.4)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.5)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.5)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20(v1.3.5)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Installer" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 Portable" /></a>
 
 - **macOS**: Unzip and drag `AINetGuard.app` into `/Applications`. Because open-source builds are ad-hoc signed without paid Apple notarization, clear the macOS quarantine attribute once in Terminal before first launch:
 
@@ -58,10 +59,10 @@ Pick whichever fits your workflow.
   open /Applications/AINetGuard.app
   ```
 
-- **Windows**: Unzip and double-click `ai-netguard-tray-windows-amd64.exe` to run silently in the system tray (opens the local Web Console at `http://127.0.0.1:17899`), or install the CLI to PATH in PowerShell:
+- **Windows**: Run **`AINetGuard-v1.3.5-windows-amd64-setup.exe`** (automatically installs Desktop shortcut, WebView2 runtime if needed, and adds `ai-netguard` CLI to PATH), or download the portable `.zip` and double-click `AI-NetGuard.exe` (opens the native desktop window and minimizes to tray on close). CLI binary is in `cli\ai-netguard.exe`:
 
   ```powershell
-  .\ai-netguard-windows-amd64.exe install-cli
+  .\cli\ai-netguard.exe install-cli
   ```
 
 **1.2 Build from source & install CLI**

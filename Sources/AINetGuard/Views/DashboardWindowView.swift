@@ -32,6 +32,7 @@ struct DashboardWindowView: View {
     @State private var trafficChartMode: TrafficChartMode = .upDown
     @State private var filterAppId: String? = nil
     @State private var filterOnlyAnomalies: Bool = false
+    @State private var showHelpGlossary: Bool = false
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -120,6 +121,30 @@ struct DashboardWindowView: View {
             .listStyle(.sidebar)
 
             VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    showHelpGlossary.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "questionmark.circle")
+                            .font(.system(size: 11.5))
+                        Text("新手引导 & 名词")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showHelpGlossary, arrowEdge: .trailing) {
+                    HelpGlossaryPopoverView(onReopenOnboarding: {
+                        showHelpGlossary = false
+                        selectedTab = .overview
+                    })
+                    .environment(\.appPalette, palette)
+                }
+
                 Button {
                     SettingsWindowController.shared.show(engine: engine)
                 } label: {
@@ -352,7 +377,9 @@ struct DashboardWindowView: View {
                     }
                 }
 
-                SecurityHealthStrip(engine: engine, compact: false)
+                SecurityHealthStrip(engine: engine, compact: false, onJumpToTools: {
+                    selectedTab = .tools
+                })
             }
             .padding(16)
         }

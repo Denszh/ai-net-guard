@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>AI NetGuard · Windows 出站防漏控制台</title>
+<title>AI NetGuard · Windows 出站防漏桌面控制台</title>
 <style>
   :root {
     --bg: #070b14;
@@ -92,8 +92,42 @@
   .b-proxyLock { background: rgba(16,185,129,.18); color: #6ee7b7; }
   .b-shadowrocketTUN { background: rgba(56,189,248,.18); color: #7dd3fc; }
   .b-directLeak { background: rgba(244,63,94,.22); color: #fda4af; }
+  .b-hasTunnelOnly { background: rgba(245,158,11,.22); color: #fcd34d; border: 1px solid rgba(245,158,11,.45); }
   .b-tailscale { background: rgba(167,139,250,.20); color: #ddd6fe; }
   .b-aTrust { background: rgba(245,158,11,.18); color: #fcd34d; }
+  .kpi-card { transition: .16s ease; position: relative; }
+  .kpi-card.clickable { cursor: pointer; }
+  .kpi-card.clickable:hover { border-color: rgba(56,189,248,.52); transform: translateY(-1px); }
+  .kpi-hint { font-size: 11px; color: var(--brand); margin-top: 6px; font-weight: 600; }
+  .onboard-card {
+    padding: 15px 17px; margin-bottom: 12px;
+    background: linear-gradient(135deg, rgba(16,185,129,.10), rgba(56,189,248,.08));
+    border-color: rgba(16,185,129,.38);
+  }
+  .onboard-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  @media (max-width: 960px) { .onboard-grid { grid-template-columns: 1fr; } }
+  .onboard-step {
+    background: rgba(10, 18, 32, .72); border: 1px solid rgba(148,163,184,.18);
+    border-radius: 12px; padding: 11px 13px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+  }
+  .onboard-step.done { border-color: rgba(16,185,129,.45); background: rgba(16,185,129,.08); }
+  .onboard-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; font-weight: 700; }
+  .onboard-feedback {
+    margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.5;
+    background: rgba(15,23,42,.8); border: 1px solid rgba(56,189,248,.35); display: none;
+  }
+  .onboard-feedback.ok { border-color: rgba(16,185,129,.5); color: #a7f3d0; }
+  .onboard-feedback.err { border-color: rgba(244,63,94,.5); color: #fecdd3; }
+  .glossary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 780px) { .glossary-grid { grid-template-columns: 1fr; } }
+  .glossary-item { background: rgba(15,23,42,.72); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; }
+  .glossary-item h4 { margin: 0 0 5px; font-size: 13.5px; color: #7dd3fc; }
+  .glossary-item p { margin: 0; font-size: 12.5px; color: #cbd5e1; line-height: 1.55; }
+  .audit-flash { animation: auditPulse 1.4s ease; }
+  @keyframes auditPulse {
+    0% { box-shadow: 0 0 0 0 rgba(56,189,248,.65); border-color: rgba(56,189,248,.85); }
+    100% { box-shadow: 0 18px 40px rgba(0,0,0,.35); border-color: var(--border); }
+  }
   .section-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid rgba(148,163,184,.12); }
@@ -123,21 +157,23 @@
     <div class="brand">
       <div class="logo">🌐</div>
       <div>
-        <div class="title">AI NetGuard <span style="font-size:11px;color:var(--brand);font-weight:600">Windows</span></div>
+        <div class="title">AI NetGuard <span style="font-size:11px;color:var(--brand);font-weight:600">Desktop</span></div>
         <div class="sub" id="subStatus">连接中...</div>
       </div>
       <span class="pill" id="overallPill">检测中</span>
     </div>
     <div class="actions">
-      <button id="btnKS" onclick="toggleKillSwitch()">断网保护: 关</button>
-      <select id="pauseSelect" onchange="pauseKS(this.value)">
+      <button id="btnKS" onclick="toggleKillSwitch()" title="当受监控应用发生物理直连泄漏或出口 IP 漂移时，自动冻结或终止进程">断网保护: 关</button>
+      <select id="pauseSelect" onchange="pauseKS(this.value)" title="临时暂停断网保护，到期自动恢复">
         <option value="">临时暂停...</option>
         <option value="5">暂停 5 分钟</option>
         <option value="15">暂停 15 分钟</option>
         <option value="30">暂停 30 分钟</option>
         <option value="0">立即恢复</option>
       </select>
-      <button onclick="probeNow()">立即测速</button>
+      <button onclick="probeNow()" title="立即探测出口 IP、延迟与 WebRTC 防泄漏状态">立即测速</button>
+      <button class="primary" onclick="lockExit()" title="把当前出口 IP 锁定为唯一合规基准，换 IP 即告警">固定当前 IP</button>
+      <button onclick="openHelp()">? 新手引导</button>
       <button onclick="openSettings()">⚙ 设置</button>
     </div>
   </div>
@@ -153,31 +189,66 @@
   </div>
 
   <div id="tab-overview">
-    <div id="claudeBanner" class="glass banner" style="display:none">
-      <div>
-        <div style="font-weight:700;font-size:14px">🛡️ Claude 防封环境未就绪</div>
-        <div class="sub">一键校验当前出口是否为纯净静态 ISP IP、锁定基准 IP、启用断网保护并死绑 Claude CLI。</div>
+    <div id="onboardingCard" class="glass onboard-card">
+      <div class="section-title" style="margin-bottom:4px">
+        <span>🧭 新手 3 步上手向导 <span class="badge b-proxyLock" id="onboardProgress" style="margin-left:6px">0 / 3 已就绪</span></span>
+        <div class="actions">
+          <button onclick="openHelp()">名词解释</button>
+          <button id="btnCollapseOnboard" onclick="dismissOnboarding()">收起向导</button>
+        </div>
       </div>
-      <div class="actions">
-        <button class="emerald" onclick="oneClickClaudeSetup()">一键配置 Claude 防封</button>
+      <div class="sub">按以下 3 步完成后即可关闭窗口，程序会常驻右下角托盘自动护航（随时可点右上角「? 新手引导」重开）。</div>
+      <div class="onboard-grid">
+        <div class="onboard-step" id="obStep1">
+          <div>
+            <div class="onboard-step-head"><span>1. 代理与 TUN 虚拟隧道</span><span class="badge" id="obBadge1">检查中</span></div>
+            <div class="sub" id="obDesc1" style="margin-top:6px;line-height:1.5">正在检查本地代理与 TUN 网卡...</div>
+          </div>
+          <div class="actions" id="obActions1"></div>
+        </div>
+        <div class="onboard-step" id="obStep2">
+          <div>
+            <div class="onboard-step-head"><span>2. 测速校验 & 一键防封</span><span class="badge" id="obBadge2">待配置</span></div>
+            <div class="sub" id="obDesc2" style="margin-top:6px;line-height:1.5">确认当前代理节点是你打算固定使用的出口后，点击一键配置。</div>
+          </div>
+          <div class="actions">
+            <button onclick="probeNow()">立即测速</button>
+            <button class="emerald" onclick="oneClickClaudeSetup()">一键配置 Claude 防封</button>
+            <button onclick="jumpToStaticIpTool()">配置静态住宅 IP</button>
+          </div>
+        </div>
+        <div class="onboard-step" id="obStep3">
+          <div>
+            <div class="onboard-step-head"><span>3. 体检达标 & 后台托管</span><span class="badge" id="obBadge3">检查中</span></div>
+            <div class="sub" id="obDesc3" style="margin-top:6px;line-height:1.5">确认安全体检达标后，可直接关闭本窗口，托盘仍在后台保护。</div>
+          </div>
+          <div class="actions">
+            <button onclick="jumpToAuditFix()">查看体检与修复</button>
+            <button onclick="runAuditNow()">刷新体检</button>
+          </div>
+        </div>
       </div>
+      <div id="onboardingFeedback" class="onboard-feedback"></div>
     </div>
 
     <div class="grid-3" style="margin-bottom:12px">
-      <div class="glass card">
+      <div class="glass card kpi-card clickable" onclick="jumpToAuditFix()">
         <div class="kpi-label">代理与虚拟隧道</div>
         <div class="kpi-val" id="kpiProxy">-</div>
         <div class="kpi-sub" id="kpiTunnels">-</div>
+        <div class="kpi-hint" id="kpiProxyHint">点击查看 TUN 与代理检查 →</div>
       </div>
-      <div class="glass card">
+      <div class="glass card kpi-card clickable" onclick="handleExitKpiClick()">
         <div class="kpi-label">Claude 出口与 1-RTT 延迟</div>
         <div class="kpi-val" id="kpiExit">-</div>
         <div class="kpi-sub" id="kpiBaseline">-</div>
+        <div class="kpi-hint" id="kpiExitHint">点击测速或调整基准 IP →</div>
       </div>
-      <div class="glass card">
+      <div class="glass card kpi-card clickable" onclick="jumpToAuditFix()">
         <div class="kpi-label">WebRTC / STUN & 体检评分</div>
         <div class="kpi-val" id="kpiWebRTC">-</div>
         <div class="kpi-sub" id="kpiAuditScore">-</div>
+        <div class="kpi-hint" id="kpiAuditHint">点击查看扣分项与一键修复 →</div>
       </div>
     </div>
 
@@ -241,7 +312,7 @@
 
   <div id="tab-tools" style="display:none">
     <div class="grid-2" style="margin-bottom:12px">
-      <div class="glass card">
+      <div class="glass card" id="auditCard">
         <div class="section-title">
           <span>7 项实时安全体检</span>
           <button onclick="runAuditNow()">重新体检</button>
@@ -255,6 +326,33 @@
         </div>
         <div id="dryRunBox" class="sub">点击「运行演练」模拟直连泄漏并验证 NtSuspendProcess / Terminate 阻断链路。</div>
       </div>
+    </div>
+
+    <div class="glass card" id="staticIpCard" style="margin-bottom:12px">
+      <div class="section-title">
+        <span>🏠 静态住宅 IP 节点生成器（SOCKS5 / HTTP + Clash 链式代理）</span>
+        <div class="actions">
+          <button onclick="copyStaticIpYaml()">复制 Clash 节点 YAML</button>
+          <button class="primary" onclick="syncStaticIpToRules()">同步节点名到下方分流规则</button>
+        </div>
+      </div>
+      <div class="sub" style="margin-bottom:10px">支持直接粘贴 <code>IP:端口:账号:密码</code> 或 <code>socks5://账号:密码@IP:端口</code> 一键解析；国内直连慢时填写「中转策略组 (dialer-proxy)」即可通过机场/TAG中转落地。</div>
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <input id="sipQuick" placeholder="快捷粘贴：IP:端口:账号:密码 或 socks5://user:pass@ip:port" style="flex:2;min-width:260px" oninput="parseStaticIpQuick(this.value)" />
+        <input id="sipName" value="静态住宅IP" placeholder="节点名" style="flex:1;min-width:120px" oninput="renderStaticIpYaml()" />
+        <select id="sipProto" style="width:110px" onchange="renderStaticIpYaml()">
+          <option value="socks5">SOCKS5</option>
+          <option value="http">HTTP</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <input id="sipHost" placeholder="住宅 IP (如 104.249.1.2)" style="flex:1.4;min-width:150px" oninput="renderStaticIpYaml()" />
+        <input id="sipPort" placeholder="端口 (如 1080)" style="width:110px" oninput="renderStaticIpYaml()" />
+        <input id="sipUser" placeholder="账号 (可空)" style="flex:1;min-width:110px" oninput="renderStaticIpYaml()" />
+        <input id="sipPass" placeholder="密码 (可空)" style="flex:1;min-width:110px" oninput="renderStaticIpYaml()" />
+        <input id="sipDialer" value="PROXY" placeholder="中转策略组 dialer-proxy (直连留空)" style="flex:1.2;min-width:170px" oninput="renderStaticIpYaml()" />
+      </div>
+      <pre id="sipYamlOut" style="margin:0"></pre>
     </div>
 
     <div class="glass card">
@@ -339,6 +437,45 @@
       <button onclick="undoLast()">撤销上次配置</button>
       <button class="primary" onclick="saveSettings()">保存配置</button>
     </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="helpModal">
+  <div class="glass modal">
+    <div class="section-title">
+      <span>? 新手指南 & 界面名词白话说明</span>
+      <div class="actions">
+        <button class="emerald" onclick="reopenOnboarding()">重新展开首页 3 步向导</button>
+        <button onclick="closeHelp()">关闭</button>
+      </div>
+    </div>
+    <div class="glossary-grid" style="margin-bottom:12px">
+      <div class="glossary-item">
+        <h4>🟢 代理锁死（最安全）</h4>
+        <p>应用正显式连接本机代理端口（如 <code>127.0.0.1:7897</code>）。只要代理软件关了，应用请求会直接报错，<strong>绝不会偷偷走普通宽带直连</strong>。</p>
+      </div>
+      <div class="glossary-item">
+        <h4>🟡 仅 TUN（黄色预警）</h4>
+        <p>表示你给该应用开了「严检」，但它没有走 <code>:7897</code> 端口，而是只靠虚拟网卡 TUN 兜底。虽然此刻没泄漏，但切换 Wi-Fi 或睡眠唤醒瞬间存在回退直连风险。</p>
+      </div>
+      <div class="glossary-item">
+        <h4>🔍 严检（严格检测显式代理）</h4>
+        <p>开启后，除了会把纯 TUN 流量标黄提醒为「仅 TUN」，一旦检测到本地代理端口离线，<strong>断网保护会不等直连出现就提前冻结该应用</strong>。Claude/浏览器建议开，纯靠 TUN 接管的 CLI/桌面进程可关。</p>
+      </div>
+      <div class="glossary-item">
+        <h4>🔒 锁IP（防同国家换 IP）</h4>
+        <p>不仅看「国家对不对」，还死盯具体出口 IP 是否变化。就算都在日本/美国，从住宅 IP 跳到机房 IP 也会触发保护。<strong>Claude 账号强烈建议开启</strong>；动态换节点的浏览器请关闭。</p>
+      </div>
+      <div class="glossary-item">
+        <h4>🛡️ 断网保护（Kill Switch）</h4>
+        <p>当检测到物理网卡直连泄漏、WebRTC 漏 IP 或触发锁 IP 漂移时，自动通过 <code>NtSuspendProcess</code> <strong>冻结进程保留现场</strong>（代理恢复后自动解冻），防止封号。</p>
+      </div>
+      <div class="glossary-item">
+        <h4>🏠 静态住宅 IP + 链式代理</h4>
+        <p>如果卖家给的是纯 <code>IP:端口:账密</code> 海外住宅 IP 且国内直连超时，可在「工具 → 静态住宅 IP 生成器」填写机场/TAG策略组名作为 <code>dialer-proxy</code> 中转落地，再点「一键配置 Claude 防封」锁定。</p>
+      </div>
+    </div>
+    <div class="sub">💡 提示：关闭 AI NetGuard 窗口不会退出软件，它会缩小到屏幕右下角系统托盘继续在后台守护（右键托盘可随时退出或开关保护）。</div>
   </div>
 </div>
 
@@ -436,13 +573,14 @@ function render(state) {
   document.getElementById('subStatus').textContent =
     `${h.detectedProxySource || '-'} · ${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 0}`;
 
-  const needsSetup = !s.killSwitchEnabled || !s.expectedExitIP || !h.claudeSettingsBound;
-  document.getElementById('claudeBanner').style.display = needsSetup ? 'flex' : 'none';
+  renderOnboarding(state, anyLeak);
 
   document.getElementById('kpiProxy').textContent = h.proxyPortOpen
     ? `${h.detectedProxyHost}:${h.detectedProxyPort}` : '代理端口离线';
   const tuns = (h.activeTunnels || []).map(t => `${t.label}:${t.interface}`).join(', ');
   document.getElementById('kpiTunnels').textContent = tuns ? `TUN/VPN: ${tuns}` : '未检测到虚拟 TUN 网卡';
+  document.getElementById('kpiProxyHint').textContent = (!h.proxyPortOpen || !h.shadowrocketTunnelUp)
+    ? '⚠ 点击查看 TUN 与端口解决步骤 →' : '✓ 代理与 TUN 正常 · 点击核查 →';
 
   const cp = state.claudeProbe;
   if (cp && cp.ip) {
@@ -453,11 +591,15 @@ function render(state) {
   }
   document.getElementById('kpiBaseline').textContent = s.expectedExitIP
     ? `锁定基准: ${s.expectedExitIP} (${s.expectedExitCountry || '?'})` : '尚未锁定基准出口 IP';
+  document.getElementById('kpiExitHint').textContent = (cp && cp.ip)
+    ? '点击修改基准 IP 或国家围栏 →' : '点击立即测速探测当前出口 →';
 
   const wp = state.webRTCProbe;
   document.getElementById('kpiWebRTC').textContent = wp ? (wp.status === 'leaked' ? '⚠ 存在泄漏' : '✓ 已防护') : '待探测';
   const rep = state.healthReport;
   document.getElementById('kpiAuditScore').textContent = rep ? `安全体检: ${rep.score}/100` : '体检计算中...';
+  document.getElementById('kpiAuditHint').textContent = (wp && wp.status === 'leaked') || (rep && rep.score < 85)
+    ? '⚠ 点击直达体检与一键修复 →' : '✓ 防护达标 · 点击查看明细 →';
 
   renderRouteMap(snaps, h, cp);
   renderTrafficChart(state.globalHistory || []);
@@ -552,9 +694,24 @@ function renderAppsList(snaps) {
   const el = document.getElementById('appsList');
   const runningCount = snaps.filter(s => s.isRunning).length;
   document.getElementById('appsSummary').textContent = `${runningCount} 个运行中 / ${snaps.length} 个监控项`;
+  const routeTooltips = {
+    proxyLock: '代理锁死：应用显式连入本地代理端口，代理一断立即报错，绝不偷走直连',
+    shadowrocketTUN: 'VPN TUN：流量经虚拟网卡隧道转发；如无需显式端口限制即为安全',
+    directLeak: '直连泄漏：正在通过物理网卡直接访问公网！建议立即开启断网保护并配置分流',
+    tailscale: 'Mesh：通过 Tailscale 虚拟组网流量',
+    aTrust: '内网：通过企业 Split-Tunnel VPN 访问内网',
+    localIPC: '本地 IPC：仅本机进程间通信'
+  };
   el.innerHTML = snaps.map(s => {
     const rk = s.primaryRoute || (s.isRunning ? 'idle' : 'stopped');
-    const rkLabel = ({proxyLock:'代理锁死',shadowrocketTUN:'VPN TUN',directLeak:'直连泄漏!',tailscale:'Mesh',aTrust:'内网',localIPC:'本地IPC',idle:'空闲',stopped:'未运行'})[rk] || rk;
+    const isTunOnly = !!s.hasTunnelOnlyWarning;
+    const rkLabel = isTunOnly
+      ? '仅 TUN'
+      : (({proxyLock:'代理锁死',shadowrocketTUN:'VPN TUN',directLeak:'直连泄漏!',tailscale:'Mesh',aTrust:'内网',localIPC:'本地IPC',idle:'空闲',stopped:'未运行'})[rk] || rk);
+    const badgeClass = isTunOnly ? 'b-hasTunnelOnly' : `b-${rk}`;
+    const badgeTip = isTunOnly
+      ? '已开启「严检」，但应用当前只走了虚拟网卡 TUN、未显式连入代理端口，TUN 闪断时存在回退风险'
+      : (routeTooltips[rk] || '');
     const exitStr = s.appExitProbe && s.appExitProbe.ip ? `${s.appExitProbe.country || '?'} ${s.appExitProbe.ip}` : '';
     const frozenBtn = s.isFrozen ? `<button class="emerald" onclick="resumeApp('${s.config.id}')">解冻</button>` : '';
     const launchBtn = s.config.bundlePath ? `<button onclick="safeLaunch('${s.config.id}')">代理安全启动</button>` : '';
@@ -567,8 +724,9 @@ function renderAppsList(snaps) {
         ${s.exitIPDriftMessage ? `<div style="color:#fda4af;font-size:12px">🔒 ${esc(s.exitIPDriftMessage)}</div>` : ''}
       </div>
       <div class="actions" onclick="event.stopPropagation()">
-        <span class="badge b-${rk}">${rkLabel}</span>
-        ${s.config.freezeOnExitIPChange ? '<span class="badge">锁IP</span>' : ''}
+        <span class="badge ${badgeClass}" title="${esc(badgeTip)}">${rkLabel}</span>
+        ${s.config.requireExplicitProxy ? '<span class="badge" title="严检：强制要求走显式代理端口，端口离线或仅走TUN都会预警/断网">严检</span>' : ''}
+        ${s.config.freezeOnExitIPChange ? '<span class="badge" title="锁IP：同国家内更换出口 IP（如住宅切机房）也会触发断网保护">锁IP</span>' : ''}
         ${frozenBtn}
         ${launchBtn}
       </div>
@@ -665,16 +823,140 @@ async function pauseKS(val) {
   toast(m > 0 ? `断网保护已暂停 ${m} 分钟` : '已恢复断网保护');
 }
 async function probeNow() { await api('/api/probe', 'POST', {}); toast('正在探测出口 IP 与 WebRTC...'); }
-async function lockExit() { const r = await api('/api/lock-exit', 'POST', {}); toast(r.message || '操作完成'); }
+async function lockExit() {
+  const r = await api('/api/lock-exit', 'POST', {});
+  toast(r.message || '操作完成');
+  setOnboardingFeedback(r.message || '已更新基准出口 IP', !!r.ok);
+}
 async function resumeApp(appId) { await api('/api/resume-app', 'POST', { appId }); toast('已解冻进程'); }
 async function safeLaunch(appId) { const r = await api('/api/safe-launch', 'POST', { appId }); toast(r.ok ? '已用代理参数安全重启' : ('启动失败: ' + r.error)); }
 async function runAuditNow() { await api('/api/audit', 'POST', {}); toast('体检已刷新'); }
 
+function setOnboardingFeedback(msg, ok) {
+  const box = document.getElementById('onboardingFeedback');
+  if (!box) return;
+  if (!msg) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.className = 'onboard-feedback ' + (ok ? 'ok' : 'err');
+  box.textContent = (ok ? '✅ ' : '⚠ ') + msg;
+}
+
+function renderOnboarding(state, anyLeak) {
+  const card = document.getElementById('onboardingCard');
+  if (!card) return;
+  const s = state.settings || {};
+  const h = state.tunnelHealth || {};
+  const cp = state.claudeProbe;
+  const rep = state.healthReport;
+  const wp = state.webRTCProbe;
+
+  const step1Done = !!h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  const step2Done = !!s.killSwitchEnabled && !!s.expectedExitIP && !!h.claudeSettingsBound;
+  const step3Done = !!rep && rep.score >= 85 && !anyLeak && (!wp || wp.status !== 'leaked');
+  const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
+
+  const collapsed = localStorage.getItem('ainetguard_onboard_collapsed') === '1';
+  card.style.display = collapsed ? 'none' : 'block';
+  document.getElementById('onboardProgress').textContent = `${doneCount} / 3 已就绪`;
+  document.getElementById('onboardProgress').className = 'badge ' + (doneCount === 3 ? 'b-proxyLock' : 'b-hasTunnelOnly');
+
+  const st1 = document.getElementById('obStep1');
+  const b1 = document.getElementById('obBadge1');
+  const d1 = document.getElementById('obDesc1');
+  const a1 = document.getElementById('obActions1');
+  st1.className = 'onboard-step' + (step1Done ? ' done' : '');
+  if (step1Done) {
+    b1.className = 'badge b-proxyLock'; b1.textContent = '已完成';
+    d1.textContent = `代理 ${h.detectedProxySource} (${h.detectedProxyHost}:${h.detectedProxyPort}) 与虚拟 TUN 隧道均已就绪。`;
+    a1.innerHTML = '';
+  } else if (!h.proxyPortOpen) {
+    b1.className = 'badge b-directLeak'; b1.textContent = '待启动代理';
+    d1.textContent = '未检测到本地代理端口，请先打开 Clash / v2rayN 并开启「系统代理」。';
+    a1.innerHTML = `<button onclick="openSettings()">核对代理端口</button><button onclick="applyAuditFix('openSystemProxySettings')">系统代理设置</button>`;
+  } else {
+    b1.className = 'badge b-hasTunnelOnly'; b1.textContent = '缺 TUN 模式';
+    d1.textContent = `代理 (${h.detectedProxyHost}:${h.detectedProxyPort}) 已在线，但未开 TUN 网卡。请去 Clash 打开「TUN 模式 + UDP 转发」，防止 UDP/CLI 绕过代理。`;
+    a1.innerHTML = `<button onclick="applyAuditFix('launchDetectedProxyApp')">打开代理软件</button><button onclick="applyAuditFix('openSystemNetworkSettings')">网络设置</button>`;
+  }
+
+  const st2 = document.getElementById('obStep2');
+  const b2 = document.getElementById('obBadge2');
+  const d2 = document.getElementById('obDesc2');
+  st2.className = 'onboard-step' + (step2Done ? ' done' : '');
+  if (step2Done) {
+    b2.className = 'badge b-proxyLock'; b2.textContent = '已锁定';
+    d2.textContent = `已锁定基准 ${s.expectedExitIP} (${s.expectedExitCountry || '?'})，断网保护与 Claude CLI 死绑已启用。`;
+  } else {
+    b2.className = 'badge b-hasTunnelOnly'; b2.textContent = '待配置';
+    const curExit = (cp && cp.ip) ? `当前探测出口：${cp.country || '?'} ${cp.ip}。` : '先确认代理软件已切到目标静态节点，再点下方按钮：';
+    d2.textContent = `${curExit}点击「一键配置 Claude 防封」会自动锁 IP、开断网锁并绑定 Claude CLI。`;
+  }
+
+  const st3 = document.getElementById('obStep3');
+  const b3 = document.getElementById('obBadge3');
+  const d3 = document.getElementById('obDesc3');
+  st3.className = 'onboard-step' + (step3Done ? ' done' : '');
+  if (step3Done) {
+    b3.className = 'badge b-proxyLock'; b3.textContent = `${rep.score}/100`;
+    d3.textContent = '全部关键防线已通过！现在可直接关闭窗口，软件会在右下角系统托盘持续后台保护。';
+  } else {
+    b3.className = 'badge b-hasTunnelOnly'; b3.textContent = rep ? `${rep.score}/100` : '检查中';
+    d3.textContent = '如果评分低于 85 或提示 WebRTC 泄漏，点下方查看具体扣分项和修复步骤。';
+  }
+}
+
+function dismissOnboarding() {
+  localStorage.setItem('ainetguard_onboard_collapsed', '1');
+  const card = document.getElementById('onboardingCard');
+  if (card) card.style.display = 'none';
+  toast('已收起向导，可随时点右上角「? 新手引导」重开');
+}
+function reopenOnboarding() {
+  localStorage.removeItem('ainetguard_onboard_collapsed');
+  closeHelp();
+  switchTab('overview', document.querySelectorAll('.tab-btn')[0]);
+  if (STATE) render(STATE);
+}
+function openHelp() { document.getElementById('helpModal').classList.add('open'); }
+function closeHelp() { document.getElementById('helpModal').classList.remove('open'); }
+function jumpToAuditFix() {
+  switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+  const card = document.getElementById('auditCard');
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    card.classList.remove('audit-flash');
+    void card.offsetWidth;
+    card.classList.add('audit-flash');
+  }
+}
+function jumpToStaticIpTool() {
+  switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+  const card = document.getElementById('staticIpCard');
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    card.classList.remove('audit-flash');
+    void card.offsetWidth;
+    card.classList.add('audit-flash');
+  }
+}
+function handleExitKpiClick() {
+  if (STATE && STATE.claudeProbe && STATE.claudeProbe.ip) openSettings();
+  else probeNow();
+}
+
 async function oneClickClaudeSetup() {
   toast('正在检测出口 ISP 质量并配置 Claude 防封环境...');
+  setOnboardingFeedback('正在校验当前出口地区与 ISP 纯净度，请稍候...', true);
   const r = await api('/api/claude-setup', 'POST', {});
-  if (r.ok) toast('Claude 防封环境配置完成');
-  else toast((r.structured && r.structured.blockedReason) || '配置被安全拦截');
+  if (r.ok) {
+    toast('Claude 防封环境配置完成');
+    const ip = r.structured && r.structured.exitIP ? `${r.structured.exitIP} (${r.structured.exitCountry || '?'})` : '当前出口';
+    setOnboardingFeedback(`配置完成！已锁定基准 ${ip}、开启断网保护（冻结防漏 + IP 漂移联动）并绑定 Claude CLI。`, true);
+  } else {
+    const reason = (r.structured && r.structured.blockedReason) || '配置被安全拦截';
+    toast(reason);
+    setOnboardingFeedback(reason, false);
+  }
 }
 
 async function runDryRunNow() {
@@ -768,8 +1050,9 @@ function renderSettingsApps() {
         <div class="sub">进程匹配: ${esc((a.processPatterns||[]).join(', '))}</div>
       </div>
       <div class="actions">
-        <label style="font-size:12px"><input type="checkbox" ${a.protectWithKillSwitch ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].protectWithKillSwitch=this.checked"> 防漏保护</label>
-        <label style="font-size:12px"><input type="checkbox" ${a.freezeOnExitIPChange ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].freezeOnExitIPChange=this.checked"> 锁IP</label>
+        <label style="font-size:12px" title="发现直连泄漏或 IP 漂移时自动冻结进程"><input type="checkbox" ${a.protectWithKillSwitch ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].protectWithKillSwitch=this.checked"> 防漏保护</label>
+        <label style="font-size:12px" title="强制要求走显式代理端口；只走 TUN 会标黄预警，端口离线立刻拦截"><input type="checkbox" ${a.requireExplicitProxy ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].requireExplicitProxy=this.checked"> 严检</label>
+        <label style="font-size:12px" title="同国家内更换出口 IP 也会触发断网保护（推荐 Claude）"><input type="checkbox" ${a.freezeOnExitIPChange ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].freezeOnExitIPChange=this.checked"> 锁IP</label>
         <input value="${esc(a.expectedCountries||'')}" placeholder="国家(JP)" style="width:78px" onchange="draftSettings.monitoredApps[${idx}].expectedCountries=this.value.toUpperCase()">
       </div>
     </div>
@@ -820,6 +1103,71 @@ async function undoLast() {
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+function parseStaticIpQuick(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return;
+  try {
+    if (s.includes('://')) {
+      const u = new URL(s);
+      document.getElementById('sipProto').value = u.protocol.startsWith('http') ? 'http' : 'socks5';
+      document.getElementById('sipHost').value = u.hostname || '';
+      document.getElementById('sipPort').value = u.port || '';
+      document.getElementById('sipUser').value = decodeURIComponent(u.username || '');
+      document.getElementById('sipPass').value = decodeURIComponent(u.password || '');
+      renderStaticIpYaml();
+      return;
+    }
+  } catch {}
+  const parts = s.split(':');
+  if (parts.length >= 2) {
+    document.getElementById('sipHost').value = parts[0].trim();
+    document.getElementById('sipPort').value = parts[1].trim();
+    if (parts.length >= 3) document.getElementById('sipUser').value = parts[2].trim();
+    if (parts.length >= 4) document.getElementById('sipPass').value = parts.slice(3).join(':').trim();
+    renderStaticIpYaml();
+  }
+}
+
+function renderStaticIpYaml() {
+  const out = document.getElementById('sipYamlOut');
+  if (!out) return;
+  const name = (document.getElementById('sipName').value || '静态住宅IP').trim();
+  const proto = document.getElementById('sipProto').value || 'socks5';
+  const host = (document.getElementById('sipHost').value || '你的住宅IP').trim();
+  const port = (document.getElementById('sipPort').value || '1080').trim();
+  const user = document.getElementById('sipUser').value.trim();
+  const pass = document.getElementById('sipPass').value.trim();
+  const dialer = document.getElementById('sipDialer').value.trim();
+  const lines = [
+    '# 粘贴到 Clash Verge Rev / Mihomo Party / FlClash 的当前订阅「扩展配置 / Merge」proxies: 下：',
+    'proxies:',
+    `  - name: "${name}"`,
+    `    type: ${proto}`,
+    `    server: ${host}`,
+    `    port: ${port}`
+  ];
+  if (user) lines.push(`    username: "${user}"`);
+  if (pass) lines.push(`    password: "${pass}"`);
+  if (proto === 'socks5') lines.push('    udp: true');
+  if (dialer) lines.push(`    dialer-proxy: "${dialer}"   # 若国内直连住宅 IP 超时，通过此机场/TAG策略组中转落地`);
+  out.textContent = lines.join('\n');
+}
+
+function copyStaticIpYaml() {
+  const txt = document.getElementById('sipYamlOut').textContent || '';
+  navigator.clipboard.writeText(txt);
+  toast('已复制静态住宅 IP Clash 节点配置');
+}
+
+function syncStaticIpToRules() {
+  const name = (document.getElementById('sipName').value || '静态住宅IP').trim();
+  document.getElementById('rulePolicy').value = name;
+  generateRules(false);
+  toast(`已将分流策略组更新为「${name}」，下方规则已刷新`);
+}
+
+renderStaticIpYaml();
 
 const es = new EventSource('/api/events');
 es.onmessage = (ev) => {

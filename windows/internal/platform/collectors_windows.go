@@ -1114,7 +1114,7 @@ func SetLaunchAtLogin(enabled bool) error {
 	if err != nil {
 		return err
 	}
-	cmdUTF16, _ := syscall.UTF16FromString(fmt.Sprintf(`"%s"`, exe))
+	cmdUTF16, _ := syscall.UTF16FromString(fmt.Sprintf(`"%s" --minimized`, exe))
 	ret2, _, _ := procRegSetValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, regSZ, uintptr(unsafe.Pointer(&cmdUTF16[0])), uintptr(len(cmdUTF16)*2))
 	if ret2 != 0 {
 		return fmt.Errorf("写入开机启动注册表失败 (code=%d)", ret2)
@@ -1147,6 +1147,27 @@ func SafeLaunchApp(exePath, proxyHost string, proxyPort int) error {
 
 func OpenBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+// OpenAppWindowOrBrowser 当 WebView2 不可用时，优先用 Edge/Chrome --app 模式打开无地址栏窗口，否则回退默认浏览器。
+func OpenAppWindowOrBrowser(url string) {
+	candidates := []string{
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
+		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+		filepath.Join(os.Getenv("LOCALAPPDATA"), "Google", "Chrome", "Application", "chrome.exe"),
+	}
+	for _, p := range candidates {
+		if p != "" {
+			if _, err := os.Stat(p); err == nil {
+				if err := exec.Command(p, "--app="+url, "--window-size=1180,780").Start(); err == nil {
+					return
+				}
+			}
+		}
+	}
+	OpenBrowser(url)
 }
 
 func OpenSystemProxySettings() {

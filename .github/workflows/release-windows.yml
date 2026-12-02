@@ -1,0 +1,133 @@
+name: Release Windows Installer & Portable Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.3.5)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: windows/go.sum
+
+      - name: Resolve version tag
+        id: ver
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $ver = $tag.TrimStart("v")
+          Write-Output "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run Windows Go tests and vet
+        working-directory: windows
+        run: |
+          go test -v ./...
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go vet ./...
+          $env:GOARCH = "arm64"
+          go vet ./...
+
+      - name: Install go-winres & embed Windows resources
+        working-directory: windows
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          $goBin = Join-Path (go env GOPATH) "bin"
+          $env:PATH = "$goBin;$env:PATH"
+          $ver = "${{ steps.ver.outputs.ver }}"
+          go-winres make --in winres/winres.json --arch amd64,arm64 --product-version "$ver.0" --file-version "$ver.0" --out cmd/ai-netguard/rsrc
+
+      - name: Build Windows Desktop App & CLI (amd64 & arm64)
+        working-directory: windows
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/cli, dist/arm64/cli | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/AI-NetGuard.exe ./cmd/ai-netguard
+          go build -trimpath -ldflags="-s -w" -o dist/cli/ai-netguard.exe ./cmd/ai-netguard
+
+          $env:GOARCH = "arm64"
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/arm64/AI-NetGuard.exe ./cmd/ai-netguard
+          go build -trimpath -ldflags="-s -w" -o dist/arm64/cli/ai-netguard.exe ./cmd/ai-netguard
+
+      - name: Build NSIS Setup Installer (amd64)
+        working-directory: windows
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+            $env:PATH = "C:\Program Files (x86)\NSIS;C:\Program Files\NSIS;$env:PATH"
+          }
+          $ver = "${{ steps.ver.outputs.ver }}"
+          makensis -DVERSION="$ver" installer/installer.nsi
+
+      - name: Package portable zips & SHA-256 checksums
+        working-directory: windows
+        run: |
+          $ver = "${{ steps.ver.outputs.ver }}"
+          $readmeLines = @(
+            'AI NetGuard Windows 使用说明'
+            '============================'
+            '1. 日常使用：直接双击运行本目录下的 AI-NetGuard.exe（无黑框原生桌面窗口 + 右下角系统托盘常驻）。'
+            '2. 命令行/Agent 工具：cli\ai-netguard.exe（可在 PowerShell 中运行 cli\ai-netguard.exe install-cli 注册全局命令）。'
+            '3. 关闭窗口后软件会最小化到系统托盘继续在后台防漏保护；如需彻底退出请右键托盘图标选择「退出 AI NetGuard」。'
+          )
+          Set-Content -Path "dist/使用说明.txt" -Value ($readmeLines -join "`r`n") -Encoding UTF8
+          Set-Content -Path "dist/arm64/使用说明.txt" -Value ($readmeLines -join "`r`n") -Encoding UTF8
+
+          Compress-Archive -Force -Path "dist/AI-NetGuard.exe","dist/使用说明.txt","dist/cli" -DestinationPath "dist/AINetGuard-v$ver-windows-amd64-portable.zip"
+          Compress-Archive -Force -Path "dist/arm64/AI-NetGuard.exe","dist/arm64/使用说明.txt","dist/arm64/cli" -DestinationPath "dist/AINetGuard-v$ver-windows-arm64-portable.zip"
+
+          $files = @(
+            "dist/AINetGuard-v$ver-windows-amd64-setup.exe",
+            "dist/AINetGuard-v$ver-windows-amd64-portable.zip",
+            "dist/AINetGuard-v$ver-windows-arm64-portable.zip"
+          )
+          $sums = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+            "$h  $(Split-Path -Leaf $f)"
+          }
+          Set-Content -Path "dist/SHA256SUMS-windows.txt" -Value $sums -Encoding UTF8
+          Get-Content "dist/SHA256SUMS-windows.txt"
+
+      - name: Upload Windows artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.ver }}"
+          $releaseExists = $true
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) { $releaseExists = $false }
+          if (-not $releaseExists) {
+            gh release create $tag --title "AI NetGuard $tag" --generate-notes
+          }
+          gh release upload $tag `
+            "windows/dist/AINetGuard-v$ver-windows-amd64-setup.exe" `
+            "windows/dist/AINetGuard-v$ver-windows-amd64-portable.zip" `
+            "windows/dist/AINetGuard-v$ver-windows-arm64-portable.zip" `
+            "windows/dist/SHA256SUMS-windows.txt" `
+            --clobber

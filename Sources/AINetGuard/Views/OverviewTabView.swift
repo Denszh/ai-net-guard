@@ -13,6 +13,7 @@ struct OverviewTabView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
     let onJumpToConnections: (String) -> Void
+    var onJumpToTools: () -> Void = {}
     @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
     @State private var expandedAppId: String? = nil
     @State private var selectedRouteAppId: String? = nil
@@ -118,7 +119,7 @@ struct OverviewTabView: View {
                     .liquidGlassCard(cornerRadius: 12)
                 }
 
-                SecurityHealthStrip(engine: engine, compact: true)
+                SecurityHealthStrip(engine: engine, compact: true, onJumpToTools: onJumpToTools)
             }
             .padding(11)
         }
@@ -182,14 +183,25 @@ struct OverviewTabView: View {
     }
 
     private var claudeOnboardingCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let h = engine.tunnelHealth
+        let s = engine.settings
+        let step1Done = h.proxyPortOpen && (h.shadowrocketTunnelUp || h.aTrustTunnelUp || h.tailscaleTunnelUp)
+        let claudeLocked = s.monitoredApps.first(where: { $0.id == "claude" })?.freezeOnExitIPChange ?? false
+        let step2Done = s.killSwitchEnabled && !s.expectedExitIP.isEmpty && h.claudeSettingsBound && claudeLocked
+        let score = engine.healthReport?.score ?? 0
+        let hasLeak = engine.snapshots.contains(where: \.hasDirectLeak) || engine.snapshots.contains(where: \.hasWebRTCLeak)
+        let step3Done = (engine.healthReport != nil) && score >= 85 && !hasLeak
+        let doneCount = [step1Done, step2Done, step3Done].filter { $0 }.count
+
+        return VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 6) {
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.tunnel)
-                Text("Claude 防封环境引导（静态 ISP + 换 IP 自动冻结）")
+                Text("新手 3 步防封向导")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
+                StatusBadge(text: "\(doneCount)/3 已就绪", color: doneCount == 3 ? palette.safe : palette.warning)
                 Spacer()
                 Button {
                     engine.claudeSetupFeedback = nil
@@ -200,13 +212,52 @@ struct OverviewTabView: View {
                         .foregroundStyle(palette.textMuted)
                 }
                 .buttonStyle(.plain)
-                .help("关闭引导卡片")
+                .help("收起向导卡片（可从右上角 ? 随时重开）")
             }
 
-            Text(engine.claudeSetupFeedback ?? "Claude 需固定静态住宅/ISP 出口且禁止频繁换 IP。点击一键配置将检测出口 ISP 质量、锁定基准 IP、启用换 IP 断网锁并死绑 Claude CLI。")
-                .font(.system(size: 10))
-                .foregroundStyle(engine.claudeSetupFeedback != nil ? palette.tunnel : palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                onboardingStepRow(
+                    done: step1Done,
+                    title: "1. 代理与 TUN 隧道",
+                    detail: step1Done
+                        ? "\(h.detectedProxySource) + 虚拟隧道已就绪"
+                        : (h.proxyPortOpen ? "代理在线但未开 TUN，建议在客户端开启增强/TUN 模式" : "请先打开代理软件与系统代理")
+                )
+                onboardingStepRow(
+                    done: step2Done,
+                    title: "2. 锁定静态出口 & 防封",
+                    detail: step2Done
+                        ? "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 断网锁 + CLI"
+                        : "确认已切到目标节点后，点下方「一键配置 Claude 防封」"
+                )
+                HStack(spacing: 5) {
+                    Image(systemName: step3Done ? "checkmark.circle.fill" : "circle.dashed")
+                        .font(.system(size: 10))
+                        .foregroundStyle(step3Done ? palette.safe : palette.warning)
+                    Text("3. 体检 \(score)/100")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(step3Done ? "达标，可关闭窗口后台常驻" : "未达标可一键去修复")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !step3Done {
+                        Button("查看修复") {
+                            onJumpToTools()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            if let feedback = engine.claudeSetupFeedback {
+                Text(feedback)
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.tunnel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 8) {
                 Button {
@@ -242,6 +293,21 @@ struct OverviewTabView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .liquidGlassCard(accent: palette.tunnel, tint: palette.tunnel.opacity(0.08))
+    }
+
+    private func onboardingStepRow(done: Bool, title: String, detail: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.system(size: 10))
+                .foregroundStyle(done ? palette.safe : palette.warning)
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+            Text(detail)
+                .font(.system(size: 9.5))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+        }
     }
 
     private var frozenBanner: some View {
@@ -595,6 +661,7 @@ struct SecurityHealthStrip: View {
     @ObservedObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
     var compact: Bool = true
+    var onJumpToTools: (() -> Void)? = nil
 
     private var baselineOk: Bool? {
         let hasBase = !engine.settings.expectedExitIP.isEmpty || !engine.settings.expectedExitCountry.isEmpty
@@ -638,6 +705,22 @@ struct SecurityHealthStrip: View {
             )
 
             Spacer(minLength: 4)
+
+            if let onJumpToTools, let rep = engine.healthReport, rep.score < 85 {
+                Button {
+                    onJumpToTools()
+                } label: {
+                    Text("体检 \(rep.score)分·修复")
+                        .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+                        .foregroundStyle(palette.warning)
+                        .padding(.horizontal, compact ? 6.5 : 9)
+                        .padding(.vertical, compact ? 3 : 4.5)
+                        .liquidGlassPill(tint: palette.warning.opacity(0.14))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("跳转到「工具 → 体检」查看扣分项与一键修复")
+            }
 
             Button {
                 engine.triggerQuickReverify()
@@ -726,6 +809,27 @@ struct AppMonitorRow: View {
             return ("空闲", palette.textSecondary)
         }
         return ("未运行", palette.textMuted)
+    }
+
+    private var statusBadgeTooltip: String {
+        if snapshot.isFrozen { return "已冻结：检测到直连或 IP 漂移，已暂停该应用进程保护账号，代理恢复后自动解冻" }
+        if snapshot.hasWebRTCLeak { return "WebRTC 泄漏：检测到 UDP/STUN 直连出站，建议开启代理 TUN 模式并启用 UDP 转发" }
+        if snapshot.hasDirectLeak { return "直连泄漏：应用正通过物理网卡直接出站！请检查分流规则或开启断网保护" }
+        if snapshot.exitIPDriftMessage != nil { return "IP 漂移：出口 IP 相对锁定基准发生变动，已触发锁 IP 防护" }
+        if snapshot.geoViolationMessage != nil { return "围栏违规：当前出口地区不在允许国家列表内" }
+        if snapshot.hasTunnelOnlyWarning { return "仅 TUN：已开启「严检」，但应用目前仅走了虚拟网卡隧道、未走显式代理端口，TUN 闪断时存在回退风险" }
+        if let route = snapshot.primaryRoute {
+            switch route {
+            case .proxyLock: return "代理锁死：正显式连入本地代理端口，代理离线立即失败，最稳固"
+            case .shadowrocketTUN: return "VPN TUN：流量经由虚拟网卡隧道转发"
+            case .aTrust: return "企业内网隧道"
+            case .tailscale: return "Tailscale Mesh 隧道"
+            case .localIPC: return "本机进程间通信"
+            case .directLeak: return "物理网卡直连泄漏"
+            case .unknown: return "未知路由"
+            }
+        }
+        return "监控就绪"
     }
 
     private var hasMetaAlert: Bool {
@@ -818,6 +922,7 @@ struct AppMonitorRow: View {
                             Spacer(minLength: 4)
 
                             StatusBadge(text: statusBadge.text, color: statusBadge.color)
+                                .help(statusBadgeTooltip)
                         }
 
                         HStack(spacing: 6) {
@@ -1080,5 +1185,53 @@ struct SelfAppIconView: View {
                     .offset(x: 2, y: -2)
             }
         }
+    }
+}
+
+struct HelpGlossaryPopoverView: View {
+    @Environment(\.appPalette) private var palette
+    @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
+    var onReopenOnboarding: () -> Void = {}
+
+    private let items: [(title: String, detail: String)] = [
+        ("代理锁死（最稳）", "应用显式连入本地代理端口（如 :1087 / :7897），代理端口一断立刻报错，绝不回退直连。"),
+        ("仅 TUN（黄色预警）", "该应用开了「严检」，但实际只经过虚拟网卡 TUN、未走显式代理端口。此刻没泄漏，但切换 Wi-Fi 瞬间可能回退直连。"),
+        ("严检（开关）", "强制要求走显式本地代理端口；开启后不仅会把纯 TUN 标黄预警，本地代理端口离线时也会立刻触发断网保护。"),
+        ("锁IP（开关）", "同国家内换 IP（如住宅切机房）也会冻结保护。Claude 强烈建议开启；按域名分流或动态节点的浏览器应关闭。"),
+        ("断网保护（Kill Switch）", "发生直连泄漏或 IP 漂移时自动暂停（SIGSTOP）或退出进程；代理恢复后自动解冻续跑。")
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("新手引导 & 名词说明", systemImage: "questionmark.circle.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Button("重开 3 步向导") {
+                    dismissedClaudeOnboarding = false
+                    onReopenOnboarding()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.tunnel)
+                .controlSize(.mini)
+            }
+
+            Divider().opacity(0.25)
+
+            ForEach(items, id: \.title) { item in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.tunnel)
+                    Text(item.detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 340)
     }
 }

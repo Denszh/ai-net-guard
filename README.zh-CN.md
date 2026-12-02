@@ -5,11 +5,11 @@
 **macOS & Windows 双端支持 · 代理闪断那一秒，替你拦住 AI 账号直连**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon 版本" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel 版本" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows-x64%20%2F%20ARM64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Setup%20安装包%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/官方网站-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="AI NetGuard 官网" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.4-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="最新版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.5-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="MIT 开源协议" /></a>
 </p>
 
@@ -23,7 +23,7 @@
 AI NetGuard 是一款原生 **macOS & Windows** AI 出站防漏守护工具，实时盯紧你电脑上每个 AI 应用的实际网络出口，在代理掉落、节点漂移或直连偷跑发生的那一秒自动拦截，保护账号安全。零第三方依赖、无需安装系统扩展，下载即可使用。
 
 - **macOS**：原生 SwiftUI + AppKit 菜单栏应用，Liquid Glass 液态玻璃界面（`SIGSTOP` / `SIGCONT` 冻结恢复、`lsof` + `utun` + `NWPathMonitor`）。
-- **Windows 10/11**：纯 Go + Win32 原生单文件程序，内置系统托盘 + 本地 Web 控制台（`http://127.0.0.1:17899`）、`NtSuspendProcess` / `NtResumeProcess` 冻结恢复、`GetExtendedTcpTable` / `GetExtendedUdpTable` Socket 归属及 Wintun/TUN 识别。
+- **Windows 10/11**：纯 Go + WebView2 原生桌面应用（`AI-NetGuard.exe` 独立窗口 + 系统托盘），提供标准 `Setup.exe` 安装向导、`NtSuspendProcess` / `NtResumeProcess` 冻结恢复、`GetExtendedTcpTable` / `GetExtendedUdpTable` Socket 归属及 Wintun/TUN 识别。
 
 普通代理软件只负责转发流量，并不替你的账号兜底。当代理客户端重启、切换节点闪断、某些 Electron 子进程忽略本地代理端口，或者 Mac 合盖唤醒时 Wi-Fi 比代理早连上两三秒，Claude、Antigravity、Cursor、ChatGPT 等桌面端和 CLI 就会静默回退到本机真实公网直连。AI NetGuard 会实时穿透到进程树与 Socket 层盯紧实际出口，一旦异常立刻冻结或退出防漏。
 
@@ -46,10 +46,11 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
 
 **1.1 直接下载应用**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.4)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.4)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Intel Mac 预编译包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-amd64.zip"><img src="https://img.shields.io/badge/Windows%20x64-.zip%20(v1.3.4)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 预编译包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.4/AINetGuard-v1.3.4-windows-arm64.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-.zip%20(v1.3.4)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows ARM64 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.5)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.5)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Intel Mac 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20安装包%20(v1.3.5)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 安装包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 便携绿色版" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.5/AINetGuard-v1.3.5-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows ARM64 便携绿色版" /></a>
 
 - **macOS**：解压后将 `AINetGuard.app` 拖入 `/Applications`。开源版本采用本地 Ad-hoc 签名，首次打开前在终端执行一次隔离属性清理即可启动：
 
@@ -58,10 +59,10 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
   open /Applications/AINetGuard.app
   ```
 
-- **Windows**：解压后双击 `ai-netguard-tray-windows-amd64.exe` 即可无黑框常驻系统托盘（点击托盘打开 `http://127.0.0.1:17899` Web 控制台），或在 PowerShell 中安装 CLI 到 PATH：
+- **Windows**：推荐直接运行 **`AINetGuard-v1.3.5-windows-amd64-setup.exe`** 安装包（自动创建桌面图标、按需补全 WebView2 并配置好 `ai-netguard` 命令行）；也可下载便携绿色版 `.zip`，解压后直接双击 **`AI-NetGuard.exe`** 打开原生桌面窗口（关闭窗口自动最小化到右下角系统托盘），命令行工具位于 `cli\ai-netguard.exe`：
 
   ```powershell
-  .\ai-netguard-windows-amd64.exe install-cli
+  .\cli\ai-netguard.exe install-cli
   ```
 
 **1.2 从源码编译并安装 CLI**

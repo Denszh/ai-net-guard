@@ -1,8 +1,9 @@
 # AI NetGuard (Windows 版)
 
-面向 Windows 10/11 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）** 单文件工具。采用纯 Go + Win32 原生 API（零第三方依赖、零 CGO）构建，内置：
+面向 Windows 10/11 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）** 原生桌面应用。采用纯 Go + WebView2 + Win32 原生 API（零 CGO、支持 NSIS 安装包）构建，内置：
 
-- **系统托盘 + 本地液态玻璃 Web 控制台**（`ai-netguard-tray-windows-amd64.exe` 双击无黑框后台常驻，点击托盘打开 `http://127.0.0.1:17899`）
+- **原生桌面窗口 + 系统托盘常驻**（`AI-NetGuard.exe` 带独立图标与深色标题栏，单实例防多开，关闭窗口最小化到托盘；支持 NSIS 安装包 `AINetGuard-v1.3.5-windows-amd64-setup.exe`）
+- **新手 3 步向导 & 静态住宅 IP 节点生成器**（内置名词白话解释、可点击直达修复与 Clash 链式代理 YAML 生成）
 - **交互式终端看板（TUI）**（`ai-netguard tui`）
 - **无界面守护 / CLI 工具**（`ai-netguard status | audit | fix | setup claude | rules | dry-run | install-cli`）
 - **MCP 2025 (`stdio`) Server**（`ai-netguard mcp`，支持 `claude` / `cursor` / `antigravity` 一键注册）
@@ -30,18 +31,19 @@ chmod +x build.sh
 ./build.sh
 ```
 
-构建产物位于 `windows/dist/`：
-- `ai-netguard-windows-amd64.exe`：完整 CLI / TUI / MCP / 托盘 + Web 看板
-- `ai-netguard-tray-windows-amd64.exe`：无控制台窗口托盘版（适合双击运行或开机自启）
-- `ai-netguard-windows-arm64.exe`：Windows ARM64 版
+构建产物位于 `windows/dist/`（以及 `../dist/` 下的便携压缩包）：
+- `AI-NetGuard.exe`：Windows 原生桌面主程序（带应用图标、WebView2 独立窗口 + 系统托盘）
+- `cli/ai-netguard.exe`：命令行 CLI / TUI / MCP 工具
+- `arm64/AI-NetGuard.exe`：Windows ARM64 桌面版
+- 安装包：`makensis installer/installer.nsi` 生成 `AINetGuard-v1.3.5-windows-amd64-setup.exe`
 
 ---
 
 ## Windows 快速使用
 
 ```powershell
-# 1. 安装 CLI 到 %LOCALAPPDATA%\AINetGuard\bin 并加入用户 PATH
-.\ai-netguard-windows-amd64.exe install-cli
+# 1. 安装 CLI 到 %LOCALAPPDATA%\AINetGuard\bin 并加入用户 PATH（使用 Setup 安装包则自动配置）
+.\cli\ai-netguard.exe install-cli
 
 # 2. 预检当前出口 ISP 质量并一键配置 Claude 防封环境
 ai-netguard setup claude --dry-run
@@ -53,7 +55,7 @@ ai-netguard audit
 ai-netguard dry-run
 ai-netguard --self-test
 
-# 4. 启动系统托盘与本地 Web 看板（或直接双击 ai-netguard-tray-windows-amd64.exe）
+# 4. 启动原生桌面窗口与系统托盘（或直接双击 AI-NetGuard.exe）
 ai-netguard ui
 
 # 5. 一键接入 MCP（Claude Code / Cursor / Antigravity）
