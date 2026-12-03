@@ -5,11 +5,11 @@
 **macOS & Windows 双端支持 · 代理闪断那一秒，替你拦住 AI 账号直连**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon 版本" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel 版本" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Setup%20安装包%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel 版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Setup%20安装包%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/官方网站-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="AI NetGuard 官网" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.9-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="最新版本" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.10-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="MIT 开源协议" /></a>
 </p>
 
@@ -46,11 +46,11 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
 
 **1.1 直接下载应用**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.9)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.9)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Intel Mac 预编译包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20安装包%20(v1.3.9)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 安装包" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 便携绿色版" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.9/AINetGuard-v1.3.9-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows ARM64 便携绿色版" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.10)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Apple Silicon 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.10)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="下载 Intel Mac 预编译包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20安装包%20(v1.3.10)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 安装包" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 便携绿色版" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.10/AINetGuard-v1.3.10-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-便携绿色版%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows ARM64 便携绿色版" /></a>
 
 - **macOS**：解压后将 `AINetGuard.app` 拖入 `/Applications`。开源版本采用本地 Ad-hoc 签名，首次打开前在终端执行一次隔离属性清理即可启动：
 
@@ -59,7 +59,7 @@ AI NetGuard 原生支持 **macOS 14.0+**（在 macOS 26/27+ 上呈完整 Liquid 
   open /Applications/AINetGuard.app
   ```
 
-- **Windows**：推荐直接运行 **`AINetGuard-v1.3.9-windows-amd64-setup.exe`** 安装包（自动创建桌面图标、按需补全 WebView2 并配置好 `ai-netguard` 命令行）；也可下载便携绿色版 `.zip`，解压后直接双击 **`AI-NetGuard.exe`** 打开原生桌面窗口（关闭窗口自动最小化到右下角系统托盘），命令行工具位于 `cli\ai-netguard.exe`：
+- **Windows**：推荐直接运行 **`AINetGuard-v1.3.10-windows-amd64-setup.exe`** 安装包（自动创建桌面图标、按需补全 WebView2 并配置好 `ai-netguard` 命令行）；也可下载便携绿色版 `.zip`，解压后直接双击 **`AI-NetGuard.exe`** 打开原生桌面窗口（关闭窗口自动最小化到右下角系统托盘），命令行工具位于 `cli\ai-netguard.exe`：
 
   ```powershell
   .\cli\ai-netguard.exe install-cli
