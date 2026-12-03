@@ -975,12 +975,8 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 		}
 	}
 	effCountry := strings.ToUpper(strings.TrimSpace(countries))
-	if effCountry == "" {
-		if probedCountry != "" {
-			effCountry = probedCountry
-		} else {
-			effCountry = "JP"
-		}
+	if effCountry == "" && probedCountry != "" {
+		effCountry = strings.ToUpper(strings.TrimSpace(probedCountry))
 	}
 
 	unsupported := quality != nil && quality.IsUnsupportedForClaude
@@ -1053,18 +1049,25 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 			settings.MonitoredApps[idx].RequireExplicitProxy = true
 			settings.MonitoredApps[idx].ProtectWithKillSwitch = true
 			settings.MonitoredApps[idx].FreezeOnExitIPChange = true
-			settings.MonitoredApps[idx].ExpectedCountries = effCountry
+			if effCountry != "" {
+				settings.MonitoredApps[idx].ExpectedCountries = effCountry
+			}
 			if strings.TrimSpace(policy) != "" {
 				settings.MonitoredApps[idx].CustomPolicyName = strings.TrimSpace(policy)
 			}
 		}
-		appliedSteps = append(appliedSteps, fmt.Sprintf("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP) + 允许国家 [%s]", effCountry))
+		if effCountry != "" {
+			appliedSteps = append(appliedSteps, fmt.Sprintf("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP) + 允许国家 [%s]", effCountry))
+		} else {
+			warnings = append(warnings, "未能探测到当前出口国家，已跳过地区锁定（连通代理后可点击「固定当前 IP」自动识别当前国家）。")
+			appliedSteps = append(appliedSteps, "已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP)（未写死国家，出口连通后可自动锁区）")
+		}
 
 		if probedIP != "" {
 			settings.ExpectedExitIP = probedIP
 			if probedCountry != "" {
 				settings.ExpectedExitCountry = probedCountry
-			} else {
+			} else if effCountry != "" {
 				settings.ExpectedExitCountry = effCountry
 			}
 			appliedSteps = append(appliedSteps, fmt.Sprintf("已锁定基准静态出口: %s (%s)", settings.ExpectedExitIP, settings.ExpectedExitCountry))
@@ -1076,9 +1079,13 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 		}
 		_ = config.Save(settings)
 	} else {
+		countryDesc := "待连通后锁定当前国家"
+		if effCountry != "" {
+			countryDesc = "允许国家 [" + effCountry + "]"
+		}
 		appliedSteps = []string{
 			fmt.Sprintf("将开启断网保护（%s）+ 出口 IP 漂移联动", resolvedAction.ShortLabel()),
-			fmt.Sprintf("将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP) + 允许国家 [%s]", effCountry),
+			fmt.Sprintf("将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP)（%s）", countryDesc),
 			fmt.Sprintf("将死绑 ~/.claude/settings.json 至 %s:%d", health.DetectedProxyHost, health.DetectedProxyPort),
 		}
 	}

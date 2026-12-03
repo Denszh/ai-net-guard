@@ -413,7 +413,7 @@
         </div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
           <input id="setExpIP" placeholder="锁定出口 IP (可空)" style="flex:1" />
-          <input id="setExpCountry" placeholder="国家 (如 JP)" style="width:110px" />
+          <input id="setExpCountry" placeholder="国家 (留空不限)" style="width:128px" />
         </div>
         <label style="display:block;margin-bottom:8px;font-size:13px">断网动作:
           <select id="setKSAction">
@@ -493,12 +493,27 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="restartModal">
+  <div class="glass modal" style="width:min(480px, 100%)">
+    <div class="section-title">
+      <span id="restartModalTitle">⚠ 确认带代理重启应用？</span>
+      <button onclick="closeRestartModal()">取消</button>
+    </div>
+    <div id="restartModalDesc" style="font-size:13px;color:#cbd5e1;line-height:1.6;margin-bottom:14px"></div>
+    <div class="actions" style="justify-content:flex-end">
+      <button onclick="closeRestartModal()">取消</button>
+      <button class="danger" onclick="confirmSafeRestart()">确认关闭并重启</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
 let STATE = null;
 let selectedAppId = '';
 let draftSettings = null;
+let pendingRestartAppId = '';
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -729,7 +744,11 @@ function renderAppsList(snaps) {
       : (routeTooltips[rk] || '');
     const exitStr = s.appExitProbe && s.appExitProbe.ip ? `${s.appExitProbe.country || '?'} ${s.appExitProbe.ip}` : '';
     const frozenBtn = s.isFrozen ? `<button class="emerald" onclick="resumeApp('${s.config.id}')">解冻</button>` : '';
-    const launchBtn = s.config.bundlePath ? `<button onclick="safeLaunch('${s.config.id}')">代理安全启动</button>` : '';
+    const launchBtn = s.config.bundlePath
+      ? (s.isRunning
+          ? `<button style="font-size:11.5px;padding:4px 9px;color:var(--muted)" onclick="promptSafeRestart('${s.config.id}')" title="关闭当前运行进程并附加本地代理参数重启（需二次确认）">带代理重启…</button>`
+          : `<button style="font-size:11.5px;padding:4px 9px" onclick="safeLaunch('${s.config.id}')" title="附加本地代理参数启动">经代理启动</button>`)
+      : '';
     return `<div class="app-row ${selectedAppId === s.config.id ? 'active-hl' : ''}" onclick="toggleSelectApp('${s.config.id}')">
       <div>
         <strong>${esc(s.config.name)}</strong>
@@ -844,7 +863,28 @@ async function lockExit() {
   setOnboardingFeedback(r.message || '已更新基准出口 IP', !!r.ok);
 }
 async function resumeApp(appId) { await api('/api/resume-app', 'POST', { appId }); toast('已解冻进程'); }
-async function safeLaunch(appId) { const r = await api('/api/safe-launch', 'POST', { appId }); toast(r.ok ? '已用代理参数安全重启' : ('启动失败: ' + r.error)); }
+async function safeLaunch(appId) { const r = await api('/api/safe-launch', 'POST', { appId }); toast(r.ok ? '已用代理参数安全启动' : ('启动失败: ' + r.error)); }
+function promptSafeRestart(appId) {
+  pendingRestartAppId = appId;
+  const snap = (STATE && STATE.snapshots || []).find(x => x.config.id === appId);
+  const name = snap ? snap.config.name : appId;
+  const h = (STATE && STATE.tunnelHealth) || {};
+  const port = (snap && snap.config.customProxyPort) ? snap.config.customProxyPort : (h.detectedProxyPort || 7897);
+  document.getElementById('restartModalTitle').textContent = `⚠ 确认经 :${port} 重启「${name}」？`;
+  document.getElementById('restartModalDesc').textContent =
+    `当前「${name}」正在运行中。继续将先关闭现有进程，再附加 --proxy-server=socks5://127.0.0.1:${port} 重新启动；未保存的工作内容可能会丢失，请先确认已保存。`;
+  document.getElementById('restartModal').classList.add('open');
+}
+function closeRestartModal() {
+  pendingRestartAppId = '';
+  document.getElementById('restartModal').classList.remove('open');
+}
+async function confirmSafeRestart() {
+  const appId = pendingRestartAppId;
+  closeRestartModal();
+  if (!appId) return;
+  await safeLaunch(appId);
+}
 async function runAuditNow() { await api('/api/audit', 'POST', {}); toast('体检已刷新'); }
 
 function setOnboardingFeedback(msg, ok) {
@@ -1070,7 +1110,7 @@ function renderSettingsApps() {
         <label style="font-size:12px" title="发现直连泄漏或 IP 漂移时自动冻结进程"><input type="checkbox" ${a.protectWithKillSwitch ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].protectWithKillSwitch=this.checked"> 防漏保护</label>
         <label style="font-size:12px" title="强制要求走显式代理端口；只走 TUN 会标黄预警，端口离线立刻拦截"><input type="checkbox" ${a.requireExplicitProxy ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].requireExplicitProxy=this.checked"> 严检</label>
         <label style="font-size:12px" title="同国家内更换出口 IP 也会触发断网保护（推荐 Claude）"><input type="checkbox" ${a.freezeOnExitIPChange ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].freezeOnExitIPChange=this.checked"> 锁IP</label>
-        <input value="${esc(a.expectedCountries||'')}" placeholder="国家(JP)" style="width:78px" onchange="draftSettings.monitoredApps[${idx}].expectedCountries=this.value.toUpperCase()">
+        <input value="${esc(a.expectedCountries||'')}" placeholder="国家(留空)" style="width:84px" onchange="draftSettings.monitoredApps[${idx}].expectedCountries=this.value.toUpperCase()">
       </div>
     </div>
   `).join('');

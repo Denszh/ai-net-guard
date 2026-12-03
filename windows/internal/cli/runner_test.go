@@ -32,4 +32,9 @@ func TestSelfTestsAndCLICommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusStr), &parsed); err != nil {
 		t.Fatalf("status json invalid: %v", err)
 	}
+
+	setupOutcome := ExecuteClaudeSetup("", "", "", true, false, false, PlainStyle())
+	if setupOutcome.ExitCode != 0 || strings.Contains(setupOutcome.Markdown, "[JP]") || strings.Contains(setupOutcome.Text, "[JP]") {
+		t.Fatalf("setup claude dry-run should not hardcode [JP] when exit country is unknown: %+v", setupOutcome)
+	}
 }

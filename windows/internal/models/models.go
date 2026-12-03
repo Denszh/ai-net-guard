@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.3.6-win"
+const AppVersion = "1.3.7-win"
 
 type RouteKind string
 

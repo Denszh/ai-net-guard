@@ -620,7 +620,11 @@ enum SelfTest {
         ])
         let setupRes = setupCall?["result"] as? [String: Any]
         let setupStructured = setupRes?["structuredContent"] as? [String: Any]
-        if (setupRes?["isError"] as? Bool) == false && (setupStructured?["dryRun"] as? Bool) == true {
+        let setupSteps = (setupStructured?["appliedSteps"] as? [String]) ?? []
+        if (setupRes?["isError"] as? Bool) == false
+            && (setupStructured?["dryRun"] as? Bool) == true
+            && ((setupStructured?["exitCountry"] as? String) ?? "").isEmpty
+            && !setupSteps.contains(where: { $0.contains("[JP]") }) {
             print("PASS [mcp-tool-setup-claude]: dryRun ok")
         } else {
             print("FAIL [mcp-tool-setup-claude]")

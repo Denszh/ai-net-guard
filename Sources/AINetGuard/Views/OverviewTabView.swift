@@ -783,6 +783,8 @@ struct AppMonitorRow: View {
     let onInspectConnections: () -> Void
     let onResumeFrozen: () -> Void
 
+    @State private var confirmSafeRestart: Bool = false
+
     private var statusBadge: (text: String, color: Color) {
         if snapshot.isFrozen {
             return ("已冻结", palette.warning)
@@ -1042,16 +1044,39 @@ struct AppMonitorRow: View {
                 if let bundlePath = snapshot.config.bundlePath,
                    FileManager.default.fileExists(atPath: bundlePath) {
                     let targetProxy = snapshot.config.resolvedProxy(globalHost: proxyHost, globalPort: proxyPort)
-                    Button("🛡️ 锁端口(:\(targetProxy.port))重启") {
-                        SystemCollectors.safeLaunchApp(
-                            bundlePath: bundlePath,
-                            proxyHost: targetProxy.host,
-                            proxyPort: targetProxy.port
-                        )
+                    if snapshot.isRunning {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                confirmSafeRestart.toggle()
+                            }
+                        } label: {
+                            Label("带代理重启…", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(confirmSafeRestart ? palette.warning : palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .liquidGlassPill(tint: confirmSafeRestart ? palette.warning.opacity(0.14) : nil)
+                        }
+                        .buttonStyle(.plain)
+                        .help("关闭当前应用并附加 --proxy-server=socks5://\(targetProxy.host):\(targetProxy.port) 重启（点击后需二次确认）")
+                    } else {
+                        Button {
+                            SystemCollectors.safeLaunchApp(
+                                bundlePath: bundlePath,
+                                proxyHost: targetProxy.host,
+                                proxyPort: targetProxy.port
+                            )
+                        } label: {
+                            Label("经 :\(targetProxy.port) 启动", systemImage: "play.circle")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.tunnel)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .liquidGlassPill(tint: palette.tunnel.opacity(0.10))
+                        }
+                        .buttonStyle(.plain)
+                        .help("附加 --proxy-server=socks5://\(targetProxy.host):\(targetProxy.port) 启动该应用")
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.safe)
                 }
 
                 Spacer()
@@ -1063,9 +1088,52 @@ struct AppMonitorRow: View {
                         .foregroundStyle(palette.tunnel)
                 }
             }
+
+            if confirmSafeRestart, snapshot.isRunning,
+               let bundlePath = snapshot.config.bundlePath,
+               FileManager.default.fileExists(atPath: bundlePath) {
+                let targetProxy = snapshot.config.resolvedProxy(globalHost: proxyHost, globalPort: proxyPort)
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.warning)
+                    Text("将关闭当前「\(snapshot.config.name)」并经 :\(targetProxy.port) 重启（未保存内容可能丢失）")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("取消") {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            confirmSafeRestart = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Button("确认重启") {
+                        confirmSafeRestart = false
+                        SystemCollectors.safeLaunchApp(
+                            bundlePath: bundlePath,
+                            proxyHost: targetProxy.host,
+                            proxyPort: targetProxy.port
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.warning)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .liquidGlassCard(accent: palette.warning, tint: palette.warning.opacity(0.10), cornerRadius: 9)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .onChange(of: isExpanded) { _, expanded in
+            if !expanded {
+                confirmSafeRestart = false
+            }
+        }
     }
 }
 

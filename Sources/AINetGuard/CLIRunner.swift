@@ -15,7 +15,7 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.6"
+    static let version = "1.3.7"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
@@ -1080,7 +1080,7 @@ enum CLIRunner {
         let probedIP = quality?.ip ?? exitProbe?.ip ?? ""
         let probedCountry = (quality?.country.isEmpty == false ? quality?.country : exitProbe?.country) ?? ""
         let effectiveCountry = (countries?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (probedCountry.isEmpty ? "JP" : probedCountry)
+            ?? (probedCountry.isEmpty ? "" : probedCountry)
 
         let unsupported = quality?.isUnsupportedForClaude ?? false
         let datacenter = quality?.isHostingDatacenter ?? false
@@ -1166,12 +1166,19 @@ enum CLIRunner {
                 settings.monitoredApps[claudeIdx].requireExplicitProxy = true
                 settings.monitoredApps[claudeIdx].protectWithKillSwitch = true
                 settings.monitoredApps[claudeIdx].freezeOnExitIPChange = true
-                settings.monitoredApps[claudeIdx].expectedCountries = effectiveCountry
+                if !effectiveCountry.isEmpty {
+                    settings.monitoredApps[claudeIdx].expectedCountries = effectiveCountry
+                }
                 if let policy, !policy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     settings.monitoredApps[claudeIdx].customPolicyName = policy.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
             }
-            appliedSteps.append("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP) + 允许国家 [\(effectiveCountry)]")
+            if !effectiveCountry.isEmpty {
+                appliedSteps.append("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP) + 允许国家 [\(effectiveCountry)]")
+            } else {
+                warnings.append("未能探测到当前出口国家，已跳过地区锁定（代理连通后可再次点击一键配置或手动设置国家）。")
+                appliedSteps.append("已为 Claude 开启：严格代理检测 + 换 IP 自动冻结(锁IP)（未写死国家，代理连通后可自动锁区）")
+            }
 
             if !probedIP.isEmpty {
                 settings.expectedExitIP = probedIP
@@ -1192,9 +1199,10 @@ enum CLIRunner {
 
             ConfigStore.save(settings)
         } else {
+            let countryDesc = effectiveCountry.isEmpty ? "待连通后锁定当前国家" : "允许国家 [\(effectiveCountry)]"
             appliedSteps = [
                 "将开启断网保护（\(resolvedAction.shortLabel)）+ 出口 IP 漂移联动",
-                "将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP) + 允许国家 [\(effectiveCountry)]",
+                "将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP)（\(countryDesc)）",
                 probedIP.isEmpty ? "若代理在线，将锁定当前静态出口 IP 为基准" : "将锁定基准出口 IP: \(probedIP) (\(probedCountry))",
                 "将死绑 ~/.claude/settings.json 至 \(health.detectedProxyHost):\(health.detectedProxyPort)"
             ]

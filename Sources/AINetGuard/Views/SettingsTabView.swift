@@ -494,7 +494,7 @@ struct SettingsSectionsContent: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("国家").font(.system(size: 10)).foregroundStyle(palette.textSecondary)
-                    TextField("JP", text: Binding(
+                    TextField("留空不限", text: Binding(
                         get: { engine.settings.expectedExitCountry },
                         set: { var s = engine.settings; s.expectedExitCountry = $0.uppercased(); engine.updateSettings(s) }
                     ))
