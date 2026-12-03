@@ -33,6 +33,7 @@ struct DashboardWindowView: View {
     @State private var filterAppId: String? = nil
     @State private var filterOnlyAnomalies: Bool = false
     @State private var showHelpGlossary: Bool = false
+    @State private var quickRouteTarget: QuickRouteTarget? = nil
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -75,6 +76,10 @@ struct DashboardWindowView: View {
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
         .preferredColorScheme(engine.settings.themeMode.preferredScheme)
+        .sheet(item: $quickRouteTarget) { target in
+            AppRouteQuickSheet(appId: target.id)
+                .environmentObject(engine)
+        }
     }
 
     private var sidebar: some View {
@@ -368,6 +373,9 @@ struct DashboardWindowView: View {
                                     },
                                     onResumeFrozen: {
                                         engine.resumeFrozenApp(appId: snapshot.id)
+                                    },
+                                    onQuickRoute: {
+                                        quickRouteTarget = QuickRouteTarget(id: snapshot.id)
                                     }
                                 )
                             }

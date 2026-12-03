@@ -149,6 +149,8 @@ struct SettingsSectionsContent: View {
     @State private var quickRoutePolicy: String = ""
     @State private var quickRoutePort: Int = 0
     @State private var appActionFeedback: String? = nil
+    @State private var quickRouteTarget: QuickRouteTarget? = nil
+    @State private var disabledRouteGuideApp: MonitoredAppConfig? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -199,6 +201,10 @@ struct SettingsSectionsContent: View {
             }
         } message: { app in
             Text("将从监控列表移除「\(app.name)」及其独立代理/风控配置，移除后可随时在下方重新添加。")
+        }
+        .sheet(item: $quickRouteTarget) { target in
+            AppRouteQuickSheet(appId: target.id)
+                .environmentObject(engine)
         }
     }
 
@@ -659,38 +665,27 @@ struct SettingsSectionsContent: View {
                                 }
                             }
                             HStack(spacing: 6) {
+                                Button("换节点 / 改道") {
+                                    quickRouteTarget = QuickRouteTarget(id: app.id)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.safe)
+                                .controlSize(.mini)
+
                                 Button("复制该应用规则") {
                                     let fmt = RuleGenerator.detectedClientFormat(proxySource: engine.tunnelHealth.detectedProxySource)
-                                    let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let effectivePol = pol.isEmpty ? "PROXY" : pol
-                                    let domains = app.customRuleDomains.isEmpty
-                                        ? MonitoredAppConfig.suggestedRuleDomains(forAppName: app.name, id: app.id)
-                                        : app.customRuleDomains
-                                    let content: String
-                                    if let builtIn = app.builtInRuleServiceGroup {
-                                        content = RuleGenerator.generate(
-                                            format: fmt,
-                                            services: [builtIn],
-                                            policyName: effectivePol,
-                                            perServicePolicies: [builtIn: effectivePol]
-                                        )
-                                    } else {
-                                        let spec = RuleGenerator.CustomAppRuleSpec(
-                                            appName: app.name,
-                                            policy: effectivePol,
-                                            domains: domains,
-                                            processNames: app.inferredProcessNames
-                                        )
-                                        content = RuleGenerator.generate(
-                                            format: fmt,
-                                            services: [],
-                                            policyName: effectivePol,
-                                            customApps: [spec]
-                                        )
-                                    }
+                                    let res = RuleGenerator.generateSingleApp(
+                                        format: fmt,
+                                        app: app,
+                                        defaultPolicy: "PROXY"
+                                    )
                                     NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(content, forType: .string)
-                                    appActionFeedback = "已复制 \(app.name) 的 \(fmt.rawValue) 规则"
+                                    NSPasteboard.general.setString(res.rules, forType: .string)
+                                    if fmt == .shadowrocket {
+                                        appActionFeedback = "已复制「\(res.moduleName)」独立模块，粘贴到 Shadowrocket → 配置 → 模块（切勿修改主 .conf）"
+                                    } else {
+                                        appActionFeedback = "已复制 \(app.name) 的 \(fmt.rawValue) 规则"
+                                    }
                                 }
                                 .controlSize(.mini)
 
@@ -755,6 +750,45 @@ struct SettingsSectionsContent: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .liquidGlassCard(cornerRadius: 9)
+            }
+
+            if let guideApp = disabledRouteGuideApp {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("已关闭「\(guideApp.name)」监控，但先前写入代理软件的分流规则（\(guideApp.customPolicyName.isEmpty ? guideApp.expectedCountries : guideApp.customPolicyName)）仍会生效。如需让它改走其他节点：")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("快捷换节点 / 改回默认") {
+                            quickRouteTarget = QuickRouteTarget(id: guideApp.id)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.warning)
+                        .controlSize(.mini)
+
+                        if let anyProxy = RuleGenerator.detectedAnyProxyApp() {
+                            Button("打开 \(anyProxy.name)") {
+                                NSWorkspace.shared.openApplication(
+                                    at: URL(fileURLWithPath: anyProxy.path),
+                                    configuration: NSWorkspace.OpenConfiguration(),
+                                    completionHandler: nil
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        Spacer()
+                        Button("知道了") {
+                            disabledRouteGuideApp = nil
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.textMuted)
+                    }
+                }
+                .padding(9)
+                .liquidGlassCard(accent: palette.warning, tint: palette.warning.opacity(0.10), cornerRadius: 9)
             }
         }
     }
@@ -1505,8 +1539,14 @@ struct SettingsSectionsContent: View {
     private func setAppEnabled(appId: String, enabled: Bool) {
         var s = engine.settings
         if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+            let app = s.monitoredApps[idx]
             s.monitoredApps[idx].enabled = enabled
             engine.updateSettings(s)
+            if !enabled && (app.hasGeoFenceRule || app.hasCustomProxy || !app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                disabledRouteGuideApp = app
+            } else if enabled && disabledRouteGuideApp?.id == appId {
+                disabledRouteGuideApp = nil
+            }
         }
     }
 

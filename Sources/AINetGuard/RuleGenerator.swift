@@ -135,11 +135,13 @@ enum RuleGenerator {
         services: Set<RuleServiceGroup>,
         policyName: String,
         perServicePolicies: [RuleServiceGroup: String] = [:],
-        customApps: [CustomAppRuleSpec] = []
+        customApps: [CustomAppRuleSpec] = [],
+        moduleName: String? = nil
     ) -> String {
         let defaultPolicy = policyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "PROXY"
             : policyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customModuleName = moduleName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         let activeServices = RuleServiceGroup.allCases.filter { services.contains($0) }
         var seenExact = Set<String>()
@@ -193,10 +195,11 @@ enum RuleGenerator {
 
         switch format {
         case .shadowrocket:
+            let resolvedName = customModuleName.isEmpty ? "AI NetGuard 防风控锁死 (\(defaultPolicy))" : customModuleName
             return renderSectionedRules(
                 header: [
-                    "#!name=AI NetGuard 防风控锁死 (\(defaultPolicy))",
-                    "#!desc=由 AI NetGuard 生成：锁死指定 AI 域名走对应节点，拦截 QUIC 防侧漏",
+                    "#!name=\(resolvedName)",
+                    "#!desc=由 AI NetGuard 生成：锁死指定域名走对应节点，拦截 QUIC 防侧漏（单应用独立模块，取消勾选即停用）",
                     "",
                     "[Rule]"
                 ],
@@ -207,9 +210,10 @@ enum RuleGenerator {
             )
 
         case .surge:
+            let resolvedName = customModuleName.isEmpty ? "AI NetGuard 防风控模块" : customModuleName
             return renderSectionedRules(
                 header: [
-                    "#!name=AI NetGuard 防风控模块",
+                    "#!name=\(resolvedName)",
                     "#!desc=锁死 AI 出站走对应策略，拦截 QUIC 防侧漏",
                     "",
                     "[Rule]"
@@ -221,9 +225,10 @@ enum RuleGenerator {
             )
 
         case .loon:
+            let resolvedName = customModuleName.isEmpty ? "AI NetGuard 防风控插件" : customModuleName
             return renderSectionedRules(
                 header: [
-                    "#!name=AI NetGuard 防风控插件",
+                    "#!name=\(resolvedName)",
                     "#!desc=锁死 AI 出站走对应节点/策略组",
                     "",
                     "[Rule]"
@@ -528,6 +533,49 @@ enum RuleGenerator {
         return outputLines.joined(separator: "\n") + "\n"
     }
 
+    /// Generates a standalone single-app rule block (for Shadowrocket/Surge/Loon per-app Modules).
+    static func generateSingleApp(
+        format: RuleClientFormat,
+        app: MonitoredAppConfig,
+        defaultPolicy: String = "PROXY",
+        moduleNameOverride: String? = nil
+    ) -> (moduleName: String, rules: String) {
+        let trimmedOverride = moduleNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModuleName = (trimmedOverride?.isEmpty == false ? trimmedOverride : nil)
+            ?? "AI NetGuard · \(app.name)"
+        let pol = app.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePol = pol.isEmpty ? defaultPolicy : pol
+
+        let rules: String
+        if let builtIn = app.builtInRuleServiceGroup {
+            rules = generate(
+                format: format,
+                services: [builtIn],
+                policyName: effectivePol,
+                perServicePolicies: [builtIn: effectivePol],
+                moduleName: resolvedModuleName
+            )
+        } else {
+            let domains = app.customRuleDomains.isEmpty
+                ? MonitoredAppConfig.suggestedRuleDomains(forAppName: app.name, id: app.id)
+                : app.customRuleDomains
+            let spec = CustomAppRuleSpec(
+                appName: app.name,
+                policy: effectivePol,
+                domains: domains,
+                processNames: app.inferredProcessNames
+            )
+            rules = generate(
+                format: format,
+                services: [],
+                policyName: effectivePol,
+                customApps: [spec],
+                moduleName: resolvedModuleName
+            )
+        }
+        return (resolvedModuleName, rules)
+    }
+
     struct RuleClientGuide {
         let steps: [String]
         let tip: String
@@ -539,11 +587,11 @@ enum RuleGenerator {
         case .shadowrocket:
             return RuleClientGuide(
                 steps: [
-                    "方式一（推荐·纯文本模块）：点「复制规则」→ Shadowrocket「配置」→「模块」→ 右上角「+」→ 编辑纯文本粘贴并开启",
-                    "方式二（半自动导入完整配置）：运行 ai-netguard shadowrocket add --base <你的.conf> 通过本地 HTTP + shadowrocket://config/add/ 一键导入并激活",
-                    "注意：切勿直接改写 iCloud 同步目录内的 .db 文件，且不要用 FINAL,,PROXY（空三字段会导致全直连，必须为 FINAL,PROXY）"
+                    "唯一推荐（单应用独立纯文本模块）：点「复制单应用模块 / 复制规则」→ Shadowrocket「配置」→「模块」→ 右上角「+」→ 粘贴纯文本并勾选启用（以后取消分流只需取消勾选 ✓ 即可 1 秒生效）",
+                    "严禁直接修改或覆盖当前启用的主配置文件（.conf，不论文件名是什么）：单应用分流不要写死进主 .conf，也不要用 shadowrocket add 往主配置里塞单应用规则（该命令仅用于从零生成一份全新完整配置）",
+                    "切勿修改 iCloud 同步目录内的 .db 文件，不要用 FINAL,,PROXY（必须为 FINAL,PROXY）；若启用/停用模块后仍走旧节点，请检查当前启用的主 .conf 或其他已勾选重复模块中是否残留旧规则"
                 ],
-                tip: "Shadowrocket 规则缓存在 App 内存（仅重启隧道不重载）；修改完请用 ai-netguard verify 实测出口地区是否生效。",
+                tip: "Shadowrocket 模块优先级低于主 .conf 中已命中的规则，且修改完请用 ai-netguard verify 实测出口地区是否真正切换。",
                 appPaths: ["/Applications/Shadowrocket.app", "\(NSHomeDirectory())/Applications/Shadowrocket.app"]
             )
         case .clash:

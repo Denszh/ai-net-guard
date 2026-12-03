@@ -19,6 +19,7 @@ struct OverviewTabView: View {
     @State private var selectedRouteAppId: String? = nil
     @State private var highlightedRouteAppId: String? = nil
     @State private var trafficChartMode: TrafficChartMode = .upDown
+    @State private var quickRouteTarget: QuickRouteTarget? = nil
 
     private var displayedRouteSnapshots: [AppNetworkSnapshot] {
         var list = engine.snapshots.filter { $0.config.isPriority }
@@ -111,6 +112,9 @@ struct OverviewTabView: View {
                                 },
                                 onResumeFrozen: {
                                     engine.resumeFrozenApp(appId: snapshot.id)
+                                },
+                                onQuickRoute: {
+                                    quickRouteTarget = QuickRouteTarget(id: snapshot.id)
                                 }
                             )
                         }
@@ -122,6 +126,10 @@ struct OverviewTabView: View {
                 SecurityHealthStrip(engine: engine, compact: true, onJumpToTools: onJumpToTools)
             }
             .padding(11)
+        }
+        .sheet(item: $quickRouteTarget) { target in
+            AppRouteQuickSheet(appId: target.id)
+                .environmentObject(engine)
         }
     }
 
@@ -782,6 +790,7 @@ struct AppMonitorRow: View {
     let onToggleExpand: () -> Void
     let onInspectConnections: () -> Void
     let onResumeFrozen: () -> Void
+    var onQuickRoute: (() -> Void)? = nil
 
     @State private var confirmSafeRestart: Bool = false
 
@@ -863,6 +872,10 @@ struct AppMonitorRow: View {
 
         if snapshot.config.freezeOnExitIPChange {
             parts.append("IP锁")
+        }
+        let pol = snapshot.config.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pol.isEmpty {
+            parts.append("策略 \(pol)")
         }
         if snapshot.config.hasCustomProxy {
             parts.append(":\(snapshot.config.customProxyPort)")
@@ -1039,6 +1052,19 @@ struct AppMonitorRow: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.warning)
+                }
+
+                if let onQuickRoute {
+                    Button(action: onQuickRoute) {
+                        Label("换节点 / 改道", systemImage: "arrow.triangle.swap")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.tunnel)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .liquidGlassPill(tint: palette.tunnel.opacity(0.10))
+                    }
+                    .buttonStyle(.plain)
+                    .help("热切换代理节点、放开地区锁或一键改走默认代理")
                 }
 
                 if let bundlePath = snapshot.config.bundlePath,

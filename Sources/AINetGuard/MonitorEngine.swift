@@ -889,6 +889,60 @@ final class MonitorEngine: ObservableObject {
         Task { await refreshSample() }
     }
 
+    func relaxAppRouteGuard(appId: String) {
+        var s = settings
+        guard let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) else { return }
+        _ = ConfigBackup.snapshot(reason: "relax app route \(appId)", paths: [ConfigStore.configURL])
+        s.monitoredApps[idx].expectedCountries = ""
+        s.monitoredApps[idx].expectedIPPrefix = ""
+        s.monitoredApps[idx].freezeOnExitIPChange = false
+        updateSettings(s)
+        resumeFrozenApp(appId: appId)
+        Task { await runExitProbes() }
+    }
+
+    func updateAppRoutePolicy(appId: String, policyName: String, countries: String, unlockIP: Bool) {
+        var s = settings
+        guard let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) else { return }
+        _ = ConfigBackup.snapshot(reason: "update app route \(appId)", paths: [ConfigStore.configURL])
+        s.monitoredApps[idx].customPolicyName = policyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        s.monitoredApps[idx].expectedCountries = countries.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if unlockIP {
+            s.monitoredApps[idx].freezeOnExitIPChange = false
+        }
+        updateSettings(s)
+        resumeFrozenApp(appId: appId)
+        Task { await runExitProbes() }
+    }
+
+    @discardableResult
+    func resetAppRouteToDefault(appId: String) -> (format: RuleClientFormat, rules: String) {
+        var s = settings
+        if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+            _ = ConfigBackup.snapshot(reason: "reset app route \(appId)", paths: [ConfigStore.configURL])
+            s.monitoredApps[idx].customPolicyName = ""
+            s.monitoredApps[idx].customProxyHost = ""
+            s.monitoredApps[idx].customProxyPort = 0
+            s.monitoredApps[idx].expectedCountries = ""
+            s.monitoredApps[idx].expectedIPPrefix = ""
+            s.monitoredApps[idx].freezeOnExitIPChange = false
+            updateSettings(s)
+            resumeFrozenApp(appId: appId)
+            Task { await runExitProbes() }
+        }
+        let format = RuleGenerator.detectedClientFormat(proxySource: tunnelHealth.detectedProxySource)
+        let sp = RuleGenerator.perServicePolicies(from: s)
+        let custom = RuleGenerator.customApps(from: s)
+        let generated = RuleGenerator.generate(
+            format: format,
+            services: Set(RuleServiceGroup.allCases),
+            policyName: "PROXY",
+            perServicePolicies: sp,
+            customApps: custom
+        )
+        return (format, generated)
+    }
+
     private struct ExitProbeKey: Hashable, Sendable {
         let host: String
         let port: Int

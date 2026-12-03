@@ -12,6 +12,7 @@ enum SelfTest {
         allPassed = runTerminalAndBackupTests() && allPassed
         allPassed = runUpdaterTests() && allPassed
         allPassed = runCLIMCPTests() && allPassed
+        allPassed = runProxyControllerTests() && allPassed
         return allPassed
     }
 
@@ -368,10 +369,46 @@ enum SelfTest {
             actualIP: nil,
             actualCountry: "JP"
         ) != nil
-        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk && customRulesOk && inferredOk && probeScopeOk && srConfOk && glCode == "US" && regionOnlyGeoOk {
-            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), customAppRules+srConf+regionGL=ok")
+        let customModuleHeader = RuleGenerator.generate(
+            format: .shadowrocket,
+            services: [],
+            policyName: "US-Node",
+            customApps: [customSpec],
+            moduleName: "AI NetGuard · Google Chrome"
+        )
+        let singleAppSr = RuleGenerator.generateSingleApp(
+            format: .shadowrocket,
+            app: chromeAppWithProbe,
+            defaultPolicy: "PROXY"
+        )
+        let srHealth = TunnelHealth(detectedProxyHost: "127.0.0.1", detectedProxyPort: 1082, detectedProxySource: "Shadowrocket", proxyPortOpen: true)
+        let srPrompt = AgentPromptBuilder.customAppRoutePrompt(
+            appName: "Google Chrome",
+            bundlePath: "/Applications/Google Chrome.app",
+            policyName: "US-Node",
+            countries: "US",
+            domains: ["youtube.com", "google.com"],
+            port: 0,
+            health: srHealth
+        )
+        let srCliRes = CLIRunner.runRulesCommand(args: ["--format", "shadowrocket", "--app", "Google Chrome", "--policy", "US-Node"])
+        let srModuleFirstOk = customModuleHeader.contains("#!name=AI NetGuard · Google Chrome")
+            && singleAppSr.moduleName == "AI NetGuard · Google Chrome"
+            && singleAppSr.rules.contains("#!name=AI NetGuard · Google Chrome")
+            && singleAppSr.rules.contains("DOMAIN-SUFFIX,youtube.com,US-Node")
+            && srPrompt.contains("单应用独立模块")
+            && srPrompt.contains("主配置文件")
+            && srPrompt.contains("rules --format shadowrocket --app")
+            && srPrompt.contains("不要") && srPrompt.contains("shadowrocket add")
+            && !srPrompt.contains("Main." + "conf")
+            && srCliRes.exitCode == 0
+            && srCliRes.output.contains("#!name=AI NetGuard · Google Chrome")
+            && srCliRes.output.contains("DOMAIN-SUFFIX,youtube.com,US-Node")
+
+        if resolvedCustom.port == 7891 && resolvedFallback.port == 1087 && !customCfg.freezeOnExitIPChange && fallbackCfg.freezeOnExitIPChange && defaultProbeOk && customRulesOk && inferredOk && probeScopeOk && srConfOk && glCode == "US" && regionOnlyGeoOk && srModuleFirstOk {
+            print("PASS [per-app-config]: custom=:7891(US,no-lock), claude=:1087(ip-lock), customAppRules+srConf+srModuleFirst+regionGL=ok")
         } else {
-            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk) customRulesOk=\(customRulesOk) inferredOk=\(inferredOk) probeScopeOk=\(probeScopeOk) srConfOk=\(srConfOk) glCode=\(glCode ?? "nil") regionOnlyGeoOk=\(regionOnlyGeoOk)")
+            print("FAIL [per-app-config]: defaultProbeOk=\(defaultProbeOk) customRulesOk=\(customRulesOk) inferredOk=\(inferredOk) probeScopeOk=\(probeScopeOk) srConfOk=\(srConfOk) glCode=\(glCode ?? "nil") regionOnlyGeoOk=\(regionOnlyGeoOk) srModuleFirstOk=\(srModuleFirstOk)")
             ok = false
         }
 
@@ -803,6 +840,37 @@ enum SelfTest {
             && reqOk && decodedIP == "203.0.113.42" && webrtcConnOk && latencyOk
         print("\(pass ? "PASS" : "FAIL") [route-guard-webrtc]: latency+flags+stun=\(decodedIP ?? "nil")+webrtcClassifier ok")
         return pass
+    }
+
+    static func runProxyControllerTests() -> Bool {
+        let sample = """
+        {
+          "proxies": {
+            "GLOBAL": {"name":"GLOBAL","type":"Selector","now":"Proxies","all":["Proxies","DIRECT"]},
+            "Proxies": {"name":"Proxies","type":"Selector","now":"HK","all":["HK","SG","JP"]},
+            "Google": {"name":"Google","type":"Selector","now":"US","all":["Proxies","US","SG","JP"]},
+            "Auto": {"name":"Auto","type":"URLTest","now":"SG","all":["SG","JP"]},
+            "SG": {"name":"SG","type":"Shadowsocks","history":[{"delay":48}]},
+            "JP": {"name":"JP","type":"Shadowsocks","history":[{"delay":72}]}
+          }
+        }
+        """.data(using: .utf8)!
+        let groups = ProxyControllerClient.parseProxiesJSON(sample)
+        let googleGroup = groups.first(where: { $0.name == "Google" })
+        let autoGroup = groups.first(where: { $0.name == "Auto" })
+        let inferredGoogle = ProxyControllerClient.inferBestGroup(appName: "Google Chrome", customPolicyName: "", groups: groups)
+        let inferredExplicit = ProxyControllerClient.inferBestGroup(appName: "Custom App", customPolicyName: "Proxies", groups: groups)
+
+        let ok = groups.count == 4
+            && groups.last?.name == "GLOBAL"
+            && googleGroup?.canSwitch == true
+            && googleGroup?.nodeDelays["SG"] == 48
+            && googleGroup?.nodeDelays["JP"] == 72
+            && autoGroup?.canSwitch == false
+            && inferredGoogle == "Google"
+            && inferredExplicit == "Proxies"
+        print("\(ok ? "PASS" : "FAIL") [proxy-controller]: groups=\(groups.count) inferredGoogle=\(inferredGoogle ?? "nil")")
+        return ok
     }
 
     static func runLiveSnapshotDump() {

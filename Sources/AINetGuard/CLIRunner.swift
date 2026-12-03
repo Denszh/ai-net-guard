@@ -1776,6 +1776,8 @@ enum CLIRunner {
                 output: """
                 用法: ai-netguard rules [选项]
                   --format <格式>           shadowrocket | clash | surge | quantumultx | loon | surfboard | singbox
+                  --app <应用名或ID>        仅生成单个应用的独立分流规则/模块（Shadowrocket 默认命名为 AI NetGuard · <应用名>）
+                  --module-name <模块名>    自定义模块名（#!name=...，适用于 shadowrocket / surge / loon）
                   --policy <默认节点>       默认节点或策略组名（默认 PROXY；使用 --include-apps 时作为兜底节点）
                   --services <列表>         claude,openai,cursor,grok,gemini 或 none（仅输出自定义应用）
                   --service-policy <映射>   如 claude=JP-ISP,gemini=US-Node（优先级高于配置文件）
@@ -1801,79 +1803,123 @@ enum CLIRunner {
         }
 
         let policy = value(after: "--policy", in: args) ?? "PROXY"
-        let hasExplicitServices = value(after: "--services", in: args) != nil
-        let servicesRaw = value(after: "--services", in: args) ?? "claude,openai,cursor"
-        let explicitNoServices = servicesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
-        var services = Set<RuleServiceGroup>()
-        if !explicitNoServices {
-            for token in servicesRaw.split(separator: ",") {
-                switch token.trimmingCharacters(in: .whitespaces).lowercased() {
-                case "claude", "anthropic": services.insert(.claude)
-                case "openai", "chatgpt": services.insert(.openai)
-                case "cursor": services.insert(.cursor)
-                case "grok", "xai": services.insert(.grok)
-                case "gemini", "antigravity": services.insert(.gemini)
-                default: break
-                }
-            }
-        }
+        let moduleNameArg = value(after: "--module-name", in: args)
+        let generated: String
 
-        var perServicePolicies: [RuleServiceGroup: String] = [:]
-        var customApps: [RuleGenerator.CustomAppRuleSpec] = []
-        if args.contains("--include-apps") {
+        if let appArg = value(after: "--app", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !appArg.isEmpty {
             let settings = ConfigStore.load()
-            let savedServicePolicies = RuleGenerator.perServicePolicies(from: settings)
-            for (svc, pol) in savedServicePolicies {
-                perServicePolicies[svc] = pol
-                if !hasExplicitServices && !explicitNoServices {
-                    services.insert(svc)
+            let lowerApp = appArg.lowercased()
+            let explicitPolicy = value(after: "--policy", in: args)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let targetApp: MonitoredAppConfig
+            if let matched = settings.monitoredApps.first(where: {
+                $0.id.lowercased() == lowerApp || $0.name.lowercased() == lowerApp
+            }) {
+                var copy = matched
+                if let explicitPolicy, !explicitPolicy.isEmpty {
+                    copy.customPolicyName = explicitPolicy
+                }
+                targetApp = copy
+            } else {
+                let inferredId = MonitoredAppConfig.inferAppId(from: appArg, existingIds: [])
+                let effectivePol = (explicitPolicy?.isEmpty == false ? explicitPolicy : nil) ?? "PROXY"
+                targetApp = MonitoredAppConfig(
+                    id: inferredId,
+                    name: appArg,
+                    bundlePath: nil,
+                    processPatterns: [appArg],
+                    enabled: true,
+                    isPriority: false,
+                    requireExplicitProxy: false,
+                    iconSymbol: "app",
+                    customPolicyName: effectivePol,
+                    customRuleDomains: MonitoredAppConfig.suggestedRuleDomains(forAppName: appArg, id: inferredId)
+                )
+            }
+            generated = RuleGenerator.generateSingleApp(
+                format: format,
+                app: targetApp,
+                defaultPolicy: "PROXY",
+                moduleNameOverride: moduleNameArg
+            ).rules
+        } else {
+            let hasExplicitServices = value(after: "--services", in: args) != nil
+            let servicesRaw = value(after: "--services", in: args) ?? "claude,openai,cursor"
+            let explicitNoServices = servicesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+            var services = Set<RuleServiceGroup>()
+            if !explicitNoServices {
+                for token in servicesRaw.split(separator: ",") {
+                    switch token.trimmingCharacters(in: .whitespaces).lowercased() {
+                    case "claude", "anthropic": services.insert(.claude)
+                    case "openai", "chatgpt": services.insert(.openai)
+                    case "cursor": services.insert(.cursor)
+                    case "grok", "xai": services.insert(.grok)
+                    case "gemini", "antigravity": services.insert(.gemini)
+                    default: break
+                    }
                 }
             }
-            customApps.append(contentsOf: RuleGenerator.customApps(from: settings, fallbackPolicy: policy))
-        }
-        if let rawPairs = value(after: "--service-policy", in: args) {
-            for pair in rawPairs.split(separator: ",") {
-                let kv = pair.split(separator: "=", maxSplits: 1)
-                guard kv.count == 2 else { continue }
-                let k = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
-                let v = kv[1].trimmingCharacters(in: .whitespaces)
-                if let svc = parseServiceGroup(k) {
-                    perServicePolicies[svc] = v
+
+            var perServicePolicies: [RuleServiceGroup: String] = [:]
+            var customApps: [RuleGenerator.CustomAppRuleSpec] = []
+            if args.contains("--include-apps") {
+                let settings = ConfigStore.load()
+                let savedServicePolicies = RuleGenerator.perServicePolicies(from: settings)
+                for (svc, pol) in savedServicePolicies {
+                    perServicePolicies[svc] = pol
+                    if !hasExplicitServices && !explicitNoServices {
+                        services.insert(svc)
+                    }
+                }
+                customApps.append(contentsOf: RuleGenerator.customApps(from: settings, fallbackPolicy: policy))
+            }
+            if let rawPairs = value(after: "--service-policy", in: args) {
+                for pair in rawPairs.split(separator: ",") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    guard kv.count == 2 else { continue }
+                    let k = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
+                    let v = kv[1].trimmingCharacters(in: .whitespaces)
+                    if let svc = parseServiceGroup(k) {
+                        perServicePolicies[svc] = v
+                    }
                 }
             }
-        }
-        if let customAppArg = value(after: "--custom-app", in: args) {
-            // Format: "Name|Policy|domain1,domain2|proc1,proc2"
-            let parts = customAppArg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            if !parts.isEmpty && !parts[0].isEmpty {
-                let appName = parts[0]
-                let appPol = parts.count > 1 && !parts[1].isEmpty ? parts[1] : policy
-                let appDoms = parts.count > 2
-                    ? parts[2].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    : MonitoredAppConfig.suggestedRuleDomains(forAppName: appName)
-                let appProcs = parts.count > 3
-                    ? parts[3].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    : [appName]
-                customApps.append(RuleGenerator.CustomAppRuleSpec(
-                    appName: appName,
-                    policy: appPol,
-                    domains: appDoms,
-                    processNames: appProcs
-                ))
+            if let customAppArg = value(after: "--custom-app", in: args) {
+                // Format: "Name|Policy|domain1,domain2|proc1,proc2"
+                let parts = customAppArg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                if !parts.isEmpty && !parts[0].isEmpty {
+                    let appName = parts[0]
+                    let appPol = parts.count > 1 && !parts[1].isEmpty ? parts[1] : policy
+                    let appDoms = parts.count > 2
+                        ? parts[2].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        : MonitoredAppConfig.suggestedRuleDomains(forAppName: appName)
+                    let appProcs = parts.count > 3
+                        ? parts[3].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        : [appName]
+                    customApps.append(RuleGenerator.CustomAppRuleSpec(
+                        appName: appName,
+                        policy: appPol,
+                        domains: appDoms,
+                        processNames: appProcs
+                    ))
+                }
             }
-        }
 
-        if services.isEmpty && customApps.isEmpty && !explicitNoServices {
-            services = [.claude, .openai, .cursor]
-        }
+            if services.isEmpty && customApps.isEmpty && !explicitNoServices {
+                services = [.claude, .openai, .cursor]
+            }
 
-        let generated = RuleGenerator.generate(
-            format: format,
-            services: services,
-            policyName: policy,
-            perServicePolicies: perServicePolicies,
-            customApps: customApps
-        )
+            generated = RuleGenerator.generate(
+                format: format,
+                services: services,
+                policyName: policy,
+                perServicePolicies: perServicePolicies,
+                customApps: customApps,
+                moduleName: moduleNameArg
+            )
+        }
         if let outPath = value(after: "--out", in: args) {
             let expanded = (outPath as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
@@ -2155,8 +2201,10 @@ enum CLIRunner {
                 exitCode: 0,
                 output: """
                 用法: ai-netguard shadowrocket add [选项]
-                  安全生成完整 Shadowrocket .conf（自动修正 FINAL,,PROXY → FINAL,PROXY，绝不直写 iCloud .db），
+                  安全生成全新完整 Shadowrocket .conf（自动修正 FINAL,,PROXY → FINAL,PROXY，绝不直写 iCloud .db），
                   并通过本地 127.0.0.1 临时 HTTP 服务触发 shadowrocket://config/add/ 半自动导入激活。
+                  提示：仅用于从零生成一份全新完整配置；若为单个应用配置分流，请优先用独立模块
+                        `ai-netguard rules --format shadowrocket --app "<应用名>"`，切勿覆盖用户当前主 .conf。
                   --base <基础.conf>     可选：基于现有导出的 .conf 文本合并（不可传入 Mobile Documents/*.db）
                   --policy <默认节点>    默认/兜底节点名（默认 PROXY）
                   --services <列表>      默认按 config.json 中已配置节点的内置服务；可传 none

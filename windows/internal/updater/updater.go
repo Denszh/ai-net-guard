@@ -21,6 +21,7 @@ const (
 	DefaultRepoOwner = "Denszh"
 	DefaultRepoName  = "ai-net-guard"
 	DefaultAPIBase   = "https://api.github.com"
+	DefaultWebBase   = "https://github.com"
 )
 
 type State string
@@ -73,6 +74,7 @@ type Options struct {
 	RepoOwner       string
 	RepoName        string
 	APIBase         string
+	WebBase         string
 	GOARCH          string
 	Installed       *bool
 	DirectTransport http.RoundTripper
@@ -91,6 +93,7 @@ type Manager struct {
 	isInstalled    bool
 	goarch         string
 	apiBase        string
+	webBase        string
 	repoOwner      string
 	repoName       string
 	currentVersion string
@@ -109,6 +112,10 @@ func NewManager(opts Options) *Manager {
 	if apiBase == "" {
 		apiBase = DefaultAPIBase
 	}
+	webBase := strings.TrimRight(strings.TrimSpace(opts.WebBase), "/")
+	if webBase == "" {
+		webBase = DefaultWebBase
+	}
 	arch := strings.TrimSpace(opts.GOARCH)
 	if arch == "" {
 		arch = runtime.GOARCH
@@ -123,6 +130,7 @@ func NewManager(opts Options) *Manager {
 		isInstalled:    installed,
 		goarch:         arch,
 		apiBase:        apiBase,
+		webBase:        webBase,
 		repoOwner:      owner,
 		repoName:       repo,
 		currentVersion: cur,
@@ -371,10 +379,16 @@ func (m *Manager) fetchTargetRelease(receiveBeta bool) (*ghRelease, error) {
 		endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/latest", m.apiBase, m.repoOwner, m.repoName)
 		body, err := m.fetchBytes(endpoint, 15*time.Second)
 		if err != nil {
+			if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
+				return webRel, nil
+			}
 			return nil, err
 		}
 		var rel ghRelease
 		if err := json.Unmarshal(body, &rel); err != nil {
+			if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
+				return webRel, nil
+			}
 			return nil, fmt.Errorf("解析 GitHub Release 失败: %w", err)
 		}
 		return &rel, nil
@@ -397,29 +411,102 @@ func (m *Manager) fetchTargetRelease(receiveBeta bool) (*ghRelease, error) {
 	return nil, fmt.Errorf("未找到已发布的版本")
 }
 
+func (m *Manager) fetchLatestReleaseViaWebRedirect() (*ghRelease, error) {
+	endpoint := fmt.Sprintf("%s/%s/%s/releases/latest", m.webBase, m.repoOwner, m.repoName)
+	resp, err := m.doHTTPWithRedirect(endpoint, 15*time.Second, false)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("GitHub 页面跳转状态异常: HTTP %d", resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if idx := strings.IndexAny(loc, "?#"); idx >= 0 {
+		loc = loc[:idx]
+	}
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx < 0 {
+		return nil, fmt.Errorf("未从跳转地址解析到版本标签: %s", loc)
+	}
+	tag := strings.Trim(loc[idx+len(marker):], "/")
+	ver := NormalizeVersion(tag)
+	if tag == "" || ver == "" {
+		return nil, fmt.Errorf("无效的版本标签: %s", tag)
+	}
+	dlBase := fmt.Sprintf("%s/%s/%s/releases/download/%s", m.webBase, m.repoOwner, m.repoName, tag)
+	return &ghRelease{
+		TagName: tag,
+		Name:    tag,
+		HTMLURL: fmt.Sprintf("%s/%s/%s/releases/tag/%s", m.webBase, m.repoOwner, m.repoName, tag),
+		Assets: []GHAsset{
+			{
+				Name:               fmt.Sprintf("AINetGuard-v%s-windows-amd64-setup.exe", ver),
+				BrowserDownloadURL: fmt.Sprintf("%s/AINetGuard-v%s-windows-amd64-setup.exe", dlBase, ver),
+			},
+			{
+				Name:               fmt.Sprintf("AINetGuard-v%s-windows-amd64-portable.zip", ver),
+				BrowserDownloadURL: fmt.Sprintf("%s/AINetGuard-v%s-windows-amd64-portable.zip", dlBase, ver),
+			},
+			{
+				Name:               fmt.Sprintf("AINetGuard-v%s-windows-arm64-portable.zip", ver),
+				BrowserDownloadURL: fmt.Sprintf("%s/AINetGuard-v%s-windows-arm64-portable.zip", dlBase, ver),
+			},
+			{
+				Name:               "SHA256SUMS-windows.txt",
+				BrowserDownloadURL: fmt.Sprintf("%s/SHA256SUMS-windows.txt", dlBase),
+			},
+		},
+	}, nil
+}
+
 func (m *Manager) doHTTP(reqURL string, timeout time.Duration) (*http.Response, error) {
+	return m.doHTTPWithRedirect(reqURL, timeout, true)
+}
+
+func (m *Manager) doHTTPWithRedirect(reqURL string, timeout time.Duration, followRedirects bool) (*http.Response, error) {
 	makeReq := func() (*http.Request, error) {
 		req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("User-Agent", "AINetGuard-Windows/"+m.currentVersion)
-		req.Header.Set("Accept", "application/vnd.github+json")
+		if followRedirects {
+			req.Header.Set("Accept", "application/vnd.github+json")
+		}
 		return req, nil
 	}
 
+	var checkRedir func(*http.Request, []*http.Request) error
+	if !followRedirects {
+		checkRedir = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+
+	proxyRejectedStatus := 0
 	if m.opts.GetProxy != nil {
 		host, port, open := m.opts.GetProxy()
 		if open && host != "" && port > 0 {
 			if pURL, err := url.Parse(fmt.Sprintf("http://%s:%d", host, port)); err == nil {
-				req, err := makeReq()
-				if err == nil {
+				if req, err := makeReq(); err == nil {
 					pc := &http.Client{
-						Timeout:   timeout,
-						Transport: &http.Transport{Proxy: http.ProxyURL(pURL)},
+						Timeout:       timeout,
+						Transport:     &http.Transport{Proxy: http.ProxyURL(pURL)},
+						CheckRedirect: checkRedir,
 					}
 					if resp, err := pc.Do(req); err == nil {
-						return resp, nil
+						if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+							return resp, nil
+						}
+						// Shared proxy IPs frequently hit GitHub 403/429 rate limits; fall back to direct.
+						if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+							proxyRejectedStatus = resp.StatusCode
+							_ = resp.Body.Close()
+						} else {
+							return resp, nil
+						}
 					}
 				}
 			}
@@ -435,10 +522,15 @@ func (m *Manager) doHTTP(reqURL string, timeout time.Duration) (*http.Response, 
 		tr = m.opts.DirectTransport
 	}
 	dc := &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
+		Timeout:       timeout,
+		Transport:     tr,
+		CheckRedirect: checkRedir,
 	}
-	return dc.Do(req)
+	resp, err := dc.Do(req)
+	if err != nil && proxyRejectedStatus != 0 {
+		return nil, fmt.Errorf("代理返回 HTTP %d 且直连失败: %w", proxyRejectedStatus, err)
+	}
+	return resp, err
 }
 
 func (m *Manager) fetchBytes(reqURL string, timeout time.Duration) ([]byte, error) {
@@ -447,6 +539,9 @@ func (m *Manager) fetchBytes(reqURL string, timeout time.Duration) ([]byte, erro
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("GitHub 接口限流 (HTTP %d)，请切换代理节点或稍后重试", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

@@ -149,6 +149,19 @@
   }
   .route-svg { width: 100%; height: 260px; display: block; }
   .chart-svg { width: 100%; height: 150px; display: block; }
+  .node-grid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; max-height: 210px; overflow-y: auto; padding: 2px 0; }
+  .node-pill {
+    background: rgba(15,23,42,.72); border: 1px solid var(--border); color: var(--text);
+    border-radius: 9px; padding: 6px 10px; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; transition: .15s ease;
+  }
+  .node-pill:hover { border-color: rgba(56,189,248,.65); background: rgba(56,189,248,.12); }
+  .node-pill.active { border-color: rgba(16,185,129,.7); background: rgba(16,185,129,.18); color: #a7f3d0; font-weight: 600; }
+  .route-guide-banner {
+    margin-top: 10px; padding: 11px 13px; border-radius: 12px;
+    background: rgba(245,158,11,.10); border: 1px solid rgba(245,158,11,.42);
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
 </style>
 </head>
 <body>
@@ -445,6 +458,7 @@
         </div>
       </div>
       <div id="settingsApps"></div>
+      <div id="disableAppGuide" class="route-guide-banner"></div>
     </div>
 
     <div class="actions" style="justify-content:flex-end">
@@ -504,6 +518,45 @@
       <button onclick="closeRestartModal()">取消</button>
       <button class="danger" onclick="confirmSafeRestart()">确认关闭并重启</button>
     </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="routeModal">
+  <div class="glass modal" style="width:min(680px, 100%)">
+    <div class="section-title">
+      <span id="routeModalTitle">⇄ 快捷换节点 / 改道</span>
+      <button onclick="closeRouteModal()">关闭</button>
+    </div>
+    <div id="routeModalMeta" class="sub" style="margin-bottom:10px;line-height:1.5"></div>
+
+    <div id="routeHotSection" class="glass card" style="margin-bottom:12px;padding:12px 14px">
+      <div class="section-title" style="margin-bottom:6px;font-size:13px">
+        <span id="routeHotHeader">正在探测代理客户端热切通道…</span>
+        <button style="font-size:11.5px;padding:4px 9px" onclick="refreshRouteGroups()">刷新节点</button>
+      </div>
+      <div id="routeHotBody" class="sub">正在连接 Clash / Mihomo 控制接口…</div>
+      <label id="routeRelaxCheckRow" style="display:none;margin-top:10px;font-size:12px;color:#cbd5e1">
+        <input type="checkbox" id="routeAutoRelaxChk" checked> 切换节点时自动放开该应用旧的地区限制与 IP 锁，避免新节点触发误冻结
+      </label>
+    </div>
+
+    <div class="glass card" style="padding:12px 14px;margin-bottom:12px">
+      <div class="section-title" style="margin-bottom:6px;font-size:13px"><span>通用分流与一键改走其他节点</span></div>
+      <div class="sub" style="margin-bottom:8px;line-height:1.5">
+        💡 关闭监控不会自动撤回已导入代理软件的分流规则。建议这里填<strong>策略组名</strong>（如 <code>Google</code>、<code>PROXY</code>），不要写死单个节点名；节点挂了可点下方「改走默认代理」并一键覆盖规则。
+      </div>
+      <div class="actions" style="margin-bottom:8px">
+        <input id="routeEditPolicy" placeholder="分流策略组名 (如 Google / PROXY)" style="flex:1;min-width:170px">
+        <input id="routeEditCountries" placeholder="允许国家 (如 US / 留空不限)" style="width:160px">
+        <button class="primary" onclick="saveRoutePolicy()">保存分流</button>
+      </div>
+      <div class="actions">
+        <button onclick="applyRouteAction('relax')" title="清除地区限制与锁IP，继续保留防漏监控">放开地区/IP锁 (保留监控)</button>
+        <button class="emerald" onclick="applyRouteAction('resetDefault')" title="清空该应用专属分流并重新生成已移除旧规则的新配置">一键改走默认代理并更新规则</button>
+        <button onclick="applyAuditFix('launchDetectedProxyApp')">打开代理软件</button>
+      </div>
+    </div>
+    <pre id="routeGeneratedRulesBox" style="display:none;margin:0;max-height:150px"></pre>
   </div>
 </div>
 
@@ -749,10 +802,17 @@ function renderAppsList(snaps) {
           ? `<button style="font-size:11.5px;padding:4px 9px;color:var(--muted)" onclick="promptSafeRestart('${s.config.id}')" title="关闭当前运行进程并附加本地代理参数重启（需二次确认）">带代理重启…</button>`
           : `<button style="font-size:11.5px;padding:4px 9px" onclick="safeLaunch('${s.config.id}')" title="附加本地代理参数启动">经代理启动</button>`)
       : '';
+    const routeTags = [];
+    if (s.config.customPolicyName) routeTags.push(`策略:${s.config.customPolicyName}`);
+    if (s.config.expectedCountries) routeTags.push(`地区:${s.config.expectedCountries}`);
+    if (s.config.customProxyPort > 0) routeTags.push(`:${s.config.customProxyPort}`);
+    const routeTagStr = routeTags.length ? `<span class="sub" style="margin-left:8px">· ${esc(routeTags.join(' · '))}</span>` : '';
+    const routeBtn = `<button style="font-size:11.5px;padding:4px 9px" onclick="openRouteModal('${s.config.id}')" title="热切换代理节点、放开地区锁或一键改走默认代理">换节点 / 改道</button>`;
     return `<div class="app-row ${selectedAppId === s.config.id ? 'active-hl' : ''}" onclick="toggleSelectApp('${s.config.id}')">
       <div>
         <strong>${esc(s.config.name)}</strong>
         <span class="sub" style="margin-left:8px">${s.isRunning ? `${s.pids.length} 进程 · ${s.connections.length} 连接` : '未运行'}</span>
+        ${routeTagStr}
         ${exitStr ? `<span class="sub" style="margin-left:8px">· 出口 ${esc(exitStr)}</span>` : ''}
         ${s.geoViolationMessage ? `<div style="color:#fda4af;font-size:12px">⚠ ${esc(s.geoViolationMessage)}</div>` : ''}
         ${s.exitIPDriftMessage ? `<div style="color:#fda4af;font-size:12px">🔒 ${esc(s.exitIPDriftMessage)}</div>` : ''}
@@ -762,6 +822,7 @@ function renderAppsList(snaps) {
         ${s.config.requireExplicitProxy ? '<span class="badge" title="严检：强制要求走显式代理端口，端口离线或仅走TUN都会预警/断网">严检</span>' : ''}
         ${s.config.freezeOnExitIPChange ? '<span class="badge" title="锁IP：同国家内更换出口 IP（如住宅切机房）也会触发断网保护">锁IP</span>' : ''}
         ${frozenBtn}
+        ${routeBtn}
         ${launchBtn}
       </div>
     </div>`;
@@ -1108,17 +1169,187 @@ function renderSettingsApps() {
   document.getElementById('settingsApps').innerHTML = (draftSettings.monitoredApps || []).map((a, idx) => `
     <div class="app-row">
       <div style="flex:1">
-        <label><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].enabled=this.checked"> <strong>${esc(a.name)}</strong></label>
+        <label><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleDraftAppEnabled(${idx}, this.checked)"> <strong>${esc(a.name)}</strong></label>
         <div class="sub">进程匹配: ${esc((a.processPatterns||[]).join(', '))}</div>
       </div>
       <div class="actions">
         <label style="font-size:12px" title="发现直连泄漏或 IP 漂移时自动冻结进程"><input type="checkbox" ${a.protectWithKillSwitch ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].protectWithKillSwitch=this.checked"> 防漏保护</label>
         <label style="font-size:12px" title="强制要求走显式代理端口；只走 TUN 会标黄预警，端口离线立刻拦截"><input type="checkbox" ${a.requireExplicitProxy ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].requireExplicitProxy=this.checked"> 严检</label>
         <label style="font-size:12px" title="同国家内更换出口 IP 也会触发断网保护（推荐 Claude）"><input type="checkbox" ${a.freezeOnExitIPChange ? 'checked' : ''} onchange="draftSettings.monitoredApps[${idx}].freezeOnExitIPChange=this.checked"> 锁IP</label>
+        <input value="${esc(a.customPolicyName||'')}" placeholder="策略组(如 Google)" style="width:110px" onchange="draftSettings.monitoredApps[${idx}].customPolicyName=this.value.trim()">
         <input value="${esc(a.expectedCountries||'')}" placeholder="国家(留空)" style="width:84px" onchange="draftSettings.monitoredApps[${idx}].expectedCountries=this.value.toUpperCase()">
       </div>
     </div>
   `).join('');
+}
+
+function toggleDraftAppEnabled(idx, checked) {
+  const a = draftSettings && draftSettings.monitoredApps && draftSettings.monitoredApps[idx];
+  if (!a) return;
+  a.enabled = checked;
+  const guide = document.getElementById('disableAppGuide');
+  if (!guide) return;
+  const hasRouting = !!(a.customPolicyName || a.expectedCountries || a.customProxyPort > 0);
+  if (!checked && hasRouting) {
+    guide.style.display = 'flex';
+    guide.innerHTML = `
+      <div style="font-size:12.5px;color:#fde68a;line-height:1.5;flex:1">
+        <strong>提示：</strong>已关闭「${esc(a.name)}」监控，但先前写入代理软件的分流规则（${esc(a.customPolicyName || a.expectedCountries || '专属端口')}）仍会继续生效。若想让它改走其他节点或恢复默认：
+      </div>
+      <div class="actions">
+        <button class="emerald" onclick="closeSettings(); openRouteModal('${esc(a.id)}')">快捷换节点 / 改走默认</button>
+        <button onclick="applyAuditFix('launchDetectedProxyApp')">打开代理软件</button>
+      </div>
+    `;
+  } else if (checked) {
+    guide.style.display = 'none';
+  }
+}
+
+let activeRouteAppId = '';
+let cachedProxyCtl = null;
+
+async function openRouteModal(appId) {
+  activeRouteAppId = appId;
+  const app = ((STATE && STATE.settings && STATE.settings.monitoredApps) || []).find(x => x.id === appId);
+  if (!app) {
+    toast('未找到该应用配置');
+    return;
+  }
+  document.getElementById('routeModalTitle').textContent = `⇄ 快捷换节点 / 改道 · ${app.name}`;
+  document.getElementById('routeModalMeta').textContent =
+    `当前配置：分流策略=${app.customPolicyName || '跟随默认(PROXY)'} · 允许国家=${app.expectedCountries || '不限'} · 锁IP=${app.freezeOnExitIPChange ? '开' : '关'}${app.customProxyPort > 0 ? ' · 独立端口 :' + app.customProxyPort : ''}`;
+  document.getElementById('routeEditPolicy').value = app.customPolicyName || '';
+  document.getElementById('routeEditCountries').value = app.expectedCountries || '';
+  document.getElementById('routeAutoRelaxChk').checked = (app.id !== 'claude');
+  document.getElementById('routeGeneratedRulesBox').style.display = 'none';
+  document.getElementById('routeModal').classList.add('open');
+  await refreshRouteGroups();
+}
+
+function closeRouteModal() {
+  document.getElementById('routeModal').classList.remove('open');
+  activeRouteAppId = '';
+}
+
+async function refreshRouteGroups() {
+  const hdr = document.getElementById('routeHotHeader');
+  const body = document.getElementById('routeHotBody');
+  const relaxRow = document.getElementById('routeRelaxCheckRow');
+  hdr.textContent = '正在读取代理客户端策略组…';
+  body.innerHTML = '<div class="sub">正在连接本地控制通道（Named Pipe / Controller）…</div>';
+  relaxRow.style.display = 'none';
+
+  const res = await api(`/api/proxy/groups?appId=${encodeURIComponent(activeRouteAppId)}`);
+  cachedProxyCtl = res;
+  if (!res || !res.available || !res.groups || !res.groups.length) {
+    hdr.textContent = '当前客户端不支持直接热切节点（已就绪通用改道）';
+    body.innerHTML = `<div class="sub">${esc((res && res.error) || '未检测到 Clash / Mihomo 本地控制通道')}；可通过下方「一键改走默认代理」更新规则或直接唤起代理软件切换。</div>`;
+    return;
+  }
+
+  hdr.textContent = `✓ 已直连 ${res.source}，点一下立即切换节点`;
+  relaxRow.style.display = 'block';
+  const defaultGroup = res.suggestedGroup || res.groups[0].name;
+  const options = res.groups.map(g =>
+    `<option value="${esc(g.name)}" ${g.name === defaultGroup ? 'selected' : ''}>${esc(g.name)} (${esc(g.type)} · 当前: ${esc(g.now || '-')})</option>`
+  ).join('');
+  body.innerHTML = `
+    <div class="actions" style="margin-bottom:6px">
+      <span class="sub">选择策略组：</span>
+      <select id="routeGroupSelect" style="flex:1" onchange="renderRouteGroupNodes()">${options}</select>
+    </div>
+    <div id="routeNodeList" class="node-grid"></div>
+  `;
+  renderRouteGroupNodes();
+}
+
+function renderRouteGroupNodes() {
+  if (!cachedProxyCtl || !cachedProxyCtl.groups) return;
+  const sel = document.getElementById('routeGroupSelect');
+  const box = document.getElementById('routeNodeList');
+  if (!sel || !box) return;
+  const g = cachedProxyCtl.groups.find(x => x.name === sel.value);
+  if (!g) return;
+  if (!g.canSwitch) {
+    box.innerHTML = `<div class="sub">策略组「${esc(g.name)}」为 ${esc(g.type)} 自动测速/故障转移组（当前出口：${esc(g.now || '-')}），如需手动指定请切换到 Selector 组（如 Proxies / Google）。</div>`;
+    return;
+  }
+  const delays = g.nodeDelays || {};
+  window._routeActiveGroupName = g.name;
+  window._routeActiveGroupNodes = g.all || [];
+  box.innerHTML = window._routeActiveGroupNodes.map((node, idx) => {
+    const active = node === g.now;
+    const d = delays[node];
+    const delayTag = d ? `<span style="font-size:11px;opacity:.75">${d}ms</span>` : '';
+    return `<button class="node-pill ${active ? 'active' : ''}" onclick="switchRouteNodeIdx(${idx})">
+      <span>${active ? '✓ ' : ''}${esc(node)}</span>${delayTag}
+    </button>`;
+  }).join('');
+}
+
+async function switchRouteNodeIdx(idx) {
+  const group = window._routeActiveGroupName || '';
+  const node = (window._routeActiveGroupNodes || [])[idx] || '';
+  if (!group || !node) return;
+  await switchRouteNode(group, node);
+}
+
+async function switchRouteNode(group, node) {
+  const relaxGeoFence = !!document.getElementById('routeAutoRelaxChk').checked;
+  toast(`正在切换 ${group} → ${node}…`);
+  const r = await api('/api/proxy/switch', 'POST', {
+    group, node, appId: activeRouteAppId, relaxGeoFence
+  });
+  if (r && r.ok) {
+    toast(`✓ 已将 ${group} 热切到「${node}」${relaxGeoFence ? '，并已放开旧地区/IP锁' : ''}`);
+    await refreshRouteGroups();
+  } else {
+    toast('切换失败: ' + ((r && r.error) || '未知错误'));
+  }
+}
+
+async function saveRoutePolicy() {
+  const policy = document.getElementById('routeEditPolicy').value.trim();
+  const countries = document.getElementById('routeEditCountries').value.trim().toUpperCase();
+  const r = await api('/api/app/route-action', 'POST', {
+    appId: activeRouteAppId,
+    action: 'setPolicy',
+    policy,
+    countries,
+    unlockIP: false
+  });
+  if (r && r.ok) {
+    toast(r.message || '已保存分流配置');
+    if (r.app) {
+      document.getElementById('routeModalMeta').textContent =
+        `当前配置：分流策略=${r.app.customPolicyName || '跟随默认(PROXY)'} · 允许国家=${r.app.expectedCountries || '不限'} · 锁IP=${r.app.freezeOnExitIPChange ? '开' : '关'}`;
+    }
+  } else {
+    toast((r && r.error) || '保存失败');
+  }
+}
+
+async function applyRouteAction(action) {
+  const r = await api('/api/app/route-action', 'POST', { appId: activeRouteAppId, action });
+  if (!r || !r.ok) {
+    toast((r && r.error) || '操作失败');
+    return;
+  }
+  toast(r.message || '已完成');
+  if (r.app) {
+    document.getElementById('routeEditPolicy').value = r.app.customPolicyName || '';
+    document.getElementById('routeEditCountries').value = r.app.expectedCountries || '';
+    document.getElementById('routeModalMeta').textContent =
+      `当前配置：分流策略=${r.app.customPolicyName || '跟随默认(PROXY)'} · 允许国家=${r.app.expectedCountries || '不限'} · 锁IP=${r.app.freezeOnExitIPChange ? '开' : '关'}`;
+  }
+  if (action === 'resetDefault' && r.rulesContent) {
+    const box = document.getElementById('routeGeneratedRulesBox');
+    box.style.display = 'block';
+    box.textContent = r.rulesContent;
+    try { await navigator.clipboard.writeText(r.rulesContent); } catch {}
+    toast('已重置为走默认代理，新规则已复制，粘贴覆盖代理软件旧规则即可');
+  }
 }
 
 function addDiscoveredApp() {

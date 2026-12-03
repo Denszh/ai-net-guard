@@ -15,6 +15,7 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/engine"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+	"github.com/Denszh/ai-net-guard/windows/internal/proxyctl"
 	"github.com/Denszh/ai-net-guard/windows/internal/rules"
 )
 
@@ -73,6 +74,9 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/apps/discover", s.handleDiscoverApps)
 	mux.HandleFunc("/api/safe-launch", s.handleSafeLaunch)
 	mux.HandleFunc("/api/open-system", s.handleOpenSystem)
+	mux.HandleFunc("/api/proxy/groups", s.handleProxyGroups)
+	mux.HandleFunc("/api/proxy/switch", s.handleProxySwitch)
+	mux.HandleFunc("/api/app/route-action", s.handleAppRouteAction)
 	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
 	mux.HandleFunc("/api/show-window", s.handleShowWindow)
 	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
@@ -507,6 +511,173 @@ func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	snap := proxyctl.ListGroups()
+	appID := strings.TrimSpace(r.URL.Query().Get("appId"))
+	var suggested string
+	if appID != "" && snap.Available {
+		st := s.engine.State()
+		for _, a := range st.Settings.MonitoredApps {
+			if a.ID == appID {
+				suggested = proxyctl.InferBestGroupForApp(a.Name, a.CustomPolicyName, snap.Groups)
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":      snap.Available,
+		"source":         snap.Source,
+		"groups":         snap.Groups,
+		"error":          snap.Error,
+		"suggestedGroup": suggested,
+	})
+}
+
+func (s *Server) mutateMonitoredApp(appID, reason string, fn func(app *models.MonitoredAppConfig)) (models.MonitoredAppConfig, bool) {
+	st := s.engine.State()
+	settings := st.Settings
+	for i := range settings.MonitoredApps {
+		if settings.MonitoredApps[i].ID == appID {
+			_, _ = config.Snapshot(reason, []string{config.ConfigURL()}, "")
+			fn(&settings.MonitoredApps[i])
+			updated := settings.MonitoredApps[i]
+			s.engine.UpdateSettings(settings)
+			s.engine.ResumeApp(appID)
+			return updated, true
+		}
+	}
+	return models.MonitoredAppConfig{}, false
+}
+
+func (s *Server) handleProxySwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Group         string `json:"group"`
+		Node          string `json:"node"`
+		AppID         string `json:"appId"`
+		RelaxGeoFence bool   `json:"relaxGeoFence"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := proxyctl.SwitchGroupNode(body.Group, body.Node); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	if body.AppID != "" && body.RelaxGeoFence {
+		s.mutateMonitoredApp(body.AppID, "proxy hot switch "+body.Group+" -> "+body.Node, func(app *models.MonitoredAppConfig) {
+			app.ExpectedCountries = ""
+			app.ExpectedIPPrefix = ""
+			app.FreezeOnExitIPChange = false
+			if strings.TrimSpace(app.CustomPolicyName) == "" {
+				app.CustomPolicyName = body.Group
+			}
+		})
+	}
+	go s.engine.RunExitProbes()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"group": body.Group,
+		"node":  body.Node,
+	})
+}
+
+func (s *Server) handleAppRouteAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		AppID     string `json:"appId"`
+		Action    string `json:"action"` // relax | resetDefault | setPolicy
+		Policy    string `json:"policy"`
+		Countries string `json:"countries"`
+		UnlockIP  bool   `json:"unlockIP"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(body.AppID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 appId"})
+		return
+	}
+
+	var msg string
+	updated, found := s.mutateMonitoredApp(body.AppID, "app route action "+body.Action, func(app *models.MonitoredAppConfig) {
+		switch body.Action {
+		case "relax":
+			app.ExpectedCountries = ""
+			app.ExpectedIPPrefix = ""
+			app.FreezeOnExitIPChange = false
+			msg = fmt.Sprintf("已放开 %s 的地区与 IP 锁，监控继续保持", app.Name)
+		case "resetDefault":
+			app.CustomPolicyName = ""
+			app.CustomProxyHost = ""
+			app.CustomProxyPort = 0
+			app.ExpectedCountries = ""
+			app.ExpectedIPPrefix = ""
+			app.FreezeOnExitIPChange = false
+			msg = fmt.Sprintf("已重置 %s 为走默认总代理（PROXY），请在代理客户端替换下方规则", app.Name)
+		case "setPolicy":
+			app.CustomPolicyName = strings.TrimSpace(body.Policy)
+			app.ExpectedCountries = strings.ToUpper(strings.TrimSpace(body.Countries))
+			if body.UnlockIP {
+				app.FreezeOnExitIPChange = false
+			}
+			msg = fmt.Sprintf("已保存 %s 的分流配置", app.Name)
+		}
+	})
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "未找到目标应用"})
+		return
+	}
+
+	resp := map[string]any{
+		"ok":      true,
+		"app":     updated,
+		"message": msg,
+	}
+	if body.Action == "resetDefault" {
+		st := s.engine.State()
+		srcLow := strings.ToLower(st.TunnelHealth.DetectedProxySource)
+		fmtKind := models.RuleClash
+		if strings.Contains(srcLow, "v2ray") || strings.Contains(srcLow, "hiddify") || strings.Contains(srcLow, "neko") || strings.Contains(srcLow, "sing") {
+			fmtKind = models.RuleSingBox
+		}
+		svcs := map[models.RuleServiceGroup]bool{
+			models.ServiceClaude: true,
+			models.ServiceOpenAI: true,
+			models.ServiceCursor: true,
+			models.ServiceGemini: true,
+		}
+		sp := map[models.RuleServiceGroup]string{}
+		for _, a := range st.Settings.MonitoredApps {
+			if !a.Enabled || strings.TrimSpace(a.CustomPolicyName) == "" {
+				continue
+			}
+			if g, ok := rules.ParseServiceGroup(a.ID); ok {
+				sp[g] = strings.TrimSpace(a.CustomPolicyName)
+			}
+		}
+		resp["format"] = fmtKind
+		resp["rulesContent"] = rules.Generate(fmtKind, svcs, "PROXY", sp)
+	}
+	go s.engine.RunExitProbes()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleMCPInfo(w http.ResponseWriter, _ *http.Request) {

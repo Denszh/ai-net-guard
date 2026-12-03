@@ -141,6 +141,7 @@ enum AgentPromptBuilder {
         lines.append("\(cmd) audit")
         lines.append("\(cmd) dry-run")
         lines.append("```")
+        lines.append("- **Shadowrocket 注意**：请将规则粘贴到 Shadowrocket「配置 → 模块」作为独立模块启用，**严禁直接修改、覆盖或替换用户当前启用的主配置文件（`.conf`，不论其文件名是什么）**，也不要把单应用规则写入主 `.conf`。")
         lines.append("说明：修改前会自动备份，不满意可随时运行 `\(cmd) fix undo` 还原。")
         return lines.joined(separator: "\n")
     }
@@ -372,10 +373,18 @@ enum AgentPromptBuilder {
         lines.append("")
         lines.append("【第 3 步：按客户端能力矩阵应用规则并强制实测验证】")
         lines.append("```bash")
-        lines.append("\(cmd) rules --format \(suggestedFormat) --include-apps")
+        if suggestedFormat == "shadowrocket" {
+            lines.append("\(cmd) rules --format shadowrocket --app \"\(cleanApp)\" | pbcopy")
+        } else {
+            lines.append("\(cmd) rules --format \(suggestedFormat) --include-apps")
+        }
         lines.append("```")
         lines.append("- **config-file 客户端**（Clash Verge / FlClash / Mihomo / Surge / sing-box）：直接写入规则/覆写配置并重载；")
-        lines.append("- **Shadowrocket（url-scheme 半自动）**：**严禁直接修改 iCloud 目录内 `.db` 文件**（会触发回滚或 0 字节截断），**不要用 `install?module=`**（不落地），**禁止生成 `FINAL,,PROXY`**（必须为 `FINAL,PROXY`）。请用 `\(cmd) shadowrocket add` 通过本地 HTTP + `shadowrocket://config/add/` 一键生成新名配置并自动激活（或引导粘贴到模块）；")
+        lines.append("- **Shadowrocket（强制「单应用独立模块」，严禁改主 `.conf`）**：")
+        lines.append("  1. **严禁直接修改、覆盖或替换用户当前启用的主配置文件（`.conf`，不论其文件名是什么）**，也**不要**运行 `\(cmd) shadowrocket add` 往主 `.conf` 里塞单应用规则（单应用分流写死进主配置会盖过模块且极难撤回）；")
+        lines.append("  2. **严禁直接修改 iCloud 目录内 `.db` 文件**（会触发回滚或 0 字节截断），**不要用 `install?module=`**（不落地），**禁止生成 `FINAL,,PROXY`**（必须为 `FINAL,PROXY`）；")
+        lines.append("  3. **必须使用单应用独立模块**：用 `\(cmd) rules --format shadowrocket --app \"\(cleanApp)\"` 生成带 `#!name=AI NetGuard · \(cleanApp)` 的纯文本模块并复制到剪贴板，引导用户在 Shadowrocket →「配置 → 模块」新建或覆盖同名模块（日后想恢复默认代理只需取消勾选 `✓` 即可 1 秒生效）；")
+        lines.append("  4. 若模块启用/停用后实测仍走旧节点，**务必提醒用户检查当前启用的主 `.conf` 文件及其他已勾选的同名/重复模块中是否残留该应用域名旧规则**（主 `.conf` 命中优先级高于模块，需清理主 `.conf` 内残留的硬编码规则）；")
         lines.append("- **写完必须实测**：运行 `\(cmd) verify --app \"\(cleanApp)\"`（或 MCP `verify_route`）确认命中规则域名后的真实出口国家；若连续 2 次失败请立即停下来汇报，不要盲目重建整份配置（修改前均已自动备份，可随时 `\(cmd) fix undo` 还原）。")
         return lines.joined(separator: "\n")
     }

@@ -73,21 +73,20 @@ ai-netguard app route --app "Google Chrome" --policy "US-Node" --countries US --
 ai-netguard fix ip-lock --app antigravity --off
 ai-netguard fix app-proxy --app antigravity --clear --policy "US-Node"
 
-# 3) 生成防风控分流规则（--include-apps 自动继承各应用的独立节点名与自定义域名）
+# 3) 生成防风控分流规则（Clash 等客户端用 --include-apps；Shadowrocket 用 --app 生成单应用独立模块）
 ai-netguard rules --format clash --policy "<默认兜底节点>" --include-apps
+ai-netguard rules --format shadowrocket --app "Google Chrome"
 
-# 4) Shadowrocket 半自动安全导入（经本地 127.0.0.1 HTTP + shadowrocket://config/add/）
-ai-netguard shadowrocket add --base /path/to/exported.conf --policy "<默认兜底节点>"
-
-# 5) 写完必须实测确认规则已生效（区分"写入磁盘"与"客户端内存已加载"）
+# 4) 写完必须实测确认规则已生效（区分"写入磁盘"与"客户端内存已加载"）
 ai-netguard verify --app "Google Chrome" --countries US
 ```
 > **客户端能力矩阵与 Shadowrocket 红线**：
 > - `config-file` 客户端（Clash Verge / FlClash / Mihomo / Surge / sing-box）：可直接写入覆写规则并触发重载。
-> - `url-scheme` 客户端（**Shadowrocket**）：
->   1. **严禁直接修改 `~/Library/Mobile Documents/` 下的 iCloud 托管 `.db`**（会被 iCloud 回滚或截断成 0 字节）。
->   2. **勿用 `shadowrocket://install?module=`**（仅下载不持久化落地）；改用 `ai-netguard shadowrocket add`（本地 HTTP + `shadowrocket://config/add/` 新名导入并自动激活，或提示用户手动粘贴纯文本模块）。
->   3. **禁止生成 `FINAL,,PROXY`**（空三字段会被解析成无默认策略导致全直连），必须用 `FINAL,PROXY`；且仅重启隧道不会重载 Shadowrocket 内存配置。
+> - `url-scheme` / 模块化客户端（**Shadowrocket**）：
+>   1. **严禁直接修改、覆盖或替换用户当前启用的主配置文件（`.conf`，不论其文件名是什么）**，也**禁止**为单应用分流运行 `ai-netguard shadowrocket add`（该命令仅用于从零生成一份全新完整 `.conf`；把单应用规则写进主 `.conf` 会覆盖模块且日后难以撤回）。
+>   2. **单应用分流必须走独立模块**：使用 `ai-netguard rules --format shadowrocket --app "<应用名>"` 生成带 `#!name=AI NetGuard · <应用名>` 的纯文本模块，引导用户在 Shadowrocket「配置 → 模块」新建或覆盖同名模块（未来取消分流只需取消勾选 `✓` 即可 1 秒生效）。
+>   3. **严禁直接修改 `~/Library/Mobile Documents/` 下的 iCloud 托管 `.db`**（会被 iCloud 回滚或截断成 0 字节），**勿用 `shadowrocket://install?module=`**（仅下载不持久化落地），**禁止生成 `FINAL,,PROXY`**（必须用 `FINAL,PROXY`）。
+>   4. 若模块修改后实测仍走旧节点，提醒用户检查当前启用的主 `.conf` 与其他已勾选重复模块中是否残留同域名旧规则（主 `.conf` 优先命中；仅重启隧道也不会重载内存配置）。
 > - 若 MCP 已接入，可直接使用 `manage_app(action: "route", ..., verify: true)`、`list_proxy_nodes` 与 `verify_route`；同一客户端操作失败 2 次即停下来向用户汇报，不要盲目重建整份配置。
 
 ### 第 5 步：复检验证
