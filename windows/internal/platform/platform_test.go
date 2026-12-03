@@ -35,3 +35,36 @@ func TestBuildProcessMapAndShellBoundary(t *testing.T) {
 		t.Fatalf("expected sibling curl under powershell not to inherit claude, got %q", pidToApp[400])
 	}
 }
+
+func TestFindRunningProxyGUI(t *testing.T) {
+	entriesDirect := map[int32]ProcessEntry{
+		11764: {
+			PID:                11764,
+			ExecutableBasename: "verge-mihomo.exe",
+			ExecutablePath:     `E:\allEnvironment\Clash Verge\verge-mihomo.exe`,
+		},
+		26244: {
+			PID:                26244,
+			ExecutableBasename: "clash-verge.exe",
+			ExecutablePath:     `E:\allEnvironment\Clash Verge\clash-verge.exe`,
+		},
+	}
+	name, path, ok := FindRunningProxyGUI(entriesDirect, nil)
+	if !ok || name != "Clash Verge" || path != `E:\allEnvironment\Clash Verge\clash-verge.exe` {
+		t.Fatalf("expected running Clash Verge GUI, got name=%q path=%q ok=%v", name, path, ok)
+	}
+
+	entriesCoreOnly := map[int32]ProcessEntry{
+		11764: {
+			PID:                11764,
+			ExecutableBasename: "verge-mihomo.exe",
+			ExecutablePath:     `E:\allEnvironment\Clash Verge\verge-mihomo.exe`,
+		},
+	}
+	name, path, ok = FindRunningProxyGUI(entriesCoreOnly, func(p string) bool {
+		return p == `E:\allEnvironment\Clash Verge\clash-verge.exe`
+	})
+	if !ok || name != "Clash Verge" || path != `E:\allEnvironment\Clash Verge\clash-verge.exe` {
+		t.Fatalf("expected sibling Clash Verge GUI, got name=%q path=%q ok=%v", name, path, ok)
+	}
+}

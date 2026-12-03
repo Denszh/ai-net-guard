@@ -2,6 +2,7 @@ package platform
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
@@ -191,4 +192,122 @@ func MatchDirectApp(entry ProcessEntry, apps []models.MonitoredAppConfig) (model
 		}
 	}
 	return models.MonitoredAppConfig{}, false
+}
+
+var knownProxyGUIBasenames = []string{
+	"clash-verge.exe",
+	"clash verge.exe",
+	"clash-nyanpasu.exe",
+	"clash nyanpasu.exe",
+	"flclash.exe",
+	"mihomo party.exe",
+	"mihomo-party.exe",
+	"v2rayn.exe",
+	"hiddify.exe",
+	"nekobox.exe",
+	"nekoray.exe",
+	"clash for windows.exe",
+}
+
+var knownProxySidecarCores = map[string]bool{
+	"verge-mihomo.exe":       true,
+	"verge-mihomo-alpha.exe": true,
+	"mihomo.exe":             true,
+	"clash-meta.exe":         true,
+	"xray.exe":               true,
+	"sing-box.exe":           true,
+}
+
+func splitCrossPlatformDir(p string) (dir string, sep string) {
+	idxSlash := strings.LastIndexByte(p, '/')
+	idxBack := strings.LastIndexByte(p, '\\')
+	idx := idxSlash
+	sep = "/"
+	if idxBack > idx {
+		idx = idxBack
+		sep = `\`
+	}
+	if idx <= 0 {
+		return "", sep
+	}
+	return p[:idx], sep
+}
+
+// FindRunningProxyGUI locates a running known proxy GUI binary (or sibling GUI beside a running core sidecar).
+func FindRunningProxyGUI(entries map[int32]ProcessEntry, fileExists func(string) bool) (name string, exePath string, ok bool) {
+	if len(entries) == 0 {
+		return "", "", false
+	}
+
+	pids := make([]int32, 0, len(entries))
+	for pid := range entries {
+		pids = append(pids, pid)
+	}
+	sort.Slice(pids, func(i, j int) bool { return pids[i] < pids[j] })
+
+	for _, guiBase := range knownProxyGUIBasenames {
+		for _, pid := range pids {
+			entry := entries[pid]
+			if strings.TrimSpace(entry.ExecutablePath) == "" {
+				continue
+			}
+			base := strings.ToLower(strings.TrimSpace(entry.ExecutableBasename))
+			if base == "" {
+				_, sep := splitCrossPlatformDir(entry.ExecutablePath)
+				parts := strings.Split(entry.ExecutablePath, sep)
+				base = strings.ToLower(parts[len(parts)-1])
+			}
+			if base == guiBase {
+				return CanonicalProxyName(entry.ExecutablePath), entry.ExecutablePath, true
+			}
+		}
+	}
+
+	if fileExists == nil {
+		return "", "", false
+	}
+
+	guiSiblingCandidates := []string{
+		"clash-verge.exe",
+		"Clash Verge.exe",
+		"clash-nyanpasu.exe",
+		"Clash Nyanpasu.exe",
+		"FlClash.exe",
+		"Mihomo Party.exe",
+		"v2rayN.exe",
+		"Hiddify.exe",
+		"nekobox.exe",
+		"nekoray.exe",
+		"Clash for Windows.exe",
+	}
+
+	for _, pid := range pids {
+		entry := entries[pid]
+		exe := strings.TrimSpace(entry.ExecutablePath)
+		if exe == "" {
+			continue
+		}
+		base := strings.ToLower(strings.TrimSpace(entry.ExecutableBasename))
+		if !knownProxySidecarCores[base] {
+			continue
+		}
+		dir, sep := splitCrossPlatformDir(exe)
+		parentDir, _ := splitCrossPlatformDir(dir)
+		searchDirs := []string{dir}
+		if parentDir != "" {
+			searchDirs = append(searchDirs, parentDir)
+		}
+		for _, d := range searchDirs {
+			if d == "" {
+				continue
+			}
+			for _, candidate := range guiSiblingCandidates {
+				full := d + sep + candidate
+				if fileExists(full) {
+					return CanonicalProxyName(full), full, true
+				}
+			}
+		}
+	}
+	return "", "", false
 }

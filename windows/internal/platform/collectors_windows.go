@@ -1046,14 +1046,15 @@ func ScanInstalledApplications() []models.InstalledAppInfo {
 
 func ResolveProxyAppPath(name string) (string, bool) {
 	candidatesByKey := map[string][]string{
-		"Clash Verge":  {"Clash Verge\\clash-verge.exe", "Clash Verge\\Clash Verge.exe"},
-		"FlClash":      {"FlClash\\FlClash.exe"},
-		"Mihomo Party": {"Mihomo Party\\Mihomo Party.exe"},
-		"Clash":        {"Clash Verge\\clash-verge.exe", "FlClash\\FlClash.exe", "Mihomo Party\\Mihomo Party.exe"},
-		"v2rayN":       {"v2rayN\\v2rayN.exe"},
-		"Hiddify":      {"Hiddify\\Hiddify.exe"},
-		"NekoBox":      {"nekoray\\nekobox.exe", "NekoBox\\nekobox.exe"},
-		"sing-box":     {"sing-box\\sing-box.exe"},
+		"Clash Verge":   {"Clash Verge\\clash-verge.exe", "Clash Verge\\Clash Verge.exe"},
+		"Clash Nyanpasu": {"Clash Nyanpasu\\clash-nyanpasu.exe", "Clash Nyanpasu\\Clash Nyanpasu.exe"},
+		"FlClash":       {"FlClash\\FlClash.exe"},
+		"Mihomo Party":  {"Mihomo Party\\Mihomo Party.exe"},
+		"Clash":         {"Clash Verge\\clash-verge.exe", "Clash Nyanpasu\\clash-nyanpasu.exe", "FlClash\\FlClash.exe", "Mihomo Party\\Mihomo Party.exe"},
+		"v2rayN":        {"v2rayN\\v2rayN.exe"},
+		"Hiddify":       {"Hiddify\\Hiddify.exe"},
+		"NekoBox":       {"nekoray\\nekobox.exe", "NekoBox\\nekobox.exe"},
+		"sing-box":      {"sing-box\\sing-box.exe"},
 	}
 	rels := candidatesByKey[name]
 	var roots []string
@@ -1062,6 +1063,9 @@ func ResolveProxyAppPath(name string) (string, bool) {
 	}
 	if pf := os.Getenv("ProgramFiles"); pf != "" {
 		roots = append(roots, pf)
+	}
+	if pf86 := os.Getenv("ProgramFiles(x86)"); pf86 != "" {
+		roots = append(roots, pf86)
 	}
 	for _, root := range roots {
 		for _, rel := range rels {
@@ -1075,7 +1079,13 @@ func ResolveProxyAppPath(name string) (string, bool) {
 }
 
 func DetectedAnyProxyApp() (name string, path string, ok bool) {
-	keys := []string{"Clash Verge", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box"}
+	if name, p, found := FindRunningProxyGUI(CollectProcesses(), func(candidate string) bool {
+		_, err := os.Stat(candidate)
+		return err == nil
+	}); found {
+		return name, p, true
+	}
+	keys := []string{"Clash Verge", "Clash Nyanpasu", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box"}
 	for _, k := range keys {
 		if p, found := ResolveProxyAppPath(k); found {
 			return k, p, true
@@ -1182,11 +1192,13 @@ func OpenFirewallSettings() {
 	_ = exec.Command("cmd", "/C", "start", "", "windowsdefender://network").Start()
 }
 
-func LaunchPath(p string) {
-	if p == "" {
-		return
+func LaunchPath(p string) error {
+	if strings.TrimSpace(p) == "" {
+		return fmt.Errorf("应用路径为空")
 	}
-	_ = exec.Command(p).Start()
+	cmd := exec.Command(p)
+	cmd.Dir = filepath.Dir(p)
+	return cmd.Start()
 }
 
 func regQueryDWORD(hKey uintptr, name string) (uint32, bool) {

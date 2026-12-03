@@ -110,4 +110,4 @@ func OpenAppWindowOrBrowser(url string) {
 func OpenSystemProxySettings()   {}
 func OpenSystemNetworkSettings() {}
 func OpenFirewallSettings()      {}
-func LaunchPath(_ string)        {}
+func LaunchPath(_ string) error   { return nil }

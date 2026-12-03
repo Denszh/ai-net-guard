@@ -489,9 +489,22 @@ func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
 	case "firewall":
 		platform.OpenFirewallSettings()
 	case "proxyApp":
-		if _, p, ok := platform.DetectedAnyProxyApp(); ok {
-			platform.LaunchPath(p)
+		name, p, ok := platform.DetectedAnyProxyApp()
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    false,
+				"error": "未自动找到代理软件路径，请从右下角系统托盘手动打开 Clash / v2rayN",
+			})
+			return
 		}
+		err := platform.LaunchPath(p)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    err == nil,
+			"name":  name,
+			"path":  p,
+			"error": errStr(err),
+		})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

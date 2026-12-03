@@ -1044,7 +1044,12 @@ async function applyAuditFix(act) {
   } else if (act === 'openFirewallSettings') {
     await api('/api/open-system', 'POST', { target: 'firewall' });
   } else if (act === 'launchDetectedProxyApp') {
-    await api('/api/open-system', 'POST', { target: 'proxyApp' });
+    const r = await api('/api/open-system', 'POST', { target: 'proxyApp' });
+    if (r && r.ok) {
+      toast(r.name ? `已唤起 ${r.name}` : '已尝试打开代理软件');
+    } else {
+      toast((r && r.error) || '未自动找到代理软件，请从右下角托盘手动打开');
+    }
   } else if (act === 'jumpToLeakSessions') {
     document.getElementById('sessOnlyLeak').checked = true;
     switchTab('sessions', document.querySelectorAll('.tab-btn')[2]);
