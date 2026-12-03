@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="1.3.8"
+VERSION="1.3.9"
 mkdir -p dist dist/cli dist/arm64/cli ../dist
 
 echo "==> Running unit tests..."
