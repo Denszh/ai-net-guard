@@ -230,6 +230,12 @@ func runDaemon(subArgs []string, headless bool) int {
 			if w := desktopWin.Load(); w != nil {
 				w.Quit()
 			}
+			time.AfterFunc(3*time.Second, func() {
+				if trayCtrl != nil {
+					trayCtrl.Close()
+				}
+				os.Exit(0)
+			})
 		}()
 		if winErr := platform.RunDesktopWindow(srv.URL(), startMinimized, func(w *platform.DesktopWindow) {
 			desktopWin.Store(w)

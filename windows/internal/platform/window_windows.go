@@ -133,7 +133,9 @@ func (d *DesktopWindow) Quit() {
 		return
 	}
 	d.forceQuit.Store(true)
-	d.wv.Terminate()
+	d.wv.Dispatch(func() {
+		d.wv.Terminate()
+	})
 }
 
 func webView2DataDir() string {

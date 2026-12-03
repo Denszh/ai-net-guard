@@ -4,7 +4,6 @@ package updater
 
 import (
 	"archive/zip"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -12,12 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf16"
 )
 
 const (
-	detachedProcess        = 0x00000008
-	createNewProcessGroup  = 0x00000200
+	createNewProcessGroup = 0x00000200
+	createNoWindow        = 0x08000000
 )
 
 func IsInstalledLayout() bool {
@@ -36,78 +34,33 @@ func applyUpdate(downloadedPath, installKind string) error {
 	}
 	appDir := filepath.Dir(exe)
 	pid := os.Getpid()
+	updateDir := filepath.Dir(downloadedPath)
+	logPath := filepath.Join(updateDir, "updater.log")
+	scriptPath := filepath.Join(updateDir, "apply-update.ps1")
 
+	var script string
 	if installKind == "nsis" {
-		script := fmt.Sprintf(`
-$pidToWait = %d
-for ($i = 0; $i -lt 40; $i++) {
-  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 150
-}
-Start-Process -FilePath '%s' -ArgumentList '/S' -Wait
-Remove-Item -Force -ErrorAction SilentlyContinue '%s'
-$target = Join-Path $env:LOCALAPPDATA 'Programs\AI NetGuard\AI-NetGuard.exe'
-if (-not (Test-Path $target)) { $target = '%s' }
-if (Test-Path $target) { Start-Process -FilePath $target }
-`, pid, escapePS(downloadedPath), escapePS(downloadedPath), escapePS(exe))
-		return startDetachedPowerShell(script)
+		script = buildNSISUpdateScript(pid, downloadedPath, exe, logPath, scriptPath)
+	} else {
+		stageDir := filepath.Join(updateDir, "stage")
+		_ = os.RemoveAll(stageDir)
+		if err := extractZip(downloadedPath, stageDir); err != nil {
+			return fmt.Errorf("解压便携升级包失败: %w", err)
+		}
+		script = buildPortableUpdateScript(pid, stageDir, appDir, downloadedPath, exe, logPath, scriptPath)
 	}
 
-	stageDir := filepath.Join(filepath.Dir(downloadedPath), "stage")
-	_ = os.RemoveAll(stageDir)
-	if err := extractZip(downloadedPath, stageDir); err != nil {
-		return fmt.Errorf("解压便携升级包失败: %w", err)
+	// Write UTF-8 with BOM so Windows PowerShell 5.1 parses Chinese paths cleanly.
+	if err := os.WriteFile(scriptPath, []byte("\ufeff"+script), 0o600); err != nil {
+		return fmt.Errorf("写入更新脚本失败: %w", err)
 	}
 
-	script := fmt.Sprintf(`
-$pidToWait = %d
-for ($i = 0; $i -lt 40; $i++) {
-  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 150
-}
-$stage = '%s'
-$dest = '%s'
-$newMain = Get-ChildItem -Path $stage -Filter 'AI-NetGuard.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($newMain) {
-  Copy-Item -Force $newMain.FullName (Join-Path $dest 'AI-NetGuard.exe')
-}
-$newCLI = Get-ChildItem -Path $stage -Filter 'ai-netguard.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($newCLI) {
-  $cliDir = Join-Path $dest 'cli'
-  if (-not (Test-Path $cliDir)) { New-Item -ItemType Directory -Force -Path $cliDir | Out-Null }
-  Copy-Item -Force $newCLI.FullName (Join-Path $cliDir 'ai-netguard.exe')
-}
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
-Remove-Item -Force -ErrorAction SilentlyContinue '%s'
-$mainExe = Join-Path $dest 'AI-NetGuard.exe'
-if (-not (Test-Path $mainExe)) { $mainExe = '%s' }
-if (Test-Path $mainExe) { Start-Process -FilePath $mainExe }
-`, pid, escapePS(stageDir), escapePS(appDir), escapePS(downloadedPath), escapePS(exe))
-	return startDetachedPowerShell(script)
-}
-
-func startDetachedPowerShell(script string) error {
-	encoded := encodeUTF16LEBase64(script)
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: detachedProcess | createNewProcessGroup,
+		CreationFlags: createNoWindow | createNewProcessGroup,
 		HideWindow:    true,
 	}
 	return cmd.Start()
-}
-
-func encodeUTF16LEBase64(s string) string {
-	u := utf16.Encode([]rune(s))
-	b := make([]byte, len(u)*2)
-	for i, v := range u {
-		b[i*2] = byte(v)
-		b[i*2+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
-
-func escapePS(s string) string {
-	return strings.ReplaceAll(s, "'", "''")
 }
 
 func extractZip(zipPath, destDir string) error {

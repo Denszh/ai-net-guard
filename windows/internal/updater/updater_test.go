@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -154,5 +155,50 @@ func TestCheckNowMockGitHub(t *testing.T) {
 	st3 := mgrBeta.CheckNow(true)
 	if st3.State != StateAvailable || st3.LatestVersion != "1.4.0-beta.1" {
 		t.Fatalf("expected beta v1.4.0-beta.1, got %+v", st3)
+	}
+}
+
+func TestBuildUpdateScripts(t *testing.T) {
+	nsis := buildNSISUpdateScript(
+		4321,
+		`C:\Users\O'Brien\Temp\AINetGuard-setup.exe`,
+		`C:\Users\O'Brien\AI NetGuard\AI-NetGuard.exe`,
+		`C:\Users\O'Brien\Temp\updater.log`,
+		`C:\Users\O'Brien\Temp\apply-update.ps1`,
+	)
+	for _, want := range []string{
+		"$pidToWait = 4321",
+		"Stop-Process -Id $pidToWait -Force",
+		"Unblock-File",
+		"updater.log",
+		"ArgumentList '/S'",
+		"O''Brien",
+		"Start-Process -FilePath $target",
+	} {
+		if !strings.Contains(nsis, want) {
+			t.Fatalf("NSIS update script missing %q:\n%s", want, nsis)
+		}
+	}
+
+	portable := buildPortableUpdateScript(
+		9876,
+		`C:\Users\O'Brien\Temp\stage`,
+		`C:\Users\O'Brien\Portable\AI NetGuard`,
+		`C:\Users\O'Brien\Temp\portable.zip`,
+		`C:\Users\O'Brien\Portable\AI NetGuard\AI-NetGuard.exe`,
+		`C:\Users\O'Brien\Temp\updater.log`,
+		`C:\Users\O'Brien\Temp\apply-update.ps1`,
+	)
+	for _, want := range []string{
+		"$pidToWait = 9876",
+		"Stop-Process -Id $pidToWait -Force",
+		"updater.log",
+		"Copy-WithRetry",
+		"O''Brien",
+		"Start-Process -FilePath $mainExe",
+	} {
+		if !strings.Contains(portable, want) {
+			t.Fatalf("portable update script missing %q:\n%s", want, portable)
+		}
 	}
 }
