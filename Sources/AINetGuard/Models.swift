@@ -374,6 +374,10 @@ struct AppSettings: Codable, Equatable {
     var glassTint: Double
     var autoCheckUpdates: Bool
     var receiveBetaUpdates: Bool
+    var guardProxyEnabled: Bool
+    var guardProxyPort: Int
+    var guardProxyCacheTTLSeconds: Double
+    var guardProxyFailClosedOnQuit: Bool
     var monitoredApps: [MonitoredAppConfig]
 
     enum CodingKeys: String, CodingKey {
@@ -382,7 +386,9 @@ struct AppSettings: Codable, Equatable {
         case expectedClaudeIP, expectedClaudeCountry
         case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
         case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore, killSwitchOnExitIPDrift, exitProbeIntervalSeconds
-        case themeMode, settingsLayout, glassTint, autoCheckUpdates, receiveBetaUpdates, monitoredApps
+        case themeMode, settingsLayout, glassTint, autoCheckUpdates, receiveBetaUpdates
+        case guardProxyEnabled, guardProxyPort, guardProxyCacheTTLSeconds, guardProxyFailClosedOnQuit
+        case monitoredApps
     }
 
     init(
@@ -405,6 +411,10 @@ struct AppSettings: Codable, Equatable {
         glassTint: Double = 0.45,
         autoCheckUpdates: Bool = true,
         receiveBetaUpdates: Bool = false,
+        guardProxyEnabled: Bool = false,
+        guardProxyPort: Int = 18999,
+        guardProxyCacheTTLSeconds: Double = 3.0,
+        guardProxyFailClosedOnQuit: Bool = true,
         monitoredApps: [MonitoredAppConfig] = []
     ) {
         self.autoDetectProxy = autoDetectProxy
@@ -426,6 +436,10 @@ struct AppSettings: Codable, Equatable {
         self.glassTint = glassTint
         self.autoCheckUpdates = autoCheckUpdates
         self.receiveBetaUpdates = receiveBetaUpdates
+        self.guardProxyEnabled = guardProxyEnabled
+        self.guardProxyPort = guardProxyPort
+        self.guardProxyCacheTTLSeconds = guardProxyCacheTTLSeconds
+        self.guardProxyFailClosedOnQuit = guardProxyFailClosedOnQuit
         self.monitoredApps = monitoredApps
     }
 
@@ -454,6 +468,12 @@ struct AppSettings: Codable, Equatable {
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? 0.45
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         receiveBetaUpdates = try c.decodeIfPresent(Bool.self, forKey: .receiveBetaUpdates) ?? false
+        let rawPort = try c.decodeIfPresent(Int.self, forKey: .guardProxyPort) ?? 18999
+        guardProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .guardProxyEnabled) ?? false
+        guardProxyPort = (rawPort >= 1024 && rawPort <= 65535) ? rawPort : 18999
+        let rawTTL = try c.decodeIfPresent(Double.self, forKey: .guardProxyCacheTTLSeconds) ?? 3.0
+        guardProxyCacheTTLSeconds = rawTTL > 0 ? min(30.0, max(0.5, rawTTL)) : 3.0
+        guardProxyFailClosedOnQuit = try c.decodeIfPresent(Bool.self, forKey: .guardProxyFailClosedOnQuit) ?? true
         monitoredApps = try c.decodeIfPresent([MonitoredAppConfig].self, forKey: .monitoredApps) ?? []
     }
 
@@ -478,6 +498,10 @@ struct AppSettings: Codable, Equatable {
         try c.encode(glassTint, forKey: .glassTint)
         try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
         try c.encode(receiveBetaUpdates, forKey: .receiveBetaUpdates)
+        try c.encode(guardProxyEnabled, forKey: .guardProxyEnabled)
+        try c.encode(guardProxyPort, forKey: .guardProxyPort)
+        try c.encode(guardProxyCacheTTLSeconds, forKey: .guardProxyCacheTTLSeconds)
+        try c.encode(guardProxyFailClosedOnQuit, forKey: .guardProxyFailClosedOnQuit)
         try c.encode(monitoredApps, forKey: .monitoredApps)
     }
 }
@@ -788,6 +812,7 @@ struct TunnelHealth: Equatable {
     var tailscaleIPs: Set<String> = []
     var activeTunnels: [TunnelInfo] = []
     var claudeSettingsBound: Bool = false
+    var claudeBoundToGuardProxy: Bool = false
     var claudeBaseURL: String? = nil
 }
 

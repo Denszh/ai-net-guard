@@ -95,6 +95,8 @@ func CanonicalProxyName(cmd string) string {
 		return "Loon"
 	case strings.Contains(lower, "surfboard"):
 		return "Surfboard"
+	case strings.Contains(lower, "surflare"):
+		return "Surflare"
 	case strings.Contains(lower, "hiddify"):
 		return "Hiddify"
 	case strings.Contains(lower, "sing-box") || strings.Contains(lower, "singbox"):

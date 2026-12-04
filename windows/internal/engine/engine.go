@@ -11,9 +11,11 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/audit"
 	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
 	"github.com/Denszh/ai-net-guard/windows/internal/config"
+	"github.com/Denszh/ai-net-guard/windows/internal/guardproxy"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
 	"github.com/Denszh/ai-net-guard/windows/internal/probe"
+	"github.com/Denszh/ai-net-guard/windows/internal/proxyctl"
 	"github.com/Denszh/ai-net-guard/windows/internal/updater"
 )
 
@@ -21,6 +23,7 @@ type EngineState struct {
 	Version                   string                          `json:"version"`
 	Settings                  models.AppSettings              `json:"settings"`
 	UpdateStatus              updater.Status                  `json:"updateStatus"`
+	GuardProxy                models.GuardProxyStatus         `json:"guardProxy"`
 	Snapshots                 []models.AppNetworkSnapshot     `json:"snapshots"`
 	TunnelHealth              models.TunnelHealth             `json:"tunnelHealth"`
 	ClaudeProbe               *models.ExitProbeResult         `json:"claudeProbe,omitempty"`
@@ -79,6 +82,10 @@ type MonitorEngine struct {
 	lastConfigModTime   time.Time
 	lastStableIPByApp   map[string]string
 	lastObservedGlobal  string
+	lastControllerNow   map[string]string
+
+	guardProxy    *guardproxy.Server
+	guardRunPort  int
 
 	stopCh       chan struct{}
 	stopOnce     sync.Once
@@ -106,9 +113,11 @@ func NewMonitorEngine() *MonitorEngine {
 		lastStatsFlush:    time.Now(),
 		lastAlertCooldown: map[string]time.Time{},
 		lastStableIPByApp: map[string]string{},
+		lastControllerNow: map[string]string{},
 		stopCh:            make(chan struct{}),
 		listeners:         map[int]chan struct{}{},
 	}
+	eng.guardProxy = guardproxy.New(nil, eng.handleGuardProxyBlocked)
 	eng.updater = updater.NewManager(updater.Options{
 		CurrentVersion: models.AppVersion,
 		GetProxy: func() (string, int, bool) {
@@ -142,8 +151,10 @@ func NewMonitorEngine() *MonitorEngine {
 }
 
 func (e *MonitorEngine) Start() {
+	e.syncGuardProxy()
 	go e.fastLoop()
 	go e.slowLoop()
+	go e.guardNodeWatcherLoop()
 	if e.updater != nil {
 		go e.updater.StartBackground(e.stopCh)
 	}
@@ -180,9 +191,23 @@ func (e *MonitorEngine) Stop() {
 	e.stopOnce.Do(func() {
 		close(e.stopCh)
 	})
+	if e.guardProxy != nil {
+		e.guardProxy.Stop()
+	}
 	e.mu.RLock()
 	statsCopy := copyStatsMap(e.dailyStats)
+	s := e.settings
+	health := e.tunnelHealth
 	e.mu.RUnlock()
+	if !s.GuardProxyFailClosedOnQuit && s.GuardProxyPort > 0 && health.DetectedProxyPort > 0 {
+		if boundGuard, _ := config.CheckClaudeCLISettings(s.GuardProxyPort); boundGuard {
+			upHost := health.DetectedProxyHost
+			if upHost == "" {
+				upHost = "127.0.0.1"
+			}
+			_, _ = config.ToggleClaudeCLIProxyLock(true, upHost, health.DetectedProxyPort)
+		}
+	}
 	_ = config.SaveStats(statsCopy)
 }
 
@@ -237,11 +262,16 @@ func (e *MonitorEngine) State() EngineState {
 	if e.updater != nil {
 		updStatus = e.updater.Status()
 	}
+	var gpStatus models.GuardProxyStatus
+	if e.guardProxy != nil {
+		gpStatus = e.guardProxy.Status()
+	}
 
 	return EngineState{
 		Version:                  updater.NormalizeVersion(models.AppVersion),
 		Settings:                 e.settings,
 		UpdateStatus:             updStatus,
+		GuardProxy:               gpStatus,
 		Snapshots:                append([]models.AppNetworkSnapshot{}, e.snapshots...),
 		TunnelHealth:             e.tunnelHealth,
 		ClaudeProbe:              e.claudeProbe,
@@ -309,6 +339,7 @@ func (e *MonitorEngine) UpdateSettings(newSettings models.AppSettings) {
 	e.settings = newSettings
 	e.lastConfigModTime = mod
 	e.mu.Unlock()
+	_ = e.syncGuardProxy()
 
 	go func() {
 		e.RefreshSample()
@@ -330,6 +361,7 @@ func (e *MonitorEngine) SetKillSwitchEnabled(enabled bool) {
 	e.mu.Lock()
 	e.lastConfigModTime = config.ConfigModTime()
 	e.mu.Unlock()
+	_ = e.syncGuardProxy()
 	e.RunHealthAudit()
 	e.notifySubscribers()
 }
@@ -346,6 +378,7 @@ func (e *MonitorEngine) PauseKillSwitch(minutes int) {
 	e.mu.Unlock()
 
 	e.ResumeAllFrozenApps()
+	_ = e.syncGuardProxy()
 	e.notifySubscribers()
 
 	go func(target time.Time) {
@@ -372,6 +405,7 @@ func (e *MonitorEngine) ResumeKillSwitchFromPause() {
 	e.pausedUntil = nil
 	e.guardNotice = ""
 	e.mu.Unlock()
+	_ = e.syncGuardProxy()
 	e.RefreshSample()
 	e.notifySubscribers()
 }
@@ -458,8 +492,9 @@ func (e *MonitorEngine) RefreshSample() {
 	}
 
 	e.mu.Lock()
-	proxyTransitionedUp := !e.wasProxyOpen && health.ProxyPortOpen
-	e.wasProxyOpen = health.ProxyPortOpen
+	hasChannel := health.ProxyPortOpen || health.ShadowrocketTunnelUp
+	proxyTransitionedUp := !e.wasProxyOpen && hasChannel
+	e.wasProxyOpen = hasChannel
 	e.tunnelHealth = health
 
 	if e.pausedUntil != nil && time.Now().After(*e.pausedUntil) {
@@ -569,7 +604,7 @@ func (e *MonitorEngine) RefreshSample() {
 			if c.IsWebRTCLeak {
 				hasWebRTCLeak = true
 			}
-			if appCfg.RequireExplicitProxy && c.RouteKind == models.RouteShadowrocket {
+			if appCfg.RequireExplicitProxy && health.ProxyPortOpen && c.RouteKind == models.RouteShadowrocket {
 				hasTunOnly = true
 			}
 		}
@@ -580,7 +615,7 @@ func (e *MonitorEngine) RefreshSample() {
 		}
 
 		resolvedHost, resolvedPort := appCfg.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
-		appPortOpen := health.ProxyPortOpen
+		appPortOpen := health.ProxyPortOpen || health.ShadowrocketTunnelUp
 		if appCfg.HasCustomProxy() {
 			appPortOpen = customPortStatus[fmt.Sprintf("%s:%d", resolvedHost, resolvedPort)]
 		}
@@ -801,6 +836,7 @@ func (e *MonitorEngine) RefreshSample() {
 		go e.RunSlowDiagnostics()
 	}
 
+	_ = e.syncGuardProxy()
 	e.notifySubscribers()
 }
 
@@ -841,15 +877,19 @@ func (e *MonitorEngine) RunExitProbes() {
 	var cRes, gRes *models.ExitProbeResult
 	byApp := map[string]models.ExitProbeResult{}
 
-	if health.ProxyPortOpen {
-		r1 := probe.ProbeExitIP("Claude", "https://claude.ai/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort, s.ExpectedExitIP, s.ExpectedExitCountry)
+	if health.ProxyPortOpen || health.ShadowrocketTunnelUp {
+		pHost, pPort := health.DetectedProxyHost, health.DetectedProxyPort
+		if !health.ProxyPortOpen {
+			pHost, pPort = "", 0
+		}
+		r1 := probe.ProbeExitIP("Claude", "https://claude.ai/cdn-cgi/trace", pHost, pPort, s.ExpectedExitIP, s.ExpectedExitCountry)
 		cRes = &r1
-		r2 := probe.ProbeExitIP("Cloudflare", "https://1.1.1.1/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort, "", "")
+		r2 := probe.ProbeExitIP("Cloudflare", "https://1.1.1.1/cdn-cgi/trace", pHost, pPort, "", "")
 		gRes = &r2
 
 		cache := map[string]models.ExitProbeResult{
-			fmt.Sprintf("%s:%d|https://claude.ai/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort): r1,
-			fmt.Sprintf("%s:%d|https://1.1.1.1/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort):   r2,
+			fmt.Sprintf("%s:%d|https://claude.ai/cdn-cgi/trace", pHost, pPort): r1,
+			fmt.Sprintf("%s:%d|https://1.1.1.1/cdn-cgi/trace", pHost, pPort):   r2,
 		}
 		for _, app := range s.MonitoredApps {
 			if !app.Enabled {
@@ -862,7 +902,7 @@ func (e *MonitorEngine) RunExitProbes() {
 			if !strings.Contains(u, "://") {
 				u = "https://" + u
 			}
-			h, p := app.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
+			h, p := app.ResolvedProxy(pHost, pPort)
 			key := fmt.Sprintf("%s:%d|%s", h, p, u)
 			if cached, ok := cache[key]; ok {
 				byApp[app.ID] = cached
@@ -913,7 +953,37 @@ func (e *MonitorEngine) RunExitProbes() {
 		}
 	}
 	e.webRTCProbe = &wRes
+	gp := e.guardProxy
+	baselineClaude := e.lastStableIPByApp["claude"]
 	e.mu.Unlock()
+
+	if gp != nil && cRes != nil {
+		var claudeApp models.MonitoredAppConfig
+		for _, a := range s.MonitoredApps {
+			if a.ID == "claude" {
+				claudeApp = a
+				break
+			}
+		}
+		geoErr := classifier.EvaluateGeoFence(
+			firstNonEmpty(claudeApp.ExpectedCountries, s.ExpectedExitCountry),
+			claudeApp.ExpectedIPPrefix,
+			cRes.IP,
+			cRes.Country,
+		)
+		driftErr := classifier.EvaluateExitIPDrift(
+			s.ExpectedExitIP,
+			baselineClaude,
+			cRes.IP,
+			cRes.Country,
+			claudeApp.FreezeOnExitIPChange || s.KillSwitchOnExitIPDrift,
+		)
+		if geoErr != "" || driftErr != "" {
+			gp.InvalidateCache(firstNonEmpty(driftErr, geoErr))
+			gp.KillActiveProtectedTunnels(firstNonEmpty(driftErr, geoErr))
+		}
+	}
+	_ = e.syncGuardProxy()
 }
 
 func (e *MonitorEngine) RunHealthAudit() {
@@ -1105,6 +1175,270 @@ func sortedSessionsTrimmed(m map[string]models.NetworkSessionRecord) []models.Ne
 		}
 	}
 	return out
+}
+
+func (e *MonitorEngine) syncGuardProxy() error {
+	if e.guardProxy == nil {
+		return nil
+	}
+	e.mu.RLock()
+	s := e.settings
+	h := e.tunnelHealth
+	paused := e.pausedUntil
+	baselineClaude := e.lastStableIPByApp["claude"]
+	curPort := e.guardRunPort
+	e.mu.RUnlock()
+
+	desiredPort := s.GuardProxyPort
+	if desiredPort < 1024 || desiredPort > 65535 {
+		desiredPort = 18999
+	}
+
+	var claudeCfg models.MonitoredAppConfig
+	for _, a := range s.MonitoredApps {
+		if a.ID == "claude" {
+			claudeCfg = a
+			break
+		}
+	}
+	upHost, upPort := h.DetectedProxyHost, h.DetectedProxyPort
+	upOpen := h.ProxyPortOpen
+	if claudeCfg.HasCustomProxy() {
+		upHost, upPort = claudeCfg.ResolvedProxy(upHost, upPort)
+	}
+	expCountries := strings.TrimSpace(claudeCfg.ExpectedCountries)
+	if expCountries == "" {
+		expCountries = strings.TrimSpace(s.ExpectedExitCountry)
+	}
+	ttl := time.Duration(s.GuardProxyCacheTTLSeconds * float64(time.Second))
+	if ttl < 500*time.Millisecond {
+		ttl = 3 * time.Second
+	}
+
+	e.guardProxy.UpdateConfig(guardproxy.Config{
+		ListenPort:            desiredPort,
+		UpstreamHost:          upHost,
+		UpstreamPort:          upPort,
+		UpstreamOpen:          upOpen,
+		ExpectedCountries:     expCountries,
+		ExpectedIPPrefix:      claudeCfg.ExpectedIPPrefix,
+		ExpectedExitIP:        s.ExpectedExitIP,
+		BaselineExitIP:        baselineClaude,
+		EnforceIPDrift:        claudeCfg.FreezeOnExitIPChange || s.KillSwitchOnExitIPDrift,
+		KillSwitchPausedUntil: paused,
+		CacheTTL:              ttl,
+	})
+
+	isRunning := e.guardProxy.Status().Running
+	if s.GuardProxyEnabled {
+		if !isRunning || curPort != desiredPort {
+			if err := e.guardProxy.Start(desiredPort); err != nil {
+				return err
+			}
+			e.mu.Lock()
+			e.guardRunPort = desiredPort
+			e.mu.Unlock()
+		}
+	} else if isRunning {
+		e.guardProxy.Stop()
+		e.mu.Lock()
+		e.guardRunPort = 0
+		e.mu.Unlock()
+	}
+	return nil
+}
+
+func (e *MonitorEngine) handleGuardProxyBlocked(ev guardproxy.BlockEvent) {
+	now := ev.At
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.mu.Lock()
+	var claudeCfg *models.MonitoredAppConfig
+	for i := range e.settings.MonitoredApps {
+		if e.settings.MonitoredApps[i].ID == "claude" {
+			cp := e.settings.MonitoredApps[i]
+			claudeCfg = &cp
+			break
+		}
+	}
+	msg := fmt.Sprintf("安全闸门事前已阻断 %s：%s（0 字节外泄，已切断 %d 条活跃通道）", ev.Host, ev.Reason, ev.KilledTunnels)
+	alert := models.LeakAlert{
+		ID:             newAlertID(),
+		Timestamp:      now,
+		AppName:        "Claude",
+		ProcessName:    "GuardGate",
+		LocalEndpoint:  fmt.Sprintf(":%d", e.settings.GuardProxyPort),
+		RemoteEndpoint: ev.Host,
+		Severity:       "ip_mismatch",
+		Message:        msg,
+	}
+	var ksAlert *models.LeakAlert
+	isKillSwitchOn := e.settings.KillSwitchEnabled && e.pausedUntil == nil
+	if claudeCfg != nil && claudeCfg.Enabled && claudeCfg.ProtectWithKillSwitch && isKillSwitchOn {
+		for _, snap := range e.snapshots {
+			if snap.Config.ID == "claude" && len(snap.PIDs) > 0 {
+				ksAlert = e.enforceKillSwitchLocked(*claudeCfg, snap.PIDs, "安全闸门事前拦截: "+ev.Reason, now, e.settings.KillSwitchAction)
+				break
+			}
+		}
+	}
+	if ksAlert != nil {
+		e.alerts = append([]models.LeakAlert{*ksAlert, alert}, e.alerts...)
+	} else {
+		e.alerts = append([]models.LeakAlert{alert}, e.alerts...)
+	}
+	if len(e.alerts) > 200 {
+		e.alerts = e.alerts[:200]
+	}
+	alertCB := e.OnLeakAlert
+	e.mu.Unlock()
+
+	if alertCB != nil {
+		alertCB(alert)
+		if ksAlert != nil {
+			alertCB(*ksAlert)
+		}
+	}
+	e.notifySubscribers()
+}
+
+func (e *MonitorEngine) guardNodeWatcherLoop() {
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.stopCh:
+			return
+		case <-ticker.C:
+		}
+		if e.guardProxy == nil || !e.guardProxy.Status().Running {
+			continue
+		}
+		snap := proxyctl.ListGroups()
+		if !snap.Available || len(snap.Groups) == 0 {
+			continue
+		}
+		var changedDesc string
+		e.mu.Lock()
+		for _, g := range snap.Groups {
+			if !g.CanSwitch {
+				continue
+			}
+			prev, seen := e.lastControllerNow[g.Name]
+			e.lastControllerNow[g.Name] = g.Now
+			if seen && prev != "" && prev != g.Now {
+				changedDesc = fmt.Sprintf("%s: %s → %s", g.Name, prev, g.Now)
+			}
+		}
+		if changedDesc != "" {
+			e.guardNotice = "检测到代理策略组切换 (" + changedDesc + ")，已立即失效闸门缓存并切断旧连接"
+		}
+		e.mu.Unlock()
+
+		if changedDesc != "" {
+			e.guardProxy.InvalidateCache(changedDesc)
+			e.guardProxy.KillActiveProtectedTunnels("代理节点切换: " + changedDesc)
+			e.notifySubscribers()
+			go e.RunExitProbes()
+		}
+	}
+}
+
+func (e *MonitorEngine) SetGuardProxyConfig(enabled bool, port int, cacheTTL float64, failClosed bool) error {
+	if port < 1024 || port > 65535 {
+		port = 18999
+	}
+	if cacheTTL < 0.5 {
+		cacheTTL = 3.0
+	}
+	if cacheTTL > 30.0 {
+		cacheTTL = 30.0
+	}
+
+	e.mu.Lock()
+	s := e.settings
+	s.GuardProxyEnabled = enabled
+	s.GuardProxyPort = port
+	s.GuardProxyCacheTTLSeconds = cacheTTL
+	s.GuardProxyFailClosedOnQuit = failClosed
+	e.settings = s
+	e.mu.Unlock()
+
+	_ = config.Save(s)
+	e.mu.Lock()
+	e.lastConfigModTime = config.ConfigModTime()
+	e.mu.Unlock()
+
+	err := e.syncGuardProxy()
+	e.RefreshSample()
+	e.RunHealthAudit()
+	e.notifySubscribers()
+	return err
+}
+
+func (e *MonitorEngine) BindClaudeToGuardProxy(bind bool) (string, error) {
+	e.mu.RLock()
+	s := e.settings
+	h := e.tunnelHealth
+	e.mu.RUnlock()
+
+	gPort := s.GuardProxyPort
+	if gPort < 1024 || gPort > 65535 {
+		gPort = 18999
+	}
+
+	if bind {
+		if !s.GuardProxyEnabled || (e.guardProxy != nil && !e.guardProxy.Status().Running) {
+			if err := e.SetGuardProxyConfig(true, gPort, s.GuardProxyCacheTTLSeconds, s.GuardProxyFailClosedOnQuit); err != nil {
+				return "", fmt.Errorf("启动安全闸门失败: %w", err)
+			}
+		}
+		_, _ = config.Snapshot("bind claude to guard proxy", []string{config.ClaudeSettingsPath()}, "")
+		msg, err := config.ToggleClaudeCLIProxyLock(true, "127.0.0.1", gPort)
+		if err != nil {
+			return "", err
+		}
+		e.RefreshSample()
+		e.RunHealthAudit()
+		e.notifySubscribers()
+		return msg + "（安全闸门事前 0 漏网）", nil
+	}
+
+	// Restore to upstream proxy if online, otherwise unbind
+	_, _ = config.Snapshot("unbind claude from guard proxy", []string{config.ClaudeSettingsPath()}, "")
+	var msg string
+	var err error
+	if h.DetectedProxyPort > 0 && h.DetectedProxyPort != gPort {
+		upHost := h.DetectedProxyHost
+		if upHost == "" {
+			upHost = "127.0.0.1"
+		}
+		msg, err = config.ToggleClaudeCLIProxyLock(true, upHost, h.DetectedProxyPort)
+	} else {
+		msg, err = config.ToggleClaudeCLIProxyLock(false, "", 0)
+	}
+	if err != nil {
+		return "", err
+	}
+	e.RefreshSample()
+	e.RunHealthAudit()
+	e.notifySubscribers()
+	return msg, nil
+}
+
+func (e *MonitorEngine) RunGuardProxyDrill() guardproxy.DrillResult {
+	if e.guardProxy == nil {
+		return guardproxy.DrillResult{Passed: false, Detail: "安全闸门未初始化"}
+	}
+	return e.guardProxy.RunDrill()
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }
 
 func copyProbesMap(m map[string]models.ExitProbeResult) map[string]models.ExitProbeResult {

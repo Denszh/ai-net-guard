@@ -77,6 +77,9 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/proxy/groups", s.handleProxyGroups)
 	mux.HandleFunc("/api/proxy/switch", s.handleProxySwitch)
 	mux.HandleFunc("/api/app/route-action", s.handleAppRouteAction)
+	mux.HandleFunc("/api/guard-proxy/toggle", s.handleGuardProxyToggle)
+	mux.HandleFunc("/api/guard-proxy/bind-claude", s.handleGuardProxyBindClaude)
+	mux.HandleFunc("/api/guard-proxy/drill", s.handleGuardProxyDrill)
 	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
 	mux.HandleFunc("/api/show-window", s.handleShowWindow)
 	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
@@ -678,6 +681,90 @@ func (s *Server) handleAppRouteAction(w http.ResponseWriter, r *http.Request) {
 	}
 	go s.engine.RunExitProbes()
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGuardProxyToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cur := s.engine.State().Settings
+	body := struct {
+		Enabled    *bool    `json:"enabled"`
+		Port       *int     `json:"port"`
+		CacheTTL   *float64 `json:"cacheTTLSeconds"`
+		FailClosed *bool    `json:"failClosedOnQuit"`
+	}{}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	enabled := cur.GuardProxyEnabled
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	port := cur.GuardProxyPort
+	if body.Port != nil && *body.Port >= 1024 && *body.Port <= 65535 {
+		port = *body.Port
+	}
+	ttl := cur.GuardProxyCacheTTLSeconds
+	if body.CacheTTL != nil && *body.CacheTTL > 0 {
+		ttl = *body.CacheTTL
+	}
+	failClosed := cur.GuardProxyFailClosedOnQuit
+	if body.FailClosed != nil {
+		failClosed = *body.FailClosed
+	}
+
+	if err := s.engine.SetGuardProxyConfig(enabled, port, ttl, failClosed); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         false,
+			"error":      err.Error(),
+			"guardProxy": s.engine.State().GuardProxy,
+		})
+		return
+	}
+	st := s.engine.State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"guardProxy": st.GuardProxy,
+		"settings":   st.Settings,
+	})
+}
+
+func (s *Server) handleGuardProxyBindClaude(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Bind bool `json:"bind"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	msg, err := s.engine.BindClaudeToGuardProxy(body.Bind)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	st := s.engine.State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"message":      msg,
+		"guardProxy":   st.GuardProxy,
+		"tunnelHealth": st.TunnelHealth,
+	})
+}
+
+func (s *Server) handleGuardProxyDrill(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res := s.engine.RunGuardProxyDrill()
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleMCPInfo(w http.ResponseWriter, _ *http.Request) {

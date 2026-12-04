@@ -243,7 +243,11 @@ enum SystemCollectors {
     }
 
     static func detectActiveProxy(settings: AppSettings) -> (host: String, port: Int, open: Bool, source: String, appName: String?, appPath: String?) {
+        let skipPort = settings.guardProxyPort
         if !settings.autoDetectProxy {
+            if skipPort > 0 && settings.proxyPort == skipPort {
+                return (settings.proxyHost, settings.proxyPort, false, "上游端口与安全闸门端口冲突", nil, nil)
+            }
             let isOpen = checkTCPPort(host: settings.proxyHost, port: settings.proxyPort)
             let listener = isOpen ? identifyListener(port: settings.proxyPort) : nil
             let src = isOpen ? "手动 (\(listener?.name ?? "\(settings.proxyPort)"))" : "手动 \(settings.proxyPort) 离线"
@@ -275,20 +279,23 @@ enum SystemCollectors {
             }
         }
 
-        if httpEnable, let host = httpHost, let port = httpPort, checkTCPPort(host: host, port: port) {
+        if httpEnable, let host = httpHost, let port = httpPort, port != skipPort, checkTCPPort(host: host, port: port) {
             let listener = identifyListener(port: port)
             let proc = listener?.name ?? "系统代理"
             return (host, port, true, "系统代理 · \(proc)", listener?.name, listener?.bundlePath)
         }
-        if socksEnable, let host = socksHost, let port = socksPort, checkTCPPort(host: host, port: port) {
+        if socksEnable, let host = socksHost, let port = socksPort, port != skipPort, checkTCPPort(host: host, port: port) {
             let listener = identifyListener(port: port)
             let proc = listener?.name ?? "系统 SOCKS"
             return (host, port, true, "系统代理 · \(proc)", listener?.name, listener?.bundlePath)
         }
 
         // 2. Fallback: probe preferred port first, then common proxy ports on 127.0.0.1
-        var candidates = [settings.proxyPort]
-        for p in commonProxyPorts where p != settings.proxyPort {
+        var candidates: [Int] = []
+        if settings.proxyPort > 0 && settings.proxyPort != skipPort {
+            candidates.append(settings.proxyPort)
+        }
+        for p in commonProxyPorts where p != settings.proxyPort && p != skipPort {
             candidates.append(p)
         }
         for port in candidates {
@@ -452,6 +459,14 @@ enum SystemCollectors {
                 health.detectedProxyAppName = fallbackApp.name
             }
         }
+        if !health.proxyPortOpen && health.shadowrocketTunnelUp {
+            let iface = health.shadowrocketInterface ?? "utun"
+            if let appName = health.detectedProxyAppName, !appName.isEmpty {
+                health.detectedProxySource = "纯 TUN 隧道 · \(appName) (\(iface))"
+            } else {
+                health.detectedProxySource = "纯 TUN 隧道 · \(iface)"
+            }
+        }
         health.activeTunnels = tunnels.sorted { lhs, rhs in
             let lRank = tunnelSortRank(lhs.label)
             let rRank = tunnelSortRank(rhs.label)
@@ -470,7 +485,11 @@ enum SystemCollectors {
             let httpsProxy = (env["HTTPS_PROXY"] as? String) ?? (env["https_proxy"] as? String) ?? ""
             let httpProxy = (env["HTTP_PROXY"] as? String) ?? (env["http_proxy"] as? String) ?? ""
             let portNeedle = ":\(proxyInfo.port)"
-            health.claudeSettingsBound = httpsProxy.contains(portNeedle) || httpProxy.contains(portNeedle)
+            let boundUpstream = httpsProxy.contains(portNeedle) || httpProxy.contains(portNeedle)
+            let guardNeedle = settings.guardProxyPort > 0 ? ":\(settings.guardProxyPort)" : ""
+            let boundGuard = !guardNeedle.isEmpty && (httpsProxy.contains(guardNeedle) || httpProxy.contains(guardNeedle))
+            health.claudeSettingsBound = boundUpstream || boundGuard
+            health.claudeBoundToGuardProxy = boundGuard
             if let base = env["ANTHROPIC_BASE_URL"] as? String, !base.isEmpty {
                 health.claudeBaseURL = base
             }
@@ -695,14 +714,17 @@ enum SystemCollectors {
         expectedIP: String?,
         expectedCountry: String?
     ) -> ExitProbeResult {
-        let proxyURL = "http://\(proxyHost):\(proxyPort)"
+        var curlArgs = ["-sS", "--max-time", "6"]
+        if !proxyHost.isEmpty && proxyPort > 0 {
+            curlArgs += ["-x", "http://\(proxyHost):\(proxyPort)"]
+        }
+        curlArgs += [
+            "-w", "\n__TIME_PRE__:%{time_pretransfer}\n__TIME_START__:%{time_starttransfer}\n__TIME_TOTAL__:%{time_total}",
+            url
+        ]
         let out = runTool(
             "/usr/bin/curl",
-            args: [
-                "-sS", "--max-time", "6", "-x", proxyURL,
-                "-w", "\n__TIME_PRE__:%{time_pretransfer}\n__TIME_START__:%{time_starttransfer}\n__TIME_TOTAL__:%{time_total}",
-                url
-            ],
+            args: curlArgs,
             timeout: 7.5
         )
 
@@ -762,7 +784,10 @@ enum SystemCollectors {
             )
         } else {
             let errText = out.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanErr = errText.isEmpty ? "代理端口 \(proxyPort) 未响应（已断网保护）" : "未能解析出口地区信息（\(url)）"
+            let emptyErr = (proxyHost.isEmpty || proxyPort <= 0)
+                ? "TUN 虚拟隧道未响应（已断网保护）"
+                : "代理端口 \(proxyPort) 未响应（已断网保护）"
+            let cleanErr = errText.isEmpty ? emptyErr : "未能解析出口地区信息（\(url)）"
             return ExitProbeResult(
                 targetName: targetName,
                 ip: nil,
@@ -840,12 +865,20 @@ enum SystemCollectors {
     }
 
     static func probeExitIPQuality(proxyHost: String, proxyPort: Int) -> ExitIPQuality? {
-        let proxyURL = "http://\(proxyHost):\(proxyPort)"
+        var ipwhoArgs = ["-sS", "--max-time", "6"]
+        var ipinfoArgs = ["-sS", "--max-time", "6"]
+        if !proxyHost.isEmpty && proxyPort > 0 {
+            let proxyURL = "http://\(proxyHost):\(proxyPort)"
+            ipwhoArgs += ["-x", proxyURL]
+            ipinfoArgs += ["-x", proxyURL]
+        }
+        ipwhoArgs.append("https://ipwho.is/")
+        ipinfoArgs.append("https://ipinfo.io/json")
 
         // Primary: ipwho.is (returns connection.isp / connection.org / connection.asn / country_code / city)
         let ipwhoOut = runTool(
             "/usr/bin/curl",
-            args: ["-sS", "--max-time", "6", "-x", proxyURL, "https://ipwho.is/"],
+            args: ipwhoArgs,
             timeout: 7.5
         )
         if let data = ipwhoOut.data(using: .utf8),
@@ -868,7 +901,7 @@ enum SystemCollectors {
         // Fallback: ipinfo.io/json
         let ipinfoOut = runTool(
             "/usr/bin/curl",
-            args: ["-sS", "--max-time", "6", "-x", proxyURL, "https://ipinfo.io/json"],
+            args: ipinfoArgs,
             timeout: 7.5
         )
         if let data = ipinfoOut.data(using: .utf8),

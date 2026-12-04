@@ -294,6 +294,23 @@
       </div>
     </div>
 
+    <div class="glass card" id="guardGateCard" style="margin-bottom:12px">
+      <div class="section-title">
+        <span>🛡 本地安全闸门代理（事前 0 漏网） <span class="badge b-idle" id="gpStatusBadge" style="margin-left:6px">未开启</span> <span class="badge b-idle" id="gpClaudeBadge" style="margin-left:4px">Claude 未接入</span></span>
+        <div class="actions">
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="退出 AI NetGuard 时不把 ~/.claude/settings.json 改回直连，宁断网不裸连">
+            <input type="checkbox" id="gpFailClosed" onchange="toggleGuardFailClosed(this.checked)"> 退出宁断不漏
+          </label>
+          <button id="btnToggleGuardGate" onclick="toggleGuardProxy()">开启安全闸门</button>
+          <button id="btnBindClaudeGate" class="emerald" onclick="toggleBindClaudeGate()">将 Claude 接入闸门</button>
+          <button onclick="runGuardDrill()">演练跳 IP 拦截</button>
+        </div>
+      </div>
+      <div class="sub" id="gpSummary" style="line-height:1.5">开启后，对 claude.ai / anthropic.com 的每次新连接在放行前先验明上游出口 IP；若节点漂移立即返回 503 并切断活跃长连接，避免“跳 IP 后的第一笔请求”外泄。</div>
+      <div id="gpMetrics" class="sub" style="margin-top:6px;font-family:ui-monospace,Consolas,monospace"></div>
+      <div id="gpDrillFeedback" class="onboard-feedback"></div>
+    </div>
+
     <div class="glass card">
       <div class="section-title">
         <span>受监控 AI 应用与路由状态</span>
@@ -621,7 +638,9 @@ function render(state) {
   const snaps = state.snapshots || [];
 
   const anyLeak = snaps.some(x => x.hasDirectLeak || x.hasWebRTCLeak);
-  const anyWarn = snaps.some(x => x.geoViolationMessage || x.exitIPDriftMessage) || !h.proxyPortOpen;
+  const hasChannel = !!h.proxyPortOpen || !!h.shadowrocketTunnelUp;
+  const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  const anyWarn = snaps.some(x => x.geoViolationMessage || x.exitIPDriftMessage) || !hasChannel;
   const pill = document.getElementById('overallPill');
   if (anyLeak) {
     pill.className = 'pill leak'; pill.textContent = '⚠ 检测到直连泄漏';
@@ -652,14 +671,16 @@ function render(state) {
     noticeEl.style.display = 'none';
   }
 
-  document.getElementById('subStatus').textContent =
-    `${h.detectedProxySource || '-'} · ${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 0}`;
+  document.getElementById('subStatus').textContent = isPureTun
+    ? `${h.detectedProxySource || '纯 TUN 隧道'} · 虚拟网卡全网接管`
+    : `${h.detectedProxySource || '-'} · ${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 0}`;
 
   renderUpdate(state);
   renderOnboarding(state, anyLeak);
 
   document.getElementById('kpiProxy').textContent = h.proxyPortOpen
-    ? `${h.detectedProxyHost}:${h.detectedProxyPort}` : '代理端口离线';
+    ? `${h.detectedProxyHost}:${h.detectedProxyPort}`
+    : (isPureTun ? `纯 TUN (${h.shadowrocketIface || 'Wintun'})` : '未连代理 / TUN');
   const tuns = (h.activeTunnels || []).map(t => `${t.label}:${t.interface}`).join(', ');
   document.getElementById('kpiTunnels').textContent = tuns ? `TUN/VPN: ${tuns}` : '未检测到虚拟 TUN 网卡';
   document.getElementById('kpiProxyHint').textContent = (!h.proxyPortOpen || !h.shadowrocketTunnelUp)
@@ -685,6 +706,7 @@ function render(state) {
     ? '⚠ 点击直达体检与一键修复 →' : '✓ 防护达标 · 点击查看明细 →';
 
   renderRouteMap(snaps, h, cp);
+  renderGuardGate(state);
   renderTrafficChart(state.globalHistory || []);
   renderAppsList(snaps);
   renderStats(state);
@@ -875,6 +897,102 @@ function renderSessions() {
   `).join('') || '<tr><td colspan="6" class="sub">暂无连接记录</td></tr>';
 }
 
+function renderGuardGate(state) {
+  const gp = state.guardProxy || {};
+  const s = state.settings || {};
+  const h = state.tunnelHealth || {};
+  const statusBadge = document.getElementById('gpStatusBadge');
+  const claudeBadge = document.getElementById('gpClaudeBadge');
+  const btnToggle = document.getElementById('btnToggleGuardGate');
+  const btnBind = document.getElementById('btnBindClaudeGate');
+  const failChk = document.getElementById('gpFailClosed');
+  const metrics = document.getElementById('gpMetrics');
+  const summaryEl = document.getElementById('gpSummary');
+  if (!statusBadge) return;
+
+  const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  if (summaryEl) {
+    summaryEl.textContent = isPureTun
+      ? `当前为纯 TUN 模式（${h.shadowrocketIface || 'Wintun'}，无本地代理端口），已由 TUN 路由监控 + 断网保护自动护航；若切换为 Clash / v2rayN 等带本地端口的客户端，可再开启安全闸门。`
+      : '开启后，对 claude.ai / anthropic.com 的每次新连接在放行前先验明上游出口 IP；若节点漂移立即返回 503 并切断活跃长连接，避免“跳 IP 后的第一笔请求”外泄。';
+  }
+
+  const port = gp.listenPort || s.guardProxyPort || 18999;
+  const up = gp.upstreamAddr || `${h.detectedProxyHost || '127.0.0.1'}:${h.detectedProxyPort || 7897}`;
+  if (gp.running) {
+    statusBadge.className = 'badge b-proxyLock';
+    statusBadge.textContent = `运行中 127.0.0.1:${port} → ${up}`;
+    btnToggle.textContent = '关闭安全闸门';
+    btnToggle.className = 'danger';
+  } else {
+    statusBadge.className = gp.lastError ? 'badge b-directLeak' : 'badge b-idle';
+    statusBadge.textContent = gp.lastError ? `启动失败: ${gp.lastError}` : '未开启';
+    btnToggle.textContent = '开启安全闸门';
+    btnToggle.className = 'primary';
+  }
+
+  if (h.claudeBoundToGuardProxy) {
+    claudeBadge.className = 'badge b-proxyLock';
+    claudeBadge.textContent = 'Claude CLI 已接入闸门';
+    btnBind.textContent = '切回直连上游端口';
+    btnBind.className = '';
+  } else if (h.claudeSettingsBound) {
+    claudeBadge.className = 'badge b-hasTunnelOnly';
+    claudeBadge.textContent = `Claude CLI 仅直连上游 :${h.detectedProxyPort || 7897}`;
+    btnBind.textContent = '将 Claude 接入闸门';
+    btnBind.className = 'emerald';
+  } else {
+    claudeBadge.className = 'badge b-idle';
+    claudeBadge.textContent = 'Claude CLI 未绑定';
+    btnBind.textContent = '将 Claude 接入闸门';
+    btnBind.className = 'emerald';
+  }
+
+  if (failChk) {
+    failChk.checked = s.guardProxyFailClosedOnQuit !== false;
+  }
+
+  const verInfo = gp.lastVerifiedIP ? `${gp.lastVerifiedCountry || '?'} ${gp.lastVerifiedIP}` : '待首次连接核验';
+  const blockInfo = gp.lastBlockReason ? ` · 最近拦截: ${gp.lastBlockHost || ''} (${gp.lastBlockReason})` : '';
+  metrics.textContent = `放行 ${gp.allowedCount || 0} · 事前拦截 ${gp.blockedCount || 0} (0字节外泄) · 切断旧通道 ${gp.killedTunnelsCount || 0} · 活跃 ${gp.activeTunnelsCount || 0} · 最近核验: ${verInfo}${blockInfo}`;
+}
+
+async function toggleGuardProxy() {
+  const cur = !!(STATE && STATE.settings && STATE.settings.guardProxyEnabled);
+  const r = await api('/api/guard-proxy/toggle', 'POST', { enabled: !cur });
+  if (r && r.ok) {
+    toast(!cur ? '本地安全闸门已开启' : '本地安全闸门已关闭');
+  } else {
+    toast('操作失败: ' + ((r && r.error) || '未知错误'));
+  }
+}
+
+async function toggleGuardFailClosed(checked) {
+  await api('/api/guard-proxy/toggle', 'POST', { failClosedOnQuit: !!checked });
+  toast(checked ? '退出时保持 Fail-Closed（宁断不漏）' : '退出时自动切回上游代理端口');
+}
+
+async function toggleBindClaudeGate() {
+  const boundToGate = !!(STATE && STATE.tunnelHealth && STATE.tunnelHealth.claudeBoundToGuardProxy);
+  const r = await api('/api/guard-proxy/bind-claude', 'POST', { bind: !boundToGate });
+  if (r && r.ok) {
+    toast(r.message || '已更新 Claude CLI 代理配置');
+  } else {
+    toast('操作失败: ' + ((r && r.error) || '未知错误'));
+  }
+}
+
+async function runGuardDrill() {
+  const box = document.getElementById('gpDrillFeedback');
+  const r = await api('/api/guard-proxy/drill', 'POST', {});
+  if (box) {
+    box.style.display = 'block';
+    box.className = 'onboard-feedback ' + (r && r.passed ? 'ok' : 'err');
+    box.textContent = (r && r.passed ? '✅ 演练通过：' : '⚠ ') + ((r && r.detail) || '演练失败') + (r && r.latencyMs != null ? ` (${r.latencyMs}ms)` : '');
+  }
+  toast((r && r.detail) || '演练完成');
+}
+
 function renderAudit(rep) {
   if (!rep) return;
   const el = document.getElementById('auditItems');
@@ -966,8 +1084,9 @@ function renderOnboarding(state, anyLeak) {
   const rep = state.healthReport;
   const wp = state.webRTCProbe;
 
-  const step1Done = !!h.proxyPortOpen && !!h.shadowrocketTunnelUp;
-  const step2Done = !!s.killSwitchEnabled && !!s.expectedExitIP && !!h.claudeSettingsBound;
+  const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  const step1Done = (!!h.proxyPortOpen && !!h.shadowrocketTunnelUp) || isPureTun;
+  const step2Done = !!s.killSwitchEnabled && !!s.expectedExitIP && (!!h.claudeSettingsBound || isPureTun);
   const step3Done = !!rep && rep.score >= 85 && !anyLeak && (!wp || wp.status !== 'leaked');
   const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
 
@@ -981,18 +1100,22 @@ function renderOnboarding(state, anyLeak) {
   const d1 = document.getElementById('obDesc1');
   const a1 = document.getElementById('obActions1');
   st1.className = 'onboard-step' + (step1Done ? ' done' : '');
-  if (step1Done) {
+  if (step1Done && isPureTun) {
+    b1.className = 'badge b-proxyLock'; b1.textContent = '已完成';
+    d1.textContent = `纯 TUN 虚拟隧道（${h.shadowrocketIface || 'Wintun'}）已接管全网流量，无需配置本地代理端口。`;
+    a1.innerHTML = '';
+  } else if (step1Done && h.proxyPortOpen && h.shadowrocketTunnelUp) {
     b1.className = 'badge b-proxyLock'; b1.textContent = '已完成';
     d1.textContent = `代理 ${h.detectedProxySource} (${h.detectedProxyHost}:${h.detectedProxyPort}) 与虚拟 TUN 隧道均已就绪。`;
     a1.innerHTML = '';
-  } else if (!h.proxyPortOpen) {
-    b1.className = 'badge b-directLeak'; b1.textContent = '待启动代理';
-    d1.textContent = '未检测到本地代理端口，请先打开 Clash / v2rayN 并开启「系统代理」。';
-    a1.innerHTML = `<button onclick="openSettings()">核对代理端口</button><button onclick="applyAuditFix('openSystemProxySettings')">系统代理设置</button>`;
-  } else {
+  } else if (h.proxyPortOpen) {
     b1.className = 'badge b-hasTunnelOnly'; b1.textContent = '缺 TUN 模式';
-    d1.textContent = `代理 (${h.detectedProxyHost}:${h.detectedProxyPort}) 已在线，但未开 TUN 网卡。请去 Clash 打开「TUN 模式 + UDP 转发」，防止 UDP/CLI 绕过代理。`;
+    d1.textContent = `代理 (${h.detectedProxyHost}:${h.detectedProxyPort}) 已在线，但未开 TUN 网卡。建议在客户端打开「TUN 模式 + UDP 转发」，防止 UDP/CLI 绕过代理。`;
     a1.innerHTML = `<button onclick="applyAuditFix('launchDetectedProxyApp')">打开代理软件</button><button onclick="applyAuditFix('openSystemNetworkSettings')">网络设置</button>`;
+  } else {
+    b1.className = 'badge b-directLeak'; b1.textContent = '待启动代理';
+    d1.textContent = '未检测到本地代理端口或 TUN 虚拟网卡，请先打开代理/VPN 客户端（Clash / v2rayN / Surflare 等）。';
+    a1.innerHTML = `<button onclick="openSettings()">核对代理端口</button><button onclick="applyAuditFix('openSystemProxySettings')">系统代理设置</button>`;
   }
 
   const st2 = document.getElementById('obStep2');
@@ -1001,11 +1124,13 @@ function renderOnboarding(state, anyLeak) {
   st2.className = 'onboard-step' + (step2Done ? ' done' : '');
   if (step2Done) {
     b2.className = 'badge b-proxyLock'; b2.textContent = '已锁定';
-    d2.textContent = `已锁定基准 ${s.expectedExitIP} (${s.expectedExitCountry || '?'})，断网保护与 Claude CLI 死绑已启用。`;
+    d2.textContent = isPureTun
+      ? `已锁定基准 ${s.expectedExitIP} (${s.expectedExitCountry || '?'})，纯 TUN 路由监控与断网保护已启用。`
+      : `已锁定基准 ${s.expectedExitIP} (${s.expectedExitCountry || '?'})，断网保护与 Claude CLI 死绑已启用。`;
   } else {
     b2.className = 'badge b-hasTunnelOnly'; b2.textContent = '待配置';
     const curExit = (cp && cp.ip) ? `当前探测出口：${cp.country || '?'} ${cp.ip}。` : '先确认代理软件已切到目标静态节点，再点下方按钮：';
-    d2.textContent = `${curExit}点击「一键配置 Claude 防封」会自动锁 IP、开断网锁并绑定 Claude CLI。`;
+    d2.textContent = `${curExit}点击「一键配置 Claude 防封」会自动锁 IP、开断网锁${isPureTun ? '' : '并绑定 Claude CLI'}。`;
   }
 
   const st3 = document.getElementById('obStep3');

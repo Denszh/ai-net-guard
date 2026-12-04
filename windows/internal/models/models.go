@@ -186,9 +186,34 @@ type AppSettings struct {
 	ThemeMode                string               `json:"themeMode"`
 	SettingsLayout           string               `json:"settingsLayout"`
 	GlassTint                float64              `json:"glassTint"`
-	AutoCheckUpdates         bool                 `json:"autoCheckUpdates"`
-	ReceiveBetaUpdates       bool                 `json:"receiveBetaUpdates"`
-	MonitoredApps            []MonitoredAppConfig `json:"monitoredApps"`
+	AutoCheckUpdates           bool                 `json:"autoCheckUpdates"`
+	ReceiveBetaUpdates         bool                 `json:"receiveBetaUpdates"`
+	GuardProxyEnabled          bool                 `json:"guardProxyEnabled"`
+	GuardProxyPort             int                  `json:"guardProxyPort"`
+	GuardProxyCacheTTLSeconds  float64              `json:"guardProxyCacheTTLSeconds"`
+	GuardProxyFailClosedOnQuit bool                 `json:"guardProxyFailClosedOnQuit"`
+	MonitoredApps              []MonitoredAppConfig `json:"monitoredApps"`
+}
+
+type GuardProxyStatus struct {
+	Running               bool       `json:"running"`
+	ListenAddr            string     `json:"listenAddr,omitempty"`
+	ListenPort            int        `json:"listenPort"`
+	UpstreamAddr          string     `json:"upstreamAddr,omitempty"`
+	UpstreamOpen          bool       `json:"upstreamOpen"`
+	CacheTTLSeconds       float64    `json:"cacheTTLSeconds"`
+	ProtectedDomainsCount int        `json:"protectedDomainsCount"`
+	ActiveTunnelsCount    int        `json:"activeTunnelsCount"`
+	AllowedCount          uint64     `json:"allowedCount"`
+	BlockedCount          uint64     `json:"blockedCount"`
+	KilledTunnelsCount    uint64     `json:"killedTunnelsCount"`
+	LastVerifiedIP        string     `json:"lastVerifiedIP,omitempty"`
+	LastVerifiedCountry   string     `json:"lastVerifiedCountry,omitempty"`
+	LastVerifiedAt        *time.Time `json:"lastVerifiedAt,omitempty"`
+	LastBlockReason       string     `json:"lastBlockReason,omitempty"`
+	LastBlockHost         string     `json:"lastBlockHost,omitempty"`
+	LastBlockAt           *time.Time `json:"lastBlockAt,omitempty"`
+	LastError             string     `json:"lastError,omitempty"`
 }
 
 type InstalledAppInfo struct {
@@ -253,9 +278,10 @@ type TunnelHealth struct {
 	TailscaleTunnelUp    bool                     `json:"tailscaleTunnelUp"`
 	TailscaleIface       string                   `json:"tailscaleInterface,omitempty"`
 	TailscaleIPs         map[string]bool          `json:"tailscaleIPs,omitempty"`
-	ActiveTunnels        []TunnelInfo             `json:"activeTunnels"`
-	ClaudeSettingsBound  bool                     `json:"claudeSettingsBound"`
-	ClaudeBaseURL        string                   `json:"claudeBaseURL,omitempty"`
+	ActiveTunnels           []TunnelInfo             `json:"activeTunnels"`
+	ClaudeSettingsBound     bool                     `json:"claudeSettingsBound"`
+	ClaudeBoundToGuardProxy bool                     `json:"claudeBoundToGuardProxy,omitempty"`
+	ClaudeBaseURL           string                   `json:"claudeBaseURL,omitempty"`
 }
 
 type ConnectionRecord struct {

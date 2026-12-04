@@ -940,11 +940,16 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 	health := platformHealth(settings)
 	var exitProbe *models.ExitProbeResult
 	var quality *models.ExitIPQuality
+	isPureTun := !health.ProxyPortOpen && health.ShadowrocketTunnelUp
 
-	if probeExit && health.ProxyPortOpen {
-		p := probe.ProbeExitIP("Claude", "https://claude.ai/cdn-cgi/trace", health.DetectedProxyHost, health.DetectedProxyPort, settings.ExpectedExitIP, settings.ExpectedExitCountry)
+	if probeExit && (health.ProxyPortOpen || health.ShadowrocketTunnelUp) {
+		pHost, pPort := health.DetectedProxyHost, health.DetectedProxyPort
+		if isPureTun {
+			pHost, pPort = "", 0
+		}
+		p := probe.ProbeExitIP("Claude", "https://claude.ai/cdn-cgi/trace", pHost, pPort, settings.ExpectedExitIP, settings.ExpectedExitCountry)
 		exitProbe = &p
-		quality = probe.ProbeExitIPQuality(health.DetectedProxyHost, health.DetectedProxyPort)
+		quality = probe.ProbeExitIPQuality(pHost, pPort)
 	}
 
 	resolvedAction := models.KillSwitchFreeze
@@ -1002,8 +1007,8 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 	var appliedSteps, warnings []string
 	if quality != nil && quality.RiskHint != "" {
 		warnings = append(warnings, quality.RiskHint)
-	} else if !health.ProxyPortOpen {
-		warnings = append(warnings, fmt.Sprintf("本地代理端口 %s:%d 当前未在线，无法校验当前出口是否为静态 ISP IP。", health.DetectedProxyHost, health.DetectedProxyPort))
+	} else if !health.ProxyPortOpen && !health.ShadowrocketTunnelUp {
+		warnings = append(warnings, fmt.Sprintf("本地代理端口 %s:%d 与 TUN 隧道均未在线，无法校验当前出口是否为静态 ISP IP。", health.DetectedProxyHost, health.DetectedProxyPort))
 	}
 
 	if unsupported && !force && !dryRun {
@@ -1072,7 +1077,9 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 			}
 			appliedSteps = append(appliedSteps, fmt.Sprintf("已锁定基准静态出口: %s (%s)", settings.ExpectedExitIP, settings.ExpectedExitCountry))
 		}
-		if msg, err := config.ToggleClaudeCLIProxyLock(true, health.DetectedProxyHost, health.DetectedProxyPort); err == nil {
+		if isPureTun {
+			appliedSteps = append(appliedSteps, "纯 TUN 模式无需写死本地端口到 ~/.claude/settings.json，已由 TUN 路由监控与断网锁护航")
+		} else if msg, err := config.ToggleClaudeCLIProxyLock(true, health.DetectedProxyHost, health.DetectedProxyPort); err == nil {
 			appliedSteps = append(appliedSteps, msg)
 		} else {
 			warnings = append(warnings, "Claude CLI 代理死绑失败: "+err.Error())
@@ -1083,10 +1090,14 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 		if effCountry != "" {
 			countryDesc = "允许国家 [" + effCountry + "]"
 		}
+		cliPlan := fmt.Sprintf("将死绑 ~/.claude/settings.json 至 %s:%d", health.DetectedProxyHost, health.DetectedProxyPort)
+		if isPureTun {
+			cliPlan = "检测到纯 TUN 模式：不改写 ~/.claude/settings.json，由 TUN 路由监控与断网锁护航"
+		}
 		appliedSteps = []string{
 			fmt.Sprintf("将开启断网保护（%s）+ 出口 IP 漂移联动", resolvedAction.ShortLabel()),
-			fmt.Sprintf("将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP)（%s）", countryDesc),
-			fmt.Sprintf("将死绑 ~/.claude/settings.json 至 %s:%d", health.DetectedProxyHost, health.DetectedProxyPort),
+			fmt.Sprintf("将为 Claude 开启：严检虚拟隧道/代理 + 换 IP 自动冻结(锁IP)（%s）", countryDesc),
+			cliPlan,
 		}
 	}
 

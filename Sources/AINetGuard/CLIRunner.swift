@@ -1053,18 +1053,21 @@ enum CLIRunner {
         var exitProbe: ExitProbeResult? = nil
         var quality: ExitIPQuality? = nil
 
-        if probeExit && health.proxyPortOpen {
+        let isPureTun = !health.proxyPortOpen && health.shadowrocketTunnelUp
+        if probeExit && (health.proxyPortOpen || health.shadowrocketTunnelUp) {
+            let pHost = isPureTun ? "" : health.detectedProxyHost
+            let pPort = isPureTun ? 0 : health.detectedProxyPort
             exitProbe = SystemCollectors.probeExitIP(
                 targetName: "Claude",
                 url: "https://claude.ai/cdn-cgi/trace",
-                proxyHost: health.detectedProxyHost,
-                proxyPort: health.detectedProxyPort,
+                proxyHost: pHost,
+                proxyPort: pPort,
                 expectedIP: settings.expectedExitIP,
                 expectedCountry: settings.expectedExitCountry
             )
             quality = SystemCollectors.probeExitIPQuality(
-                proxyHost: health.detectedProxyHost,
-                proxyPort: health.detectedProxyPort
+                proxyHost: pHost,
+                proxyPort: pPort
             )
         }
 
@@ -1103,8 +1106,8 @@ enum CLIRunner {
         var warnings: [String] = []
         if let hint = quality?.riskHint {
             warnings.append(hint)
-        } else if !health.proxyPortOpen {
-            warnings.append("本地代理端口 \(health.detectedProxyHost):\(health.detectedProxyPort) 当前未在线，无法校验当前出口是否为静态 ISP IP。")
+        } else if !health.proxyPortOpen && !health.shadowrocketTunnelUp {
+            warnings.append("本地代理端口 \(health.detectedProxyHost):\(health.detectedProxyPort) 与 TUN 隧道均未在线，无法校验当前出口是否为静态 ISP IP。")
         }
 
         if unsupported && !force && !dryRun {
@@ -1186,25 +1189,32 @@ enum CLIRunner {
                 appliedSteps.append("已锁定基准静态出口: \(settings.expectedExitIP) (\(settings.expectedExitCountry))")
             }
 
-            switch ConfigStore.toggleClaudeCLIProxyLock(
-                enable: true,
-                host: health.detectedProxyHost,
-                port: health.detectedProxyPort
-            ) {
-            case .success(let msg):
-                appliedSteps.append(msg)
-            case .failure(let err):
-                warnings.append("Claude CLI 代理死绑失败: \(err.localizedDescription)")
+            if isPureTun {
+                appliedSteps.append("纯 TUN 模式无需写死本地端口到 ~/.claude/settings.json，已由 TUN 路由监控与断网锁护航")
+            } else {
+                switch ConfigStore.toggleClaudeCLIProxyLock(
+                    enable: true,
+                    host: health.detectedProxyHost,
+                    port: health.detectedProxyPort
+                ) {
+                case .success(let msg):
+                    appliedSteps.append(msg)
+                case .failure(let err):
+                    warnings.append("Claude CLI 代理死绑失败: \(err.localizedDescription)")
+                }
             }
 
             ConfigStore.save(settings)
         } else {
             let countryDesc = effectiveCountry.isEmpty ? "待连通后锁定当前国家" : "允许国家 [\(effectiveCountry)]"
+            let cliPlan = isPureTun
+                ? "检测到纯 TUN 模式：不改写 ~/.claude/settings.json，由 TUN 路由监控与断网锁护航"
+                : "将死绑 ~/.claude/settings.json 至 \(health.detectedProxyHost):\(health.detectedProxyPort)"
             appliedSteps = [
                 "将开启断网保护（\(resolvedAction.shortLabel)）+ 出口 IP 漂移联动",
-                "将为 Claude 开启：严检显式代理 + 换 IP 自动冻结(锁IP)（\(countryDesc)）",
-                probedIP.isEmpty ? "若代理在线，将锁定当前静态出口 IP 为基准" : "将锁定基准出口 IP: \(probedIP) (\(probedCountry))",
-                "将死绑 ~/.claude/settings.json 至 \(health.detectedProxyHost):\(health.detectedProxyPort)"
+                "将为 Claude 开启：严检虚拟隧道/代理 + 换 IP 自动冻结(锁IP)（\(countryDesc)）",
+                probedIP.isEmpty ? "若通道在线，将锁定当前静态出口 IP 为基准" : "将锁定基准出口 IP: \(probedIP) (\(probedCountry))",
+                cliPlan
             ]
         }
 

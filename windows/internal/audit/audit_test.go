@@ -40,6 +40,43 @@ func TestRunAuditScoring(t *testing.T) {
 	}
 }
 
+func TestRunAuditPureTUNMode(t *testing.T) {
+	settings := config.DefaultSettings()
+	settings.ExpectedExitIP = "203.0.113.10"
+	settings.ExpectedExitCountry = "JP"
+
+	health := models.TunnelHealth{
+		DetectedProxyHost:    "127.0.0.1",
+		DetectedProxyPort:    7897,
+		DetectedProxySource:  "纯 TUN 隧道 · Surflare (Wintun)",
+		ProxyPortOpen:        false,
+		ShadowrocketTunnelUp: true,
+		ShadowrocketIface:    "Wintun",
+		ClaudeSettingsBound:  false,
+	}
+	matched := true
+	probe := &models.ExitProbeResult{
+		TargetName:      "Claude",
+		IP:              "203.0.113.10",
+		Country:         "JP",
+		MatchesExpected: &matched,
+	}
+	webrtc := &models.WebRTCProbeResult{
+		Status: models.WebRTCSafeBlocked,
+		Detail: "公网 UDP STUN 已阻断，无 WebRTC 泄漏",
+	}
+
+	report := RunAuditWithFirewall(settings, health, nil, probe, webrtc, &platform.FirewallInfo{Enabled: true, Detail: "mock firewall enabled"})
+	if report.Score < 85 {
+		t.Fatalf("expected pure-TUN mode score >= 85, got %d (items=%+v)", report.Score, report.Items)
+	}
+	for _, it := range report.Items {
+		if (it.ID == "proxy_port" || it.ID == "cli_bound" || it.ID == "vpn_tun") && !it.Passed {
+			t.Fatalf("expected item %s to pass in pure-TUN mode: %+v", it.ID, it)
+		}
+	}
+}
+
 func TestKillSwitchDryRun(t *testing.T) {
 	settings := config.DefaultSettings()
 	health := models.TunnelHealth{

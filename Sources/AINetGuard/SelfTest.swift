@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum SelfTest {
@@ -13,6 +14,7 @@ enum SelfTest {
         allPassed = runUpdaterTests() && allPassed
         allPassed = runCLIMCPTests() && allPassed
         allPassed = runProxyControllerTests() && allPassed
+        allPassed = runGuardProxyTests() && allPassed
         return allPassed
     }
 
@@ -870,6 +872,278 @@ enum SelfTest {
             && inferredGoogle == "Google"
             && inferredExplicit == "Proxies"
         print("\(ok ? "PASS" : "FAIL") [proxy-controller]: groups=\(groups.count) inferredGoogle=\(inferredGoogle ?? "nil")")
+        return ok
+    }
+
+    static func runGuardProxyTests() -> Bool {
+        // Spin up a minimal POSIX mock upstream HTTP CONNECT echo server on 127.0.0.1:0
+        let mockFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard mockFD >= 0 else {
+            print("FAIL [guard-proxy]: failed creating mock upstream socket")
+            return false
+        }
+        var reuse: Int32 = 1
+        _ = Darwin.setsockopt(mockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        GuardProxyServer.enableNoSigPipe(mockFD)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let boundOK = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(mockFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        } == 0 && Darwin.listen(mockFD, 32) == 0
+        guard boundOK else {
+            _ = Darwin.close(mockFD)
+            print("FAIL [guard-proxy]: failed binding mock upstream")
+            return false
+        }
+
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(mockFD, sockPtr, &addrLen)
+            }
+        }
+        let upPort = Int(UInt16(bigEndian: boundAddr.sin_port))
+
+        final class MockGateState: @unchecked Sendable {
+            private let lock = NSLock()
+            var upstreamConnects = 0
+            var probeIP = "203.0.113.42"
+            var probeCalls = 0
+            var blockEvents = 0
+
+            func incUpstream() { lock.lock(); upstreamConnects += 1; lock.unlock() }
+            func incBlock() { lock.lock(); blockEvents += 1; lock.unlock() }
+            func nextProbeIP() -> String {
+                lock.lock()
+                defer { lock.unlock() }
+                probeCalls += 1
+                return probeIP
+            }
+            func setProbeIP(_ ip: String) { lock.lock(); probeIP = ip; lock.unlock() }
+            func snapshot() -> (connects: Int, probes: Int, blocks: Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (upstreamConnects, probeCalls, blockEvents)
+            }
+        }
+
+        let state = MockGateState()
+        let mockClosed = CloseableFD(mockFD)
+        let q = DispatchQueue(label: "ai.netguard.selftest.mockupstream", attributes: .concurrent)
+        q.async {
+            while true {
+                let lfd = mockClosed.rawFD
+                if lfd < 0 { break }
+                var cAddr = sockaddr_storage()
+                var cLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let cfd = withUnsafeMutablePointer(to: &cAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sPtr in
+                        Darwin.accept(lfd, sPtr, &cLen)
+                    }
+                }
+                if cfd < 0 { break }
+                let client = CloseableFD(cfd)
+                q.async {
+                    defer { client.closeIfOpen() }
+                    var hdrBuf = [UInt8](repeating: 0, count: 2048)
+                    let n = hdrBuf.withUnsafeMutableBytes { p -> Int in
+                        guard let base = p.baseAddress else { return -1 }
+                        return Darwin.recv(client.rawFD, base, p.count, 0)
+                    }
+                    guard n > 0 else { return }
+                    state.incUpstream()
+                    let okResp = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
+                    _ = okResp.withUnsafeBytes { p in
+                        Darwin.send(client.rawFD, p.baseAddress, okResp.count, 0)
+                    }
+                    var echoBuf = [UInt8](repeating: 0, count: 2048)
+                    while true {
+                        let rn = echoBuf.withUnsafeMutableBytes { p -> Int in
+                            guard let base = p.baseAddress else { return -1 }
+                            return Darwin.recv(client.rawFD, base, p.count, 0)
+                        }
+                        if rn <= 0 { break }
+                        _ = Darwin.send(client.rawFD, &echoBuf, rn, 0)
+                    }
+                }
+            }
+        }
+        defer { mockClosed.closeIfOpen() }
+
+        let server = GuardProxyServer(
+            probeHandler: { _, _ in
+                let ipNow = state.nextProbeIP()
+                return ExitProbeResult(
+                    targetName: "Mock",
+                    ip: ipNow,
+                    country: "JP",
+                    colo: "NRT",
+                    latencyMs: 50,
+                    error: nil,
+                    checkedAt: Date(),
+                    matchesExpected: true
+                )
+            },
+            blockHandler: { _ in
+                state.incBlock()
+            }
+        )
+
+        guard let gatePort = try? server.start(port: 0) else {
+            print("FAIL [guard-proxy]: failed starting GuardProxyServer on port 0")
+            return false
+        }
+        defer { server.stop() }
+
+        server.updateConfig(GuardProxyConfig(
+            listenPort: gatePort,
+            upstreamHost: "127.0.0.1",
+            upstreamPort: upPort,
+            upstreamOpen: true,
+            expectedCountries: "JP",
+            expectedIPPrefix: "",
+            expectedExitIP: "203.0.113.42",
+            baselineExitIP: "203.0.113.42",
+            enforceIPDrift: true,
+            killSwitchPausedUntil: nil,
+            cacheTTLSeconds: 5.0
+        ))
+
+        func connectGate(target: String, extraHeader: String = "") -> (fd: CloseableFD, status: Int, headerText: String)? {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
+            let wrapper = CloseableFD(fd)
+            var a = sockaddr_in()
+            a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            a.sin_family = sa_family_t(AF_INET)
+            a.sin_port = in_port_t(UInt16(gatePort).bigEndian)
+            a.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let res = withUnsafePointer(to: &a) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sPtr in
+                    Darwin.connect(fd, sPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard res == 0 else { return nil }
+            let req = "CONNECT \(target) HTTP/1.1\r\nHost: \(target)\r\n\(extraHeader)\r\n"
+            let data = Data(req.utf8)
+            _ = data.withUnsafeBytes { p in
+                Darwin.send(fd, p.baseAddress, data.count, 0)
+            }
+            var rBuf = [UInt8](repeating: 0, count: 4096)
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard Darwin.poll(&pfd, 1, 2500) > 0 else { return nil }
+            let rn = rBuf.withUnsafeMutableBytes { p -> Int in
+                guard let base = p.baseAddress else { return -1 }
+                return Darwin.recv(fd, base, p.count, 0)
+            }
+            guard rn > 0 else { return nil }
+            let txt = String(decoding: rBuf[..<rn], as: UTF8.self)
+            let code = Int(txt.split(separator: "\r\n").first?.split(separator: " ").dropFirst().first ?? "0") ?? 0
+            return (wrapper, code, txt)
+        }
+
+        // 1. Live drill (must return 503 with 0 upstream connects)
+        let drill = server.runDrill()
+        let connectsAfterDrill = state.snapshot().connects
+
+        // 2. Allow protected domain + verify echo + cache hit
+        var allowAndEchoOk = false
+        var activeTunnelToTestKill: CloseableFD? = nil
+        if let conn1 = connectGate(target: "api.anthropic.com:443"), conn1.status == 200 {
+            let hello = Data("hello".utf8)
+            _ = hello.withUnsafeBytes { p in Darwin.send(conn1.fd.rawFD, p.baseAddress, hello.count, 0) }
+            var eBuf = [UInt8](repeating: 0, count: 16)
+            var pfd = pollfd(fd: conn1.fd.rawFD, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&pfd, 1, 1500) > 0 {
+                let en = eBuf.withUnsafeMutableBytes { p -> Int in Darwin.recv(conn1.fd.rawFD, p.baseAddress!, p.count, 0) }
+                if en == 5 && String(decoding: eBuf[..<en], as: UTF8.self) == "hello" {
+                    allowAndEchoOk = true
+                }
+            }
+            activeTunnelToTestKill = conn1.fd
+        }
+
+        if let conn2 = connectGate(target: "claude.ai:443"), conn2.status == 200 {
+            conn2.fd.closeIfOpen()
+        } else {
+            allowAndEchoOk = false
+        }
+
+        let snapBeforeDrift = state.snapshot()
+        let probesBeforeDrift = snapBeforeDrift.probes
+        let connectsBeforeDrift = snapBeforeDrift.connects
+
+        // 3. Simulate IP drift + invalidate cache -> next CONNECT must fail 503 with 0 new upstream connects, and active tunnel must be severed
+        state.setProbeIP("203.0.113.99")
+        server.invalidateCache(reason: "node switch")
+
+        var driftBlockedOk = false
+        if let connBlocked = connectGate(target: "api.anthropic.com:443") {
+            driftBlockedOk = connBlocked.status == 503 && connBlocked.headerText.lowercased().contains("x-ainetguard-blocked")
+            connBlocked.fd.closeIfOpen()
+        }
+
+        let snapAfterDrift = state.snapshot()
+        let connectsAfterDrift = snapAfterDrift.connects
+        let firedBlocks = snapAfterDrift.blocks
+
+        // Active protected tunnel should be severed cleanly
+        var activeSeveredOk = false
+        if let oldFD = activeTunnelToTestKill {
+            var pfd = pollfd(fd: oldFD.rawFD, events: Int16(POLLIN), revents: 0)
+            let pRes = Darwin.poll(&pfd, 1, 800)
+            if pRes > 0 {
+                var b = [UInt8](repeating: 0, count: 8)
+                let rn = Darwin.recv(oldFD.rawFD, &b, b.count, 0)
+                activeSeveredOk = (rn <= 0)
+            }
+            oldFD.closeIfOpen()
+        }
+
+        // 4. Non-protected host still passes
+        var nonProtectedOk = false
+        if let other = connectGate(target: "example.com:443") {
+            nonProtectedOk = other.status == 200
+            other.fd.closeIfOpen()
+        }
+
+        // 5. Pure-TUN audit test (no local proxy port open, full-tunnel TUN active)
+        var tunSettings = ConfigStore.defaultSettings()
+        tunSettings.expectedExitIP = "203.0.113.42"
+        tunSettings.expectedExitCountry = "JP"
+        var tunHealth = TunnelHealth()
+        tunHealth.proxyPortOpen = false
+        tunHealth.shadowrocketTunnelUp = true
+        tunHealth.shadowrocketInterface = "utun7"
+        tunHealth.detectedProxySource = "纯 TUN 隧道 · utun7"
+        let tunProbe = ExitProbeResult(targetName: "Claude", ip: "203.0.113.42", country: "JP", colo: "NRT", latencyMs: 80, error: nil, checkedAt: Date(), matchesExpected: true)
+        let tunAudit = HealthAuditEngine.runAudit(settings: tunSettings, tunnelHealth: tunHealth, snapshots: [], claudeProbe: tunProbe, webRTCProbe: nil)
+        let pureTunAuditOk = (tunAudit.items.first(where: { $0.id == "proxy_port" })?.passed ?? false)
+            && (tunAudit.items.first(where: { $0.id == "cli_bound" })?.passed ?? false)
+            && (tunAudit.items.first(where: { $0.id == "vpn_tun" })?.passed ?? false)
+
+        let st = server.status()
+        let ok = drill.passed
+            && connectsAfterDrill == 0
+            && allowAndEchoOk
+            && probesBeforeDrift == 1
+            && driftBlockedOk
+            && connectsAfterDrift == connectsBeforeDrift
+            && activeSeveredOk
+            && nonProtectedOk
+            && pureTunAuditOk
+            && firedBlocks >= 1
+            && st.blockedCount >= 1
+            && st.killedTunnelsCount >= 1
+        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk)")
         return ok
     }
 

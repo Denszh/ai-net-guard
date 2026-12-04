@@ -57,6 +57,8 @@ struct OverviewTabView: View {
 
                 unifiedOverviewCard
 
+                guardProxyCard
+
                 if shouldShowClaudeOnboarding {
                     claudeOnboardingCard
                 }
@@ -182,20 +184,23 @@ struct OverviewTabView: View {
             return true
         }
         guard !dismissedClaudeOnboarding else { return false }
+        let h = engine.tunnelHealth
+        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
         let claudeApp = engine.settings.monitoredApps.first(where: { $0.id == "claude" })
         let claudeLocked = claudeApp?.freezeOnExitIPChange ?? false
         return !engine.settings.killSwitchEnabled
             || engine.settings.expectedExitIP.isEmpty
-            || !engine.tunnelHealth.claudeSettingsBound
+            || (!h.claudeSettingsBound && !isPureTun)
             || !claudeLocked
     }
 
     private var claudeOnboardingCard: some View {
         let h = engine.tunnelHealth
         let s = engine.settings
-        let step1Done = h.proxyPortOpen && (h.shadowrocketTunnelUp || h.aTrustTunnelUp || h.tailscaleTunnelUp)
+        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
+        let step1Done = (h.proxyPortOpen && (h.shadowrocketTunnelUp || h.aTrustTunnelUp || h.tailscaleTunnelUp)) || isPureTun
         let claudeLocked = s.monitoredApps.first(where: { $0.id == "claude" })?.freezeOnExitIPChange ?? false
-        let step2Done = s.killSwitchEnabled && !s.expectedExitIP.isEmpty && h.claudeSettingsBound && claudeLocked
+        let step2Done = s.killSwitchEnabled && !s.expectedExitIP.isEmpty && (h.claudeSettingsBound || isPureTun) && claudeLocked
         let score = engine.healthReport?.score ?? 0
         let hasLeak = engine.snapshots.contains(where: \.hasDirectLeak) || engine.snapshots.contains(where: \.hasWebRTCLeak)
         let step3Done = (engine.healthReport != nil) && score >= 85 && !hasLeak
@@ -228,14 +233,14 @@ struct OverviewTabView: View {
                     done: step1Done,
                     title: "1. 代理与 TUN 隧道",
                     detail: step1Done
-                        ? "\(h.detectedProxySource) + 虚拟隧道已就绪"
-                        : (h.proxyPortOpen ? "代理在线但未开 TUN，建议在客户端开启增强/TUN 模式" : "请先打开代理软件与系统代理")
+                        ? (isPureTun ? "纯 TUN 虚拟隧道（\(h.shadowrocketInterface ?? "utun")）已接管全网流量" : "\(h.detectedProxySource) + 虚拟隧道已就绪")
+                        : (h.proxyPortOpen ? "代理在线但未开 TUN，建议在客户端开启增强/TUN 模式" : "请先打开代理软件（支持本地端口或纯 TUN 虚拟网卡）")
                 )
                 onboardingStepRow(
                     done: step2Done,
                     title: "2. 锁定静态出口 & 防封",
                     detail: step2Done
-                        ? "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 断网锁 + CLI"
+                        ? (isPureTun ? "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 纯 TUN 断网锁" : "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 断网锁 + CLI")
                         : "确认已切到目标节点后，点下方「一键配置 Claude 防封」"
                 )
                 HStack(spacing: 5) {
@@ -368,7 +373,7 @@ struct OverviewTabView: View {
                 || isMatch == false {
                 return palette.danger
             }
-            if engine.isKillSwitchPaused || !engine.tunnelHealth.proxyPortOpen {
+            if engine.isKillSwitchPaused || (!engine.tunnelHealth.proxyPortOpen && !engine.tunnelHealth.shadowrocketTunnelUp) {
                 return palette.warning
             }
             return nil
@@ -460,6 +465,104 @@ struct OverviewTabView: View {
         .liquidGlassCard(
             accent: overviewAlertColor,
             tint: overviewAlertColor.map { $0.opacity(0.08) },
+            cornerRadius: 12
+        )
+    }
+
+    private var guardProxyCard: some View {
+        let gp = engine.guardProxyStatus
+        let s = engine.settings
+        let h = engine.tunnelHealth
+        let port = gp.listenPort > 0 ? gp.listenPort : s.guardProxyPort
+        let up = gp.upstreamAddr.isEmpty ? "\(h.detectedProxyHost):\(h.detectedProxyPort)" : gp.upstreamAddr
+
+        return VStack(alignment: .leading, spacing: 6.5) {
+            HStack(spacing: 6) {
+                Image(systemName: gp.running ? "checkmark.shield.fill" : "shield")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(gp.running ? palette.safe : palette.textSecondary)
+
+                Text("安全闸门代理")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+
+                StatusBadge(
+                    text: gp.running ? "127.0.0.1:\(port) → \(up)" : (gp.lastError.isEmpty ? ((!h.proxyPortOpen && h.shadowrocketTunnelUp) ? "纯 TUN 无需闸门" : "未开启") : "启动失败"),
+                    color: gp.running ? palette.safe : (gp.lastError.isEmpty ? palette.textMuted : palette.danger)
+                )
+
+                StatusBadge(
+                    text: h.claudeBoundToGuardProxy ? "Claude 已接入" : (h.claudeSettingsBound ? "CLI 仅直连上游" : "CLI 未绑定"),
+                    color: h.claudeBoundToGuardProxy ? palette.safe : (h.claudeSettingsBound ? palette.warning : palette.textMuted)
+                )
+
+                Spacer(minLength: 4)
+
+                Toggle("", isOn: Binding(
+                    get: { engine.settings.guardProxyEnabled },
+                    set: { val in
+                        engine.setGuardProxyEnabled(val)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                Button(h.claudeBoundToGuardProxy ? "切回直连上游" : "将 Claude 接入闸门") {
+                    _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(h.claudeBoundToGuardProxy ? palette.tunnel : palette.safe)
+                .controlSize(.mini)
+
+                Button("演练跳 IP 拦截") {
+                    Task { _ = await engine.runGuardProxyDrill() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Toggle("退出宁断不漏", isOn: Binding(
+                    get: { engine.settings.guardProxyFailClosedOnQuit },
+                    set: { val in
+                        engine.setGuardProxyFailClosedOnQuit(val)
+                    }
+                ))
+                .font(.system(size: 10))
+                .foregroundStyle(palette.textSecondary)
+                .toggleStyle(.checkbox)
+                .controlSize(.mini)
+                .help("开启后，退出 AI NetGuard 不会把 ~/.claude/settings.json 改回上游端口，避免在无监护状态下外泄")
+
+                Spacer(minLength: 2)
+            }
+
+            let verDesc = gp.lastVerifiedIP.isEmpty
+                ? "待首次连接核验"
+                : "\(gp.lastVerifiedCountry.isEmpty ? "?" : gp.lastVerifiedCountry) \(gp.lastVerifiedIP)"
+            let blockDesc = gp.lastBlockReason.isEmpty ? "" : " · 最近拦截: \(gp.lastBlockHost) (\(gp.lastBlockReason))"
+            Text("放行 \(gp.allowedCount) · 事前拦截 \(gp.blockedCount) (0字节外泄) · 切断旧通道 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 最近核验: \(verDesc)\(blockDesc)")
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(2)
+
+            if let drill = engine.guardDrillResult {
+                Text("\(drill.passed ? "✅" : "⚠") \(drill.detail) (\(drill.latencyMs)ms)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(drill.passed ? palette.safe : palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let bindMsg = engine.claudeGateBindFeedback {
+                Text(bindMsg)
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.tunnel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .liquidGlassCard(
+            accent: gp.running ? palette.safe : nil,
+            tint: gp.running ? palette.safe.opacity(0.05) : nil,
             cornerRadius: 12
         )
     }

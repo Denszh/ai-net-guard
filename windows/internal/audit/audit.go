@@ -34,15 +34,24 @@ func RunAuditWithFirewall(
 ) models.HealthAuditReport {
 	var items []models.HealthCheckItem
 
-	// 1. Local proxy port online (+15)
-	proxyPass := health.ProxyPortOpen
+	// 1. Local proxy port or pure-TUN channel online (+15)
+	isPureTun := !health.ProxyPortOpen && health.ShadowrocketTunnelUp
+	proxyPass := health.ProxyPortOpen || health.ShadowrocketTunnelUp
+	proxyTitle := "本地代理端口监听"
 	proxyDetail := fmt.Sprintf("未检测到活跃本地代理端口 %d", health.DetectedProxyPort)
 	var proxyGuidance, proxyFix, proxySec string
 	var proxyAct, proxySecAct models.HealthFixAction
-	if proxyPass {
+	if health.ProxyPortOpen {
 		proxyDetail = fmt.Sprintf("%s (%s:%d) 在线", health.DetectedProxySource, health.DetectedProxyHost, health.DetectedProxyPort)
+	} else if isPureTun {
+		iface := health.ShadowrocketIface
+		if iface == "" {
+			iface = "TUN"
+		}
+		proxyTitle = "代理端口 / 纯 TUN 隧道"
+		proxyDetail = fmt.Sprintf("纯 TUN 虚拟隧道模式（%s 已接管全网流量，无需本地代理端口）", iface)
 	} else {
-		proxyGuidance = "① 启动代理软件（Clash Verge / FlClash / v2rayN / Hiddify）并开启混合代理端口 ② 点击「前往代理设置」核对端口或开启自动识别。"
+		proxyGuidance = "① 启动代理或 VPN 客户端（Clash Verge / v2rayN / Surflare 等），开启系统代理端口或 TUN 虚拟网卡 ② 点击「前往代理设置」核对。"
 		proxyFix = "前往代理设置"
 		proxyAct = models.FixOpenProxySettings
 		proxySec = "系统代理"
@@ -50,7 +59,7 @@ func RunAuditWithFirewall(
 	}
 	items = append(items, models.HealthCheckItem{
 		ID:              "proxy_port",
-		Title:           "本地代理端口监听",
+		Title:           proxyTitle,
 		Detail:          proxyDetail,
 		Guidance:        proxyGuidance,
 		Points:          boolPts(proxyPass, 15),
@@ -275,10 +284,20 @@ func RunAuditWithFirewall(
 
 	// 6. Claude Code CLI bound to local proxy (+15)
 	cliBound := health.ClaudeSettingsBound
+	cliPass := cliBound || isPureTun
 	cliDetail := fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑 %s:%d`, health.DetectedProxyHost, health.DetectedProxyPort)
+	if health.ClaudeBoundToGuardProxy {
+		gPort := settings.GuardProxyPort
+		if gPort <= 0 {
+			gPort = 18999
+		}
+		cliDetail = fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑安全闸门 127.0.0.1:%d → %s:%d（事前 0 漏网）`, gPort, health.DetectedProxyHost, health.DetectedProxyPort)
+	} else if !cliBound && isPureTun {
+		cliDetail = "纯 TUN 模式下终端 CLI 经虚拟网卡接管，无需手动绑定端口（如需事前 0 漏网闸门，需使用提供本地代理端口的客户端）"
+	}
 	var cliGuidance, cliFix, cliSec string
 	var cliAct, cliSecAct models.HealthFixAction
-	if !cliBound {
+	if !cliPass {
 		cliDetail = `~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连`
 		cliGuidance = "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止代理断开时终端 CLI 裸连。"
 		cliFix = "一键死绑 CLI"
@@ -291,9 +310,9 @@ func RunAuditWithFirewall(
 		Title:           "Claude CLI 代理死绑防漏",
 		Detail:          cliDetail,
 		Guidance:        cliGuidance,
-		Points:          boolPts(cliBound, 15),
+		Points:          boolPts(cliPass, 15),
 		MaxPoints:       15,
-		Passed:          cliBound,
+		Passed:          cliPass,
 		FixTitle:        cliFix,
 		FixAction:       cliAct,
 		SecondaryTitle:  cliSec,

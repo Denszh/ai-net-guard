@@ -11,15 +11,24 @@ enum HealthAuditEngine {
     ) -> HealthAuditReport {
         var items: [HealthCheckItem] = []
 
-        // 1. Local proxy port online (+15)
-        let proxyPass = tunnelHealth.proxyPortOpen
+        // 1. Local proxy port or pure-TUN channel online (+15)
+        let isPureTun = !tunnelHealth.proxyPortOpen && tunnelHealth.shadowrocketTunnelUp
+        let proxyPass = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
+        let proxyTitle = isPureTun ? "代理端口 / 纯 TUN 隧道" : "本地代理端口监听"
+        let proxyDetail: String
+        if tunnelHealth.proxyPortOpen {
+            proxyDetail = "\(tunnelHealth.detectedProxySource) (\(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)) 在线"
+        } else if isPureTun {
+            let iface = tunnelHealth.shadowrocketInterface ?? "utun"
+            proxyDetail = "纯 TUN 虚拟隧道模式（\(iface) 已接管全网流量，无需本地代理端口）"
+        } else {
+            proxyDetail = "未检测到活跃本地代理端口 \(tunnelHealth.detectedProxyPort)"
+        }
         items.append(HealthCheckItem(
             id: "proxy_port",
-            title: "本地代理端口监听",
-            detail: proxyPass
-                ? "\(tunnelHealth.detectedProxySource) (\(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)) 在线"
-                : "未检测到活跃本地代理端口 \(tunnelHealth.detectedProxyPort)",
-            guidance: proxyPass ? nil : "① 启动代理软件并开启本地/混合代理端口 ② 点击「前往代理设置」核对端口或开启自动识别。",
+            title: proxyTitle,
+            detail: proxyDetail,
+            guidance: proxyPass ? nil : "① 启动代理或 VPN 客户端（Shadowrocket / Clash / Surflare 等），开启系统代理端口或 TUN 虚拟网卡 ② 点击「前往代理设置」核对。",
             points: proxyPass ? 15 : 0,
             maxPoints: 15,
             passed: proxyPass,
@@ -153,20 +162,30 @@ enum HealthAuditEngine {
 
         // 5. Claude Code CLI bound to local proxy (+15)
         let cliBound = tunnelHealth.claudeSettingsBound
+        let cliPass = cliBound || isPureTun
+        let cliDetail: String
+        if !cliPass {
+            cliDetail = "~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连"
+        } else if tunnelHealth.claudeBoundToGuardProxy {
+            let gPort = settings.guardProxyPort > 0 ? settings.guardProxyPort : 18999
+            cliDetail = "~/.claude/settings.json 已死绑安全闸门 127.0.0.1:\(gPort) → \(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)（事前 0 漏网）"
+        } else if !cliBound && isPureTun {
+            cliDetail = "纯 TUN 模式下终端 CLI 经虚拟网卡接管，无需手动绑定端口（如需事前 0 漏网闸门，需使用提供本地代理端口的客户端）"
+        } else {
+            cliDetail = "~/.claude/settings.json 已死绑 127.0.0.1:\(tunnelHealth.detectedProxyPort)"
+        }
         items.append(HealthCheckItem(
             id: "cli_bound",
             title: "Claude CLI 代理死绑防漏",
-            detail: cliBound
-                ? "~/.claude/settings.json 已死绑 127.0.0.1:\(tunnelHealth.detectedProxyPort)"
-                : "~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连",
-            guidance: cliBound ? nil : "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止 VPN 断开时终端 CLI 裸连。",
-            points: cliBound ? 15 : 0,
+            detail: cliDetail,
+            guidance: cliPass ? nil : "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止 VPN 断开时终端 CLI 裸连。",
+            points: cliPass ? 15 : 0,
             maxPoints: 15,
-            passed: cliBound,
-            fixTitle: cliBound ? nil : "一键死绑 CLI",
-            fixAction: cliBound ? nil : .bindClaudeCLI,
-            secondaryTitle: cliBound ? nil : "断网设置",
-            secondaryAction: cliBound ? nil : .openKillSwitchSettings
+            passed: cliPass,
+            fixTitle: cliPass ? nil : "一键死绑 CLI",
+            fixAction: cliPass ? nil : .bindClaudeCLI,
+            secondaryTitle: cliPass ? nil : "断网设置",
+            secondaryAction: cliPass ? nil : .openKillSwitchSettings
         ))
 
         // 6. macOS Application Firewall (+10)

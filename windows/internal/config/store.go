@@ -182,11 +182,15 @@ func DefaultSettings() models.AppSettings {
 		KillSwitchOnExitIPDrift:  true,
 		ExitProbeIntervalSeconds: 15.0,
 		ThemeMode:                "darkGlass",
-		SettingsLayout:           "sidebar",
-		GlassTint:                0.45,
-		AutoCheckUpdates:         true,
-		ReceiveBetaUpdates:       false,
-		MonitoredApps:            DefaultApps(),
+		SettingsLayout:             "sidebar",
+		GlassTint:                  0.45,
+		AutoCheckUpdates:           true,
+		ReceiveBetaUpdates:         false,
+		GuardProxyEnabled:          false,
+		GuardProxyPort:             18999,
+		GuardProxyCacheTTLSeconds:  3.0,
+		GuardProxyFailClosedOnQuit: true,
+		MonitoredApps:              DefaultApps(),
 	}
 }
 
@@ -247,6 +251,14 @@ func Load() models.AppSettings {
 	}
 	if settings.KillSwitchAction == "" {
 		settings.KillSwitchAction = models.KillSwitchFreeze
+		migrated = true
+	}
+	if settings.GuardProxyPort < 1024 || settings.GuardProxyPort > 65535 {
+		settings.GuardProxyPort = 18999
+		migrated = true
+	}
+	if settings.GuardProxyCacheTTLSeconds <= 0 {
+		settings.GuardProxyCacheTTLSeconds = 3.0
 		migrated = true
 	}
 	if migrated {

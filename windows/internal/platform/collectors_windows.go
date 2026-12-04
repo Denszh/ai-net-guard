@@ -661,10 +661,18 @@ func CollectTunnels(health *models.TunnelHealth) {
 			strings.Contains(descr, "mihomo") ||
 			strings.Contains(descr, "flclash") ||
 			strings.Contains(descr, "sing-box") ||
+			strings.Contains(descr, "singbox") ||
+			strings.Contains(descr, "hiddify") ||
 			strings.Contains(descr, "nekobox") ||
 			strings.Contains(descr, "v2ray") ||
 			strings.Contains(descr, "wireguard") ||
 			strings.Contains(descr, "tailscale") ||
+			strings.Contains(descr, "surflare") ||
+			strings.Contains(descr, "surfshark") ||
+			strings.Contains(descr, "mullvad") ||
+			strings.Contains(descr, "nord") ||
+			strings.Contains(descr, "expressvpn") ||
+			strings.Contains(descr, "vpn") ||
 			strings.Contains(descr, "meta") ||
 			ifTypeByIndex[uint32(iface.Index)] == 131 // IF_TYPE_TUNNEL
 
@@ -1055,6 +1063,7 @@ func ResolveProxyAppPath(name string) (string, bool) {
 		"Hiddify":       {"Hiddify\\Hiddify.exe"},
 		"NekoBox":       {"nekoray\\nekobox.exe", "NekoBox\\nekobox.exe"},
 		"sing-box":      {"sing-box\\sing-box.exe"},
+		"Surflare":      {"Surflare\\Surflare.exe"},
 	}
 	rels := candidatesByKey[name]
 	var roots []string
@@ -1085,7 +1094,7 @@ func DetectedAnyProxyApp() (name string, path string, ok bool) {
 	}); found {
 		return name, p, true
 	}
-	keys := []string{"Clash Verge", "Clash Nyanpasu", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box"}
+	keys := []string{"Clash Verge", "Clash Nyanpasu", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box", "Surflare"}
 	for _, k := range keys {
 		if p, found := ResolveProxyAppPath(k); found {
 			return k, p, true

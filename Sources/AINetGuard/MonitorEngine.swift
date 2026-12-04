@@ -34,6 +34,9 @@ final class MonitorEngine: ObservableObject {
     @Published var isGuardEscorting: Bool = false
     @Published var networkGuardNotice: String? = nil
     @Published var webRTCProbe: WebRTCProbeResult? = nil
+    @Published var guardProxyStatus: GuardProxyStatus = .idle
+    @Published var guardDrillResult: GuardProxyDrillResult? = nil
+    @Published var claudeGateBindFeedback: String? = nil
 
     private var prevPidBytes: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
     private var prevSampleTime: Date?
@@ -46,6 +49,9 @@ final class MonitorEngine: ObservableObject {
     private var lastKnownConfigModDate: Date?
     private var lastStableExitIPByApp: [String: String] = [:]
     private var lastObservedGlobalExitIP: String?
+    private var lastControllerNowByGroup: [String: String] = [:]
+    private var runningGuardPort: Int = 0
+    private let guardProxyServer = GuardProxyServer()
     private var pathMonitor: NWPathMonitor?
     private var pathDebounceTask: Task<Void, Never>?
     private var hasHandledInitialPath: Bool = false
@@ -56,11 +62,17 @@ final class MonitorEngine: ObservableObject {
     private var fastTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
     private var spinTask: Task<Void, Never>?
+    private var guardNodeWatchTask: Task<Void, Never>?
 
     init(startLoops: Bool = true) {
         self.settings = ConfigStore.load()
         self.lastKnownConfigModDate = ConfigStore.configModificationDate()
         MonitorEngine.activeShared = self
+        self.guardProxyServer.setBlockHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleGuardProxyBlock(event)
+            }
+        }
         if startLoops {
             requestNotificationPermissionIfNeeded()
             startMonitoring()
@@ -91,6 +103,7 @@ final class MonitorEngine: ObservableObject {
 
     func startMonitoring() {
         stopMonitoring()
+        syncGuardProxy()
 
         fastTask = Task { [weak self] in
             while let self, !Task.isCancelled {
@@ -105,6 +118,16 @@ final class MonitorEngine: ObservableObject {
                 await self.runSlowDiagnostics()
                 let delay = max(5.0, self.settings.exitProbeIntervalSeconds)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+
+        guardNodeWatchTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if Task.isCancelled { break }
+                if self.guardProxyStatus.running {
+                    await self.pollControllerNodeChangeForGuardProxy()
+                }
             }
         }
 
@@ -145,6 +168,7 @@ final class MonitorEngine: ObservableObject {
         fastTask?.cancel()
         slowTask?.cancel()
         spinTask?.cancel()
+        guardNodeWatchTask?.cancel()
         pathDebounceTask?.cancel()
         wakeEscortTask?.cancel()
         pauseCountdownTask?.cancel()
@@ -156,6 +180,7 @@ final class MonitorEngine: ObservableObject {
         fastTask = nil
         slowTask = nil
         spinTask = nil
+        guardNodeWatchTask = nil
         pathDebounceTask = nil
         wakeEscortTask = nil
         pauseCountdownTask = nil
@@ -178,6 +203,10 @@ final class MonitorEngine: ObservableObject {
             old.killSwitchOnExitIPDrift == newSettings.killSwitchOnExitIPDrift &&
             old.autoCheckUpdates == newSettings.autoCheckUpdates &&
             old.receiveBetaUpdates == newSettings.receiveBetaUpdates &&
+            old.guardProxyEnabled == newSettings.guardProxyEnabled &&
+            old.guardProxyPort == newSettings.guardProxyPort &&
+            old.guardProxyCacheTTLSeconds == newSettings.guardProxyCacheTTLSeconds &&
+            old.guardProxyFailClosedOnQuit == newSettings.guardProxyFailClosedOnQuit &&
             old.monitoredApps == newSettings.monitoredApps
 
         let intervalChanged = newSettings.refreshIntervalSeconds != old.refreshIntervalSeconds
@@ -188,12 +217,16 @@ final class MonitorEngine: ObservableObject {
             || newSettings.expectedExitIP != old.expectedExitIP
             || newSettings.expectedExitCountry != old.expectedExitCountry
             || newSettings.killSwitchOnExitIPDrift != old.killSwitchOnExitIPDrift
+            || newSettings.guardProxyEnabled != old.guardProxyEnabled
+            || newSettings.guardProxyPort != old.guardProxyPort
+            || newSettings.guardProxyCacheTTLSeconds != old.guardProxyCacheTTLSeconds
             || newSettings.monitoredApps != old.monitoredApps
         let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
 
         settings = newSettings
         ConfigStore.save(newSettings)
         lastKnownConfigModDate = ConfigStore.configModificationDate()
+        syncGuardProxy()
 
         if modeChanged {
             syncGlobeSpinner()
@@ -277,11 +310,12 @@ final class MonitorEngine: ObservableObject {
 
         let (health, pidToAppId, _, connectionsByApp, nettopBytes, customPortStatus) = collected
 
-        let proxyTransitionedUp = !wasProxyOpen && health.proxyPortOpen
+        let hasChannel = health.proxyPortOpen || health.shadowrocketTunnelUp
+        let proxyTransitionedUp = !wasProxyOpen && hasChannel
         if proxyTransitionedUp {
             lastProxyReconnectAt = sampleTime
         }
-        wasProxyOpen = health.proxyPortOpen
+        wasProxyOpen = hasChannel
         tunnelHealth = health
 
         let dt = prevSampleTime.map { max(0.5, sampleTime.timeIntervalSince($0)) } ?? currentSettings.refreshIntervalSeconds
@@ -399,13 +433,14 @@ final class MonitorEngine: ObservableObject {
             }
             historyByApp[appConfig.id] = hist
             let hasTunnelOnlyWarning = appConfig.requireExplicitProxy
+                && health.proxyPortOpen
                 && !hasDirectLeak
                 && nonIPC.contains(where: { $0.routeKind == .shadowrocketTUN })
 
             let appResolvedProxy = appConfig.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
             let appPortOpen: Bool = appConfig.hasCustomProxy
                 ? (customPortStatus["\(appResolvedProxy.host):\(appResolvedProxy.port)"] ?? false)
-                : health.proxyPortOpen
+                : hasChannel
 
             let appProbe = exitProbesByApp[appConfig.id] ?? (appConfig.id == "claude" ? claudeProbe : generalProbe)
             let geoViolation = (appPortOpen && appConfig.probeReflectsAppExit)
@@ -624,6 +659,7 @@ final class MonitorEngine: ObservableObject {
             }
             Task { await runSlowDiagnostics() }
         }
+        syncGuardProxy()
     }
 
     func runSlowDiagnostics() async {
@@ -724,19 +760,23 @@ final class MonitorEngine: ObservableObject {
 
         let h = tunnelHealth
         let current = settings
+        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
+        let hasChannel = h.proxyPortOpen || h.shadowrocketTunnelUp
         let probeData = await Task.detached(priority: .userInitiated) { () -> (ExitProbeResult?, ExitIPQuality?) in
-            guard h.proxyPortOpen else { return (nil, nil) }
+            guard hasChannel else { return (nil, nil) }
+            let pHost = isPureTun ? "" : h.detectedProxyHost
+            let pPort = isPureTun ? 0 : h.detectedProxyPort
             let probe = SystemCollectors.probeExitIP(
                 targetName: "Claude",
                 url: "https://claude.ai/cdn-cgi/trace",
-                proxyHost: h.detectedProxyHost,
-                proxyPort: h.detectedProxyPort,
+                proxyHost: pHost,
+                proxyPort: pPort,
                 expectedIP: current.expectedExitIP,
                 expectedCountry: current.expectedExitCountry
             )
             let quality = SystemCollectors.probeExitIPQuality(
-                proxyHost: h.detectedProxyHost,
-                proxyPort: h.detectedProxyPort
+                proxyHost: pHost,
+                proxyPort: pPort
             )
             return (probe, quality)
         }.value
@@ -784,23 +824,26 @@ final class MonitorEngine: ObservableObject {
             updated.expectedExitCountry = probedCountry
         }
 
-        _ = ConfigStore.toggleClaudeCLIProxyLock(
-            enable: true,
-            host: h.detectedProxyHost,
-            port: h.detectedProxyPort
-        )
+        if !isPureTun {
+            _ = ConfigStore.toggleClaudeCLIProxyLock(
+                enable: true,
+                host: h.detectedProxyHost,
+                port: h.detectedProxyPort
+            )
+        }
         updateSettings(updated)
         await refreshSample()
         await runExitProbes()
         await runHealthAudit()
 
+        let modeDesc = isPureTun ? "锁IP+断网锁+纯TUN监控" : "锁IP+断网锁+CLI死绑"
         if let q = quality, q.isHostingDatacenter {
-            claudeSetupFeedback = "✓ 已启用 Claude 防封保护（锁IP+断网锁+CLI死绑），但当前出口 \(q.ip) 疑似机房 IP（\(q.isp)），建议切换静态住宅/ISP 节点后点顶部「更新」锁定。"
+            claudeSetupFeedback = "✓ 已启用 Claude 防封保护（\(modeDesc)），但当前出口 \(q.ip) 疑似机房 IP（\(q.isp)），建议切换静态住宅/ISP 节点后点顶部「更新」锁定。"
         } else if !probedIP.isEmpty {
             let ispTag = quality.map { $0.isp.isEmpty ? $0.verdict : "\($0.isp) · \($0.verdict)" } ?? "静态基准"
-            claudeSetupFeedback = "✓ 已完成 Claude 防封一键配置：锁定 \(probedIP) (\(probedCountry), \(ispTag)) + 换 IP 自动冻结 + CLI 死绑。"
+            claudeSetupFeedback = "✓ 已完成 Claude 防封一键配置：锁定 \(probedIP) (\(probedCountry), \(ispTag)) + 换 IP 自动冻结\(isPureTun ? "" : " + CLI 死绑")。"
         } else {
-            claudeSetupFeedback = "✓ 已启用断网保护、Claude 换 IP 锁及 CLI 死绑；请开启代理端口后点顶部「锁IP」锁定静态出口。"
+            claudeSetupFeedback = "✓ 已启用断网保护、Claude 换 IP 锁\(isPureTun ? "" : "及 CLI 死绑")；连通代理后点顶部「锁IP」即可锁定静态出口。"
         }
     }
 
@@ -955,8 +998,13 @@ final class MonitorEngine: ObservableObject {
         defer { isProbing = false }
 
         let s = settings
-        let activeHost = tunnelHealth.detectedProxyHost.isEmpty ? s.proxyHost : tunnelHealth.detectedProxyHost
-        let activePort = tunnelHealth.detectedProxyPort > 0 ? tunnelHealth.detectedProxyPort : s.proxyPort
+        let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
+        guard hasChannel || s.monitoredApps.contains(where: { $0.enabled && $0.hasCustomProxy }) else {
+            return
+        }
+        let isPureTun = !tunnelHealth.proxyPortOpen && tunnelHealth.shadowrocketTunnelUp
+        let activeHost = isPureTun ? "" : (tunnelHealth.detectedProxyHost.isEmpty ? s.proxyHost : tunnelHealth.detectedProxyHost)
+        let activePort = isPureTun ? 0 : (tunnelHealth.detectedProxyPort > 0 ? tunnelHealth.detectedProxyPort : s.proxyPort)
 
         let globalClaudeKey = ExitProbeKey(host: activeHost, port: activePort, url: "https://claude.ai/cdn-cgi/trace")
         let globalGeneralKey = ExitProbeKey(host: activeHost, port: activePort, url: "https://1.1.1.1/cdn-cgi/trace")
@@ -1057,7 +1105,7 @@ final class MonitorEngine: ObservableObject {
             dailyStats = updatedStats
         }
 
-        if tunnelHealth.proxyPortOpen, let actualIP = cProbe?.ip, !actualIP.isEmpty {
+        if (tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp), let actualIP = cProbe?.ip, !actualIP.isEmpty {
             if let prev = lastObservedGlobalExitIP, prev != actualIP {
                 let key = "ipchange-\(prev)-\(actualIP)"
                 if shouldEmitAlert(key: key, now: Date()) {
@@ -1091,6 +1139,28 @@ final class MonitorEngine: ObservableObject {
                         )
                     ])
                 }
+            }
+        }
+
+        if let cProbe, let ip = cProbe.ip, !ip.isEmpty {
+            let claudeCfg = s.monitoredApps.first(where: { $0.id == "claude" })
+            let expCountries = (claudeCfg?.expectedCountries.isEmpty == false ? claudeCfg?.expectedCountries : nil) ?? s.expectedExitCountry
+            let geoErr = NetworkClassifier.evaluateGeoFence(
+                expectedCountries: expCountries,
+                expectedIPPrefix: claudeCfg?.expectedIPPrefix ?? "",
+                actualIP: ip,
+                actualCountry: cProbe.country
+            )
+            let driftErr = NetworkClassifier.evaluateExitIPDrift(
+                expectedExitIP: s.expectedExitIP,
+                lastStableIP: lastStableExitIPByApp["claude"],
+                actualIP: ip,
+                actualCountry: cProbe.country,
+                strictLockEnabled: (claudeCfg?.freezeOnExitIPChange ?? false) || s.killSwitchOnExitIPDrift
+            )
+            if let reason = driftErr ?? geoErr {
+                guardProxyServer.invalidateCache(reason: reason)
+                _ = guardProxyServer.killActiveProtectedTunnels(reason: reason)
             }
         }
 
@@ -1166,13 +1236,14 @@ final class MonitorEngine: ObservableObject {
     }
 
     var overallStatus: OverallStatus {
+        let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
         if snapshots.contains(where: { $0.hasDirectLeak || $0.hasWebRTCLeak || $0.geoViolationMessage != nil || $0.exitIPDriftMessage != nil }) {
             return .leak
         }
-        if tunnelHealth.proxyPortOpen, claudeProbe?.matchesExpected == false {
+        if hasChannel, claudeProbe?.matchesExpected == false {
             return .leak
         }
-        if !frozenApps.isEmpty || !tunnelHealth.proxyPortOpen || webRTCProbe?.status == .leaked || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
+        if !frozenApps.isEmpty || !hasChannel || webRTCProbe?.status == .leaked || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
             return .warning
         }
         return .safe
@@ -1223,6 +1294,7 @@ final class MonitorEngine: ObservableObject {
         killSwitchPausedUntil = targetDate
         killSwitchPauseRemainingSec = clamped * 60
         resumeAllFrozenApps()
+        syncGuardProxy()
 
         pauseCountdownTask?.cancel()
         pauseCountdownTask = Task { [weak self] in
@@ -1234,6 +1306,7 @@ final class MonitorEngine: ObservableObject {
                 if remaining <= 0 {
                     self.killSwitchPausedUntil = nil
                     self.killSwitchPauseRemainingSec = 0
+                    self.syncGuardProxy()
                     await self.runExitProbes()
                     await self.refreshSample()
                     break
@@ -1248,6 +1321,7 @@ final class MonitorEngine: ObservableObject {
         pauseCountdownTask = nil
         killSwitchPausedUntil = nil
         killSwitchPauseRemainingSec = 0
+        syncGuardProxy()
         Task {
             await self.refreshSample()
             await self.runExitProbes()
@@ -1255,6 +1329,7 @@ final class MonitorEngine: ObservableObject {
     }
 
     func triggerWakeOrNetworkGuard(reason: String) {
+        guardProxyServer.invalidateCache(reason: reason)
         wakeEscortTask?.cancel()
         isGuardEscorting = true
         networkGuardNotice = "\(reason) · 高频核验代理与出口中..."
@@ -1307,22 +1382,200 @@ final class MonitorEngine: ObservableObject {
             return "LEAK!"
         }
 
+        let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
         let country: String = {
-            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            if !hasChannel { return "OFF" }
             return claudeProbe?.country ?? generalProbe?.country ?? (settings.expectedExitCountry.isEmpty ? "OK" : settings.expectedExitCountry)
         }()
 
         switch settings.menuBarDisplayMode {
         case .protectedGlobe, .spinningGlobe:
-            return !tunnelHealth.proxyPortOpen ? "OFF" : ""
+            return !hasChannel ? "OFF" : ""
         case .globeWithUpDown:
-            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            if !hasChannel { return "OFF" }
             return "↑\(ByteFormatter.compactSpeed(totalSpeedOutBps)) ↓\(ByteFormatter.compactSpeed(totalSpeedInBps))"
         case .globeWithCountry:
             return country
         case .spinningGlobeWithSpeed:
-            if !tunnelHealth.proxyPortOpen { return "OFF" }
+            if !hasChannel { return "OFF" }
             return "\(country) · ↓\(ByteFormatter.compactSpeed(totalSpeedInBps))"
+        }
+    }
+
+    // MARK: - Pre-flight Local Guard Proxy Control
+
+    func syncGuardProxy() {
+        let s = settings
+        let h = tunnelHealth
+        let claudeCfg = s.monitoredApps.first(where: { $0.id == "claude" })
+        let resolved = claudeCfg?.resolvedProxy(globalHost: h.detectedProxyHost, globalPort: h.detectedProxyPort)
+            ?? (h.detectedProxyHost, h.detectedProxyPort)
+        let desiredPort = (s.guardProxyPort >= 1024 && s.guardProxyPort <= 65535) ? s.guardProxyPort : 18999
+        let expCountries = !(claudeCfg?.expectedCountries.isEmpty ?? true)
+            ? (claudeCfg?.expectedCountries ?? "")
+            : s.expectedExitCountry
+        let ttl = min(30.0, max(0.5, s.guardProxyCacheTTLSeconds > 0 ? s.guardProxyCacheTTLSeconds : 3.0))
+
+        guardProxyServer.updateConfig(GuardProxyConfig(
+            listenPort: desiredPort,
+            upstreamHost: resolved.0,
+            upstreamPort: resolved.1,
+            upstreamOpen: h.proxyPortOpen,
+            expectedCountries: expCountries,
+            expectedIPPrefix: claudeCfg?.expectedIPPrefix ?? "",
+            expectedExitIP: s.expectedExitIP,
+            baselineExitIP: lastStableExitIPByApp["claude"] ?? "",
+            enforceIPDrift: (claudeCfg?.freezeOnExitIPChange ?? false) || s.killSwitchOnExitIPDrift,
+            killSwitchPausedUntil: killSwitchPausedUntil,
+            cacheTTLSeconds: ttl
+        ))
+
+        let currentStatus = guardProxyServer.status()
+        if s.guardProxyEnabled {
+            if !currentStatus.running || runningGuardPort != desiredPort {
+                do {
+                    runningGuardPort = try guardProxyServer.start(port: desiredPort)
+                } catch {
+                    runningGuardPort = 0
+                }
+            }
+        } else if currentStatus.running {
+            guardProxyServer.stop()
+            runningGuardPort = 0
+        }
+        guardProxyStatus = guardProxyServer.status()
+    }
+
+    func setGuardProxyEnabled(_ enabled: Bool) {
+        var s = settings
+        s.guardProxyEnabled = enabled
+        updateSettings(s)
+        syncGuardProxy()
+    }
+
+    func setGuardProxyFailClosedOnQuit(_ failClosed: Bool) {
+        var s = settings
+        s.guardProxyFailClosedOnQuit = failClosed
+        updateSettings(s)
+    }
+
+    @discardableResult
+    func bindClaudeToGuardProxy(_ bind: Bool) -> String {
+        let gPort = (settings.guardProxyPort >= 1024 && settings.guardProxyPort <= 65535) ? settings.guardProxyPort : 18999
+        let feedback: String
+        if bind {
+            if !settings.guardProxyEnabled || !guardProxyServer.status().running {
+                setGuardProxyEnabled(true)
+            }
+            guard guardProxyServer.status().running else {
+                let err = guardProxyServer.status().lastError
+                let msg = "安全闸门未能启动：\(err.isEmpty ? "端口绑定失败" : err)"
+                claudeGateBindFeedback = msg
+                return msg
+            }
+            _ = ConfigBackup.snapshot(reason: "bind claude to guard proxy", paths: [ConfigBackup.claudeSettingsURL()])
+            switch ConfigStore.toggleClaudeCLIProxyLock(enable: true, host: "127.0.0.1", port: gPort) {
+            case .success(let msg):
+                feedback = "\(msg)（事前 0 漏网）"
+            case .failure(let err):
+                feedback = "写入 ~/.claude/settings.json 失败: \(err.localizedDescription)"
+            }
+        } else {
+            _ = ConfigBackup.snapshot(reason: "unbind claude from guard proxy", paths: [ConfigBackup.claudeSettingsURL()])
+            if tunnelHealth.detectedProxyPort > 0 && tunnelHealth.detectedProxyPort != gPort {
+                switch ConfigStore.toggleClaudeCLIProxyLock(enable: true, host: tunnelHealth.detectedProxyHost, port: tunnelHealth.detectedProxyPort) {
+                case .success(let msg): feedback = msg
+                case .failure(let err): feedback = "恢复上游代理失败: \(err.localizedDescription)"
+                }
+            } else {
+                switch ConfigStore.toggleClaudeCLIProxyLock(enable: false, host: "", port: 0) {
+                case .success(let msg): feedback = msg
+                case .failure(let err): feedback = "解除绑定失败: \(err.localizedDescription)"
+                }
+            }
+        }
+        claudeGateBindFeedback = feedback
+        Task {
+            await refreshSample()
+            await runHealthAudit()
+        }
+        return feedback
+    }
+
+    func runGuardProxyDrill() async -> GuardProxyDrillResult {
+        let server = guardProxyServer
+        let res = await Task.detached(priority: .userInitiated) {
+            server.runDrill()
+        }.value
+        guardDrillResult = res
+        guardProxyStatus = guardProxyServer.status()
+        return res
+    }
+
+    func shutdownGuardProxy() {
+        let shouldRestoreUpstream = !settings.guardProxyFailClosedOnQuit
+            && tunnelHealth.claudeBoundToGuardProxy
+            && tunnelHealth.detectedProxyPort > 0
+            && tunnelHealth.detectedProxyPort != settings.guardProxyPort
+        guardProxyServer.stop()
+        runningGuardPort = 0
+        if shouldRestoreUpstream {
+            let upHost = tunnelHealth.detectedProxyHost.isEmpty ? "127.0.0.1" : tunnelHealth.detectedProxyHost
+            _ = ConfigStore.toggleClaudeCLIProxyLock(enable: true, host: upHost, port: tunnelHealth.detectedProxyPort)
+        }
+        guardProxyStatus = guardProxyServer.status()
+    }
+
+    private func handleGuardProxyBlock(_ event: GuardProxyBlockEvent) {
+        let msg = "安全闸门事前已阻断 \(event.host)：\(event.reason)（0 字节外泄，已切断 \(event.killedTunnels) 条活跃通道）"
+        var toAdd: [LeakAlert] = [
+            LeakAlert(
+                timestamp: event.at,
+                appName: "Claude",
+                processName: "GuardGate",
+                pid: 0,
+                localEndpoint: ":\(settings.guardProxyPort)",
+                remoteEndpoint: event.host,
+                severity: "ip_mismatch",
+                message: msg
+            )
+        ]
+
+        if isKillSwitchEffectivelyActive,
+           let claudeCfg = settings.monitoredApps.first(where: { $0.id == "claude" && $0.enabled && $0.protectWithKillSwitch }),
+           let claudeSnap = snapshots.first(where: { $0.id == "claude" }),
+           !claudeSnap.pids.isEmpty {
+            if let ksAlert = enforceKillSwitch(
+                appConfig: claudeCfg,
+                pids: claudeSnap.pids,
+                reason: "安全闸门事前拦截: \(event.reason)",
+                now: event.at,
+                action: settings.killSwitchAction
+            ) {
+                toAdd.insert(ksAlert, at: 0)
+            }
+        }
+        prependAlerts(toAdd)
+        guardProxyStatus = guardProxyServer.status()
+    }
+
+    private func pollControllerNodeChangeForGuardProxy() async {
+        let snap = await ProxyControllerClient.listGroups()
+        guard snap.available, !snap.groups.isEmpty else { return }
+
+        var changedDesc: String? = nil
+        for g in snap.groups where g.canSwitch {
+            if let prev = lastControllerNowByGroup[g.name], !prev.isEmpty, prev != g.now {
+                changedDesc = "\(g.name): \(prev) → \(g.now)"
+            }
+            lastControllerNowByGroup[g.name] = g.now
+        }
+        if let changedDesc {
+            guardProxyServer.invalidateCache(reason: changedDesc)
+            _ = guardProxyServer.killActiveProtectedTunnels(reason: "代理节点切换: \(changedDesc)")
+            guardProxyStatus = guardProxyServer.status()
+            networkGuardNotice = "检测到代理策略组切换 (\(changedDesc))，已立即失效闸门缓存并切断旧连接"
+            await runExitProbes()
         }
     }
 }

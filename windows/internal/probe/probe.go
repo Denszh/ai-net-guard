@@ -57,7 +57,11 @@ func CheckTCPPort(host string, port int, timeoutMs int) bool {
 }
 
 func DetectActiveProxy(settings models.AppSettings) (host string, port int, open bool, source, appName, appPath string) {
+	skipPort := settings.GuardProxyPort
 	if !settings.AutoDetectProxy {
+		if settings.ProxyPort == skipPort && skipPort > 0 {
+			return settings.ProxyHost, settings.ProxyPort, false, "上游端口与安全闸门端口冲突", "", ""
+		}
 		isOpen := CheckTCPPort(settings.ProxyHost, settings.ProxyPort, 250)
 		if isOpen {
 			lName, lPath, _ := platform.IdentifyListener(settings.ProxyPort)
@@ -71,7 +75,7 @@ func DetectActiveProxy(settings models.AppSettings) (host string, port int, open
 
 	sys := platform.ReadSystemProxy()
 	if sys.Enabled {
-		if sys.HTTPPort > 0 && CheckTCPPort(sys.HTTPHost, sys.HTTPPort, 250) {
+		if sys.HTTPPort > 0 && sys.HTTPPort != skipPort && CheckTCPPort(sys.HTTPHost, sys.HTTPPort, 250) {
 			lName, lPath, _ := platform.IdentifyListener(sys.HTTPPort)
 			proc := lName
 			if proc == "" {
@@ -79,7 +83,7 @@ func DetectActiveProxy(settings models.AppSettings) (host string, port int, open
 			}
 			return sys.HTTPHost, sys.HTTPPort, true, "系统代理 · " + proc, lName, lPath
 		}
-		if sys.SOCKSPort > 0 && CheckTCPPort(sys.SOCKSHost, sys.SOCKSPort, 250) {
+		if sys.SOCKSPort > 0 && sys.SOCKSPort != skipPort && CheckTCPPort(sys.SOCKSHost, sys.SOCKSPort, 250) {
 			lName, lPath, _ := platform.IdentifyListener(sys.SOCKSPort)
 			proc := lName
 			if proc == "" {
@@ -91,12 +95,12 @@ func DetectActiveProxy(settings models.AppSettings) (host string, port int, open
 
 	seen := map[int]bool{}
 	var candidates []int
-	if settings.ProxyPort > 0 {
+	if settings.ProxyPort > 0 && settings.ProxyPort != skipPort {
 		candidates = append(candidates, settings.ProxyPort)
 		seen[settings.ProxyPort] = true
 	}
 	for _, p := range commonProxyPorts {
-		if !seen[p] {
+		if p != skipPort && !seen[p] {
 			seen[p] = true
 			candidates = append(candidates, p)
 		}
@@ -140,8 +144,30 @@ func CollectTunnelHealth(settings models.AppSettings) models.TunnelHealth {
 		}
 	}
 
-	bound, baseURL := config.CheckClaudeCLISettings(port)
-	health.ClaudeSettingsBound = bound
+	if !health.ProxyPortOpen && health.ShadowrocketTunnelUp {
+		iface := strings.TrimSpace(health.ShadowrocketIface)
+		if iface == "" {
+			iface = "TUN"
+		}
+		if health.DetectedProxyAppName != "" {
+			health.DetectedProxySource = fmt.Sprintf("纯 TUN 隧道 · %s (%s)", health.DetectedProxyAppName, iface)
+		} else {
+			health.DetectedProxySource = fmt.Sprintf("纯 TUN 隧道 · %s", iface)
+		}
+	}
+
+	boundUpstream, baseURL := config.CheckClaudeCLISettings(port)
+	boundGuard := false
+	if settings.GuardProxyPort > 0 {
+		if b, u := config.CheckClaudeCLISettings(settings.GuardProxyPort); b {
+			boundGuard = true
+			if baseURL == "" {
+				baseURL = u
+			}
+		}
+	}
+	health.ClaudeSettingsBound = boundUpstream || boundGuard
+	health.ClaudeBoundToGuardProxy = boundGuard
 	health.ClaudeBaseURL = baseURL
 	return health
 }
@@ -255,12 +281,19 @@ func newProxiedClient(proxyHost string, proxyPort int, timeout time.Duration) *h
 }
 
 func ProbeExitIP(targetName, rawURL, proxyHost string, proxyPort int, expectedIP, expectedCountry string) models.ExitProbeResult {
+	return ProbeExitIPWithTimeout(targetName, rawURL, proxyHost, proxyPort, expectedIP, expectedCountry, 6*time.Second)
+}
+
+func ProbeExitIPWithTimeout(targetName, rawURL, proxyHost string, proxyPort int, expectedIP, expectedCountry string, timeout time.Duration) models.ExitProbeResult {
 	now := time.Now()
 	if rawURL == "" {
 		rawURL = "https://1.1.1.1/cdn-cgi/trace"
 	}
 	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
+	}
+	if timeout <= 0 {
+		timeout = 6 * time.Second
 	}
 
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
@@ -281,7 +314,7 @@ func ProbeExitIP(targetName, rawURL, proxyHost string, proxyPort int, expectedIP
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 
-	client := newProxiedClient(proxyHost, proxyPort, 6*time.Second)
+	client := newProxiedClient(proxyHost, proxyPort, timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		var matches *bool
@@ -289,9 +322,13 @@ func ProbeExitIP(targetName, rawURL, proxyHost string, proxyPort int, expectedIP
 			f := false
 			matches = &f
 		}
+		errMsg := fmt.Sprintf("代理端口 %d 未响应（%v）", proxyPort, err)
+		if proxyHost == "" || proxyPort <= 0 {
+			errMsg = fmt.Sprintf("TUN 虚拟隧道未响应（%v）", err)
+		}
 		return models.ExitProbeResult{
 			TargetName:      targetName,
-			Error:           fmt.Sprintf("代理端口 %d 未响应（%v）", proxyPort, err),
+			Error:           errMsg,
 			CheckedAt:       now,
 			MatchesExpected: matches,
 		}
@@ -329,9 +366,13 @@ func ProbeExitIP(targetName, rawURL, proxyHost string, proxyPort int, expectedIP
 			f := false
 			matches = &f
 		}
+		errMsg := fmt.Sprintf("代理端口 %d 返回异常响应 (HTTP %d)", proxyPort, resp.StatusCode)
+		if proxyHost == "" || proxyPort <= 0 {
+			errMsg = fmt.Sprintf("TUN 虚拟隧道返回异常响应 (HTTP %d)", resp.StatusCode)
+		}
 		return models.ExitProbeResult{
 			TargetName:      targetName,
-			Error:           fmt.Sprintf("代理端口 %d 返回异常响应 (HTTP %d)", proxyPort, resp.StatusCode),
+			Error:           errMsg,
 			CheckedAt:       now,
 			MatchesExpected: matches,
 		}
