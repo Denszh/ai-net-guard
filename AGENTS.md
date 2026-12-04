@@ -105,3 +105,4 @@ ai-netguard dry-run --json
   - `./build-app.sh`（Sandbox 构建）
   - `~/Applications/AINetGuard.app/Contents/MacOS/AINetGuard --self-test`（全量内置测试）
 - **严禁提交个人真实节点名、私有 IP、本机用户名路径或公司内网标识到仓库**。
+- **用户端文案与更新日志规范**：编写界面文案、弹窗提示、GitHub Release Notes 及应用内更新清单前，必须遵守 [docs/COPYWRITING_GUIDELINES.md](docs/COPYWRITING_GUIDELINES.md)（严禁出现「通俗白话」「白话版」「后台 Agent」等元描述或内部实现细节）。
