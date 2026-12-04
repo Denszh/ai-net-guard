@@ -39,6 +39,7 @@ type Config struct {
 	EnforceIPDrift        bool
 	KillSwitchPausedUntil *time.Time
 	CacheTTL              time.Duration
+	StrictNoCache         bool
 }
 
 // DrillResult describes a live local 0-byte-leak intercept drill.
@@ -214,14 +215,18 @@ func (s *Server) Stop() {
 }
 
 func (s *Server) UpdateConfig(cfg Config) {
-	if cfg.CacheTTL <= 0 {
-		cfg.CacheTTL = 3 * time.Second
-	}
-	if cfg.CacheTTL < 500*time.Millisecond {
-		cfg.CacheTTL = 500 * time.Millisecond
-	}
-	if cfg.CacheTTL > 30*time.Second {
-		cfg.CacheTTL = 30 * time.Second
+	if cfg.StrictNoCache {
+		cfg.CacheTTL = 0
+	} else {
+		if cfg.CacheTTL <= 0 {
+			cfg.CacheTTL = 3 * time.Second
+		}
+		if cfg.CacheTTL < 500*time.Millisecond {
+			cfg.CacheTTL = 500 * time.Millisecond
+		}
+		if cfg.CacheTTL > 30*time.Second {
+			cfg.CacheTTL = 30 * time.Second
+		}
 	}
 
 	s.mu.Lock()
@@ -237,14 +242,15 @@ func (s *Server) UpdateConfig(cfg Config) {
 		s.cfg = cfg
 		s.cfg.ListenPort = listenPort
 	}
-	// If policy/upstream/baseline tightened, invalidate verification cache immediately.
+	// If policy/upstream/baseline tightened or strict mode toggled, invalidate verification cache immediately.
 	if prev.UpstreamHost != cfg.UpstreamHost ||
 		prev.UpstreamPort != cfg.UpstreamPort ||
 		prev.ExpectedCountries != cfg.ExpectedCountries ||
 		prev.ExpectedIPPrefix != cfg.ExpectedIPPrefix ||
 		prev.ExpectedExitIP != cfg.ExpectedExitIP ||
 		prev.BaselineExitIP != cfg.BaselineExitIP ||
-		prev.EnforceIPDrift != cfg.EnforceIPDrift {
+		prev.EnforceIPDrift != cfg.EnforceIPDrift ||
+		prev.StrictNoCache != cfg.StrictNoCache {
 		s.lastVerifiedAt = time.Time{}
 		s.cacheEpoch++
 	}
@@ -315,6 +321,7 @@ func (s *Server) Status() models.GuardProxyStatus {
 		UpstreamAddr:          upstreamAddr,
 		UpstreamOpen:          s.cfg.UpstreamOpen,
 		CacheTTLSeconds:       s.cfg.CacheTTL.Seconds(),
+		StrictNoCache:         s.cfg.StrictNoCache,
 		ProtectedDomainsCount: len(defaultProtectedDomains),
 		ActiveTunnelsCount:    activeCount,
 		AllowedCount:          s.allowedCount,
@@ -531,7 +538,7 @@ func (s *Server) checkProtectedPreFlight(targetHostPort string) string {
 	}
 
 	// Fast path: cached result is fresh and still valid against current policy
-	if lastIP != "" && !lastAt.IsZero() && time.Since(lastAt) <= cfg.CacheTTL {
+	if !cfg.StrictNoCache && cfg.CacheTTL > 0 && lastIP != "" && !lastAt.IsZero() && time.Since(lastAt) <= cfg.CacheTTL {
 		if reason := evaluatePolicy(cfg, lastIP, lastCC); reason == "" {
 			return ""
 		} else {

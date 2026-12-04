@@ -20,6 +20,8 @@ struct PopoverRootView: View {
     @State private var filterAppId: String? = nil
     @State private var filterOnlyAnomalies: Bool = false
     @State private var showHelpGlossary: Bool = false
+    @State private var showUpdateSheet: Bool = false
+    @State private var showFeedbackSheet: Bool = false
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -74,6 +76,21 @@ struct PopoverRootView: View {
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
         .preferredColorScheme(engine.settings.themeMode.preferredScheme)
+        .sheet(isPresented: $showUpdateSheet) {
+            UpdateChangelogSheet(
+                activeProxyHost: activeProxyHost,
+                activeProxyPort: activeProxyPort,
+                compact: true,
+                onDismiss: { showUpdateSheet = false }
+            )
+            .environmentObject(engine)
+            .environment(\.appPalette, palette)
+        }
+        .sheet(isPresented: $showFeedbackSheet) {
+            IssueFeedbackSheet(onDismiss: { showFeedbackSheet = false })
+                .environmentObject(engine)
+                .environment(\.appPalette, palette)
+        }
     }
 
     private func openSettingsWindow(section: SettingsSection? = nil) {
@@ -126,6 +143,15 @@ struct PopoverRootView: View {
             }
 
             Button {
+                NSWorkspace.shared.open(UpdateManager.repoURL)
+            } label: {
+                GitHubIconView(size: 12.5)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.borderless)
+            .help("打开 GitHub 开源仓库")
+
+            Button {
                 showHelpGlossary.toggle()
             } label: {
                 Image(systemName: "questionmark.circle")
@@ -135,10 +161,20 @@ struct PopoverRootView: View {
             .buttonStyle(.borderless)
             .help("新手引导与界面名词白话说明")
             .popover(isPresented: $showHelpGlossary, arrowEdge: .bottom) {
-                HelpGlossaryPopoverView(onReopenOnboarding: {
-                    showHelpGlossary = false
-                    selectedTab = .overview
-                })
+                HelpGlossaryPopoverView(
+                    onReopenOnboarding: {
+                        showHelpGlossary = false
+                        selectedTab = .overview
+                    },
+                    onOpenAbout: {
+                        showHelpGlossary = false
+                        openSettingsWindow(section: .about)
+                    },
+                    onOpenFeedback: {
+                        showHelpGlossary = false
+                        showFeedbackSheet = true
+                    }
+                )
                 .environment(\.appPalette, palette)
             }
 
@@ -304,12 +340,7 @@ struct PopoverRootView: View {
         switch updater.state {
         case .available(let release):
             Button {
-                Task {
-                    await updater.downloadAndInstallUpdate(
-                        proxyHost: activeProxyHost,
-                        proxyPort: activeProxyPort
-                    )
-                }
+                showUpdateSheet = true
             } label: {
                 HStack(spacing: 4.5) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -329,10 +360,10 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .help("发现新版本 \(release.tagName) — 点击一键下载并重启更新（右键查看详情）")
+            .help("发现新版本 \(release.tagName) — 点击查看更新清单并升级")
             .contextMenu {
-                Button("查看更新日志（设置）") {
-                    openSettingsWindow(section: .general)
+                Button("打开关于与更新设置") {
+                    openSettingsWindow(section: .about)
                 }
                 Button("在 GitHub 查看") {
                     NSWorkspace.shared.open(release.htmlURL)
@@ -340,7 +371,9 @@ struct PopoverRootView: View {
             }
 
         case .downloading(let progress, _):
-            Button {} label: {
+            Button {
+                showUpdateSheet = true
+            } label: {
                 HStack(spacing: 4.5) {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
@@ -358,11 +391,12 @@ struct PopoverRootView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(true)
             .fixedSize(horizontal: true, vertical: false)
 
         case .installing:
-            Button {} label: {
+            Button {
+                showUpdateSheet = true
+            } label: {
                 HStack(spacing: 5) {
                     ProgressView()
                         .controlSize(.mini)
@@ -381,11 +415,12 @@ struct PopoverRootView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(true)
             .fixedSize(horizontal: true, vertical: false)
 
         case .checking:
-            Button {} label: {
+            Button {
+                showUpdateSheet = true
+            } label: {
                 HStack(spacing: 5) {
                     ProgressView()
                         .controlSize(.mini)
@@ -400,11 +435,11 @@ struct PopoverRootView: View {
                 .overlay(footerNeutralButtonBorder)
             }
             .buttonStyle(.plain)
-            .disabled(true)
             .fixedSize(horizontal: true, vertical: false)
 
         case .upToDate:
             Button {
+                showUpdateSheet = true
                 Task {
                     await updater.checkForUpdates(
                         manual: true,
@@ -430,25 +465,11 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .help("当前已是最新版本 v\(UpdateManager.currentVersion) — 点击重新检查")
+            .help("当前已是最新版本 v\(UpdateManager.currentVersion) — 点击查看更新日志并重新检查")
 
         case .error(let msg):
             Button {
-                Task {
-                    if updater.availableUpdate != nil {
-                        await updater.downloadAndInstallUpdate(
-                            proxyHost: activeProxyHost,
-                            proxyPort: activeProxyPort
-                        )
-                    } else {
-                        await updater.checkForUpdates(
-                            manual: true,
-                            includePrerelease: engine.settings.receiveBetaUpdates,
-                            proxyHost: activeProxyHost,
-                            proxyPort: activeProxyPort
-                        )
-                    }
-                }
+                showUpdateSheet = true
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.arrow.circlepath")
@@ -471,10 +492,11 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .help("更新失败：\(msg) — 点击重试")
+            .help("更新失败：\(msg) — 点击查看详情并重试")
 
         case .idle:
             Button {
+                showUpdateSheet = true
                 Task {
                     await updater.checkForUpdates(
                         manual: true,
@@ -499,7 +521,7 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .help("检查 GitHub Releases 更新（当前 v\(UpdateManager.currentVersion)）")
+            .help("检查 GitHub Releases 更新与近期更新日志（当前 v\(UpdateManager.currentVersion)）")
         }
     }
 

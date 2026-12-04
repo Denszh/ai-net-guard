@@ -67,4 +67,21 @@ func TestFindRunningProxyGUI(t *testing.T) {
 	if !ok || name != "Clash Verge" || path != `E:\allEnvironment\Clash Verge\clash-verge.exe` {
 		t.Fatalf("expected sibling Clash Verge GUI, got name=%q path=%q ok=%v", name, path, ok)
 	}
+
+	if got := CanonicalProxyName("crown-cli.exe"); got != "Crown" {
+		t.Fatalf("expected CanonicalProxyName(crown-cli.exe)=Crown, got %q", got)
+	}
+	entriesCrown := map[int32]ProcessEntry{
+		5100: {
+			PID:                5100,
+			ExecutableBasename: "crown-cli.exe",
+			ExecutablePath:     `C:\Program Files\Crown\crown-cli.exe`,
+		},
+	}
+	name, path, ok = FindRunningProxyGUI(entriesCrown, func(p string) bool {
+		return p == `C:\Program Files\Crown\Crown.exe`
+	})
+	if !ok || name != "Crown" || path != `C:\Program Files\Crown\Crown.exe` {
+		t.Fatalf("expected sibling Crown GUI, got name=%q path=%q ok=%v", name, path, ok)
+	}
 }

@@ -13,6 +13,8 @@ final class UpdateManager: ObservableObject {
 
     nonisolated static let repoOwner = "Denszh"
     nonisolated static let repoName = "ai-net-guard"
+    nonisolated static let repoURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)")!
+    nonisolated static let releasesURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
 
     enum UpdateState: Equatable {
         case idle
@@ -26,6 +28,7 @@ final class UpdateManager: ObservableObject {
 
     @Published private(set) var state: UpdateState = .idle
     @Published private(set) var availableUpdate: UpdateReleaseInfo? = nil
+    @Published private(set) var recentReleases: [UpdateReleaseInfo] = []
     @Published private(set) var lastCheckedAt: Date? = nil
 
     private var backgroundTask: Task<Void, Never>?
@@ -107,15 +110,16 @@ final class UpdateManager: ObservableObject {
         let pPort = proxyPort
         let beta = includePrerelease
 
-        let result = await Task.detached(priority: .utility) { () -> Result<UpdateReleaseInfo?, Error> in
-            Self.fetchLatestReleaseSync(includePrerelease: beta, proxyHost: pHost, proxyPort: pPort)
+        let result = await Task.detached(priority: .utility) { () -> Result<[UpdateReleaseInfo], Error> in
+            Self.fetchReleasesSync(includePrerelease: beta, proxyHost: pHost, proxyPort: pPort)
         }.value
 
         let now = Date()
         switch result {
-        case .success(let release):
+        case .success(let releases):
             lastCheckedAt = now
-            if let release, Self.isNewerVersion(release.version, than: Self.currentVersion) {
+            recentReleases = releases
+            if let release = releases.first, Self.isNewerVersion(release.version, than: Self.currentVersion) {
                 availableUpdate = release
                 state = .available(release)
             } else {
@@ -346,8 +350,12 @@ final class UpdateManager: ObservableObject {
     }
 
     nonisolated static func parseReleaseJSON(_ data: Data, includePrerelease: Bool) -> UpdateReleaseInfo? {
+        parseReleaseListJSON(data, includePrerelease: includePrerelease).first
+    }
+
+    nonisolated static func parseReleaseListJSON(_ data: Data, includePrerelease: Bool) -> [UpdateReleaseInfo] {
         guard let json = try? JSONSerialization.jsonObject(with: data) else {
-            return nil
+            return []
         }
 
         let candidates: [[String: Any]]
@@ -356,19 +364,18 @@ final class UpdateManager: ObservableObject {
         } else if let list = json as? [[String: Any]] {
             candidates = list
         } else {
-            return nil
+            return []
         }
 
         let isoFormatter = ISO8601DateFormatter()
+        var out: [UpdateReleaseInfo] = []
         for item in candidates {
             if (item["draft"] as? Bool) == true { continue }
             let isPre = (item["prerelease"] as? Bool) ?? false
             if isPre && !includePrerelease { continue }
             guard let tagName = item["tag_name"] as? String, !tagName.isEmpty else { continue }
 
-            let cleanVer = tagName.hasPrefix("v") || tagName.hasPrefix("V")
-                ? String(tagName.dropFirst())
-                : tagName
+            let cleanVer = normalizeVersionString(tagName)
             let title = (item["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? tagName
             let body = (item["body"] as? String) ?? ""
             let htmlStr = (item["html_url"] as? String) ?? "https://github.com/\(repoOwner)/\(repoName)/releases/tag/\(tagName)"
@@ -401,7 +408,7 @@ final class UpdateManager: ObservableObject {
                 ?? zipAssets.first { $0.name.lowercased().contains("macos") }
                 ?? zipAssets.first
 
-            return UpdateReleaseInfo(
+            out.append(UpdateReleaseInfo(
                 tagName: tagName,
                 version: cleanVer,
                 title: title,
@@ -410,9 +417,230 @@ final class UpdateManager: ObservableObject {
                 isPrerelease: isPre,
                 publishedAt: publishedAt,
                 asset: chosenAsset
-            )
+            ))
         }
-        return nil
+        return out
+    }
+
+    // MARK: - User-Readable Changelog Aggregation & Parsing
+
+    var changelogSummary: UpdateChangelogSummary {
+        changelogSummary(includeHistory: false)
+    }
+
+    func changelogSummary(includeHistory: Bool) -> UpdateChangelogSummary {
+        Self.buildChangelogSummary(
+            currentVersion: Self.currentVersion,
+            releases: recentReleases,
+            targetRelease: availableUpdate,
+            includeHistory: includeHistory
+        )
+    }
+
+    private nonisolated static func normalizeVersionString(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        if let dashIdx = s.firstIndex(of: "-"), s[dashIdx...] == "-win" {
+            s = String(s[..<dashIdx])
+        }
+        return s
+    }
+
+    private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.12": [
+            (.feature, "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。"),
+            (.feature, "macOS 正式接入 Apple Developer ID 签名与公证，下载后可直接双击打开；打开即自动弹出面板并防止重复多开。"),
+            (.improvement, "新增 Crown (`crown-cli`) 代理识别与体检指引，设置中新增「关于」、白话更新清单与脱敏问题反馈入口。")
+        ],
+        "1.3.11": [
+            (.feature, "新增「安全闸门代理」，节点换 IP 时提前拦截新请求并断开旧连接，防止漏连。"),
+            (.feature, "原生支持纯 TUN 代理模式（如 Surflare、WireGuard），无需再手动开启本地代理端口。"),
+            (.improvement, "安全闸门支持一键「演练跳 IP 拦截」自检与「退出宁断不漏」防漏开关。")
+        ],
+        "1.3.10": [
+            (.feature, "支持在软件内直接「换节点 / 改道」，不用切去代理软件反复改配置。"),
+            (.improvement, "Shadowrocket 分流改用单应用独立模块，不改动主配置文件，随时可一键关闭。"),
+            (.improvement, "关闭应用监控时自动提醒残留分流规则，避免断网或走错节点。")
+        ],
+        "1.3.9": [
+            (.feature, "新增静态住宅 IP 一键生成配置，以及新手 3 步快速上手向导。"),
+            (.fix, "修复部分代理客户端状态识别不准与健康体检误报问题。")
+        ]
+    ]
+
+    nonisolated static func isUserFacingChineseChangelog(_ body: String) -> Bool {
+        if body.contains("### 新功能") || body.contains("### 改进") || body.contains("### 修复") {
+            return true
+        }
+        var total = 0
+        var cjk = 0
+        for scalar in body.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) { continue }
+            total += 1
+            if (0x4E00...0x9FFF).contains(scalar.value) {
+                cjk += 1
+            }
+        }
+        guard total > 0 else { return false }
+        return Double(cjk) / Double(total) >= 0.35
+    }
+
+    nonisolated static func parseMarkdownChangelog(body: String, version: String) -> [(UpdateChangelogCategory, String)] {
+        let lines = body.components(separatedBy: .newlines)
+        var currentCategory: UpdateChangelogCategory? = nil
+        var skipOtherPlatform = false
+        var items: [(UpdateChangelogCategory, String)] = []
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            let lower = trimmed.lowercased()
+            if lower.contains("full changelog") || lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+                continue
+            }
+
+            if trimmed.hasPrefix("#") {
+                let heading = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
+                if heading == "windows" || heading.hasPrefix("windows ") {
+                    skipOtherPlatform = true
+                    continue
+                } else {
+                    skipOtherPlatform = false
+                }
+                if heading.contains("新功能") || heading.contains("feature") || heading.contains("added") {
+                    currentCategory = .feature
+                } else if heading.contains("修复") || heading.contains("fix") || heading.contains("bug") {
+                    currentCategory = .fix
+                } else if heading.contains("改进") || heading.contains("优化") || heading.contains("improv") || heading.contains("enhanc") || heading.contains("chang") {
+                    currentCategory = .improvement
+                } else if heading == "macos" || heading == "cross-platform" {
+                    currentCategory = nil
+                }
+                continue
+            }
+
+            if skipOtherPlatform { continue }
+
+            guard trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") else { continue }
+            var text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+
+            // Clean **Title**: Description -> Title：Description
+            if text.hasPrefix("**") {
+                if let closeRange = text.range(of: "**", range: text.index(text.startIndex, offsetBy: 2)..<text.endIndex) {
+                    let boldPart = String(text[text.index(text.startIndex, offsetBy: 2)..<closeRange.lowerBound])
+                    var rest = String(text[closeRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if rest.hasPrefix(":") || rest.hasPrefix("：") {
+                        rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                        text = rest.isEmpty ? boldPart : "\(boldPart)：\(rest)"
+                    } else {
+                        text = boldPart + (rest.isEmpty ? "" : " \(rest)")
+                    }
+                }
+            }
+            text = text.replacingOccurrences(of: "**", with: "")
+
+            let cat: UpdateChangelogCategory
+            if let explicit = currentCategory {
+                cat = explicit
+            } else {
+                let tLow = text.lowercased()
+                if tLow.contains("修复") || tLow.contains("fix") || tLow.contains("bug") || tLow.contains("解决") {
+                    cat = .fix
+                } else if tLow.contains("新增") || tLow.contains("支持") || tLow.hasPrefix("add") || tLow.contains("new ") || tLow.contains("support") {
+                    cat = .feature
+                } else {
+                    cat = .improvement
+                }
+            }
+            items.append((cat, text))
+        }
+        return items
+    }
+
+    nonisolated static func buildChangelogSummary(
+        currentVersion: String,
+        releases: [UpdateReleaseInfo],
+        targetRelease: UpdateReleaseInfo?,
+        includeHistory: Bool = false
+    ) -> UpdateChangelogSummary {
+        let curVer = normalizeVersionString(currentVersion)
+        let sortedAll = releases.sorted { isNewerVersion($0.version, than: $1.version) }
+
+        var selected: [UpdateReleaseInfo] = []
+        let hasUpdate = targetRelease.map { isNewerVersion($0.version, than: curVer) } ?? false
+
+        if hasUpdate, let target = targetRelease {
+            selected = sortedAll.filter { rel in
+                isNewerVersion(rel.version, than: curVer) && !isNewerVersion(rel.version, than: target.version)
+            }
+            if !selected.contains(where: { normalizeVersionString($0.version) == normalizeVersionString(target.version) }) {
+                selected.insert(target, at: 0)
+            }
+        } else if !sortedAll.isEmpty {
+            let count = includeHistory ? 3 : 1
+            selected = Array(sortedAll.prefix(count))
+        } else {
+            let curatedKeys = curatedChineseNotes.keys.sorted { isNewerVersion($0, than: $1) }
+            let count = includeHistory ? 3 : 1
+            selected = curatedKeys.prefix(count).map { ver in
+                UpdateReleaseInfo(
+                    tagName: "v\(ver)",
+                    version: ver,
+                    title: "AI NetGuard v\(ver)",
+                    body: "",
+                    htmlURL: releasesURL,
+                    isPrerelease: false,
+                    publishedAt: nil,
+                    asset: nil
+                )
+            }
+        }
+
+        var flatItems: [UpdateChangelogItem] = []
+        var idx = 0
+        for rel in selected {
+            let ver = normalizeVersionString(rel.version)
+            let parsed = parseMarkdownChangelog(body: rel.body, version: ver)
+            let resolvedPairs: [(UpdateChangelogCategory, String)]
+            if isUserFacingChineseChangelog(rel.body) && !parsed.isEmpty {
+                resolvedPairs = parsed
+            } else if let curated = curatedChineseNotes[ver] {
+                resolvedPairs = curated
+            } else if !parsed.isEmpty {
+                resolvedPairs = parsed
+            } else {
+                resolvedPairs = [(.improvement, "版本 v\(ver) 常规优化与稳定性提升")]
+            }
+
+            for (cat, text) in resolvedPairs {
+                flatItems.append(UpdateChangelogItem(
+                    id: "\(ver)-\(idx)",
+                    category: cat,
+                    text: text,
+                    version: ver
+                ))
+                idx += 1
+            }
+        }
+
+        let toVer = normalizeVersionString(targetRelease?.version ?? selected.first?.version ?? curVer)
+        let rangeText: String
+        if selected.count >= 2, let newest = selected.first, let oldest = selected.last {
+            rangeText = "v\(normalizeVersionString(oldest.version)) – v\(normalizeVersionString(newest.version))"
+        } else {
+            rangeText = "v\(toVer)"
+        }
+
+        return UpdateChangelogSummary(
+            fromVersion: curVer,
+            toVersion: toVer,
+            versionCount: max(selected.count, 1),
+            versionRangeText: rangeText,
+            items: flatItems
+        )
     }
 
     // MARK: - HTTP & Bundle Installation Helpers
@@ -422,18 +650,39 @@ final class UpdateManager: ObservableObject {
         proxyHost: String?,
         proxyPort: Int?
     ) -> Result<UpdateReleaseInfo?, Error> {
-        let endpoint = includePrerelease
-            ? "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases?per_page=10"
-            : "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest"
-        guard let url = URL(string: endpoint) else {
-            return .failure(updateError("无效的更新检查地址"))
+        switch fetchReleasesSync(includePrerelease: includePrerelease, proxyHost: proxyHost, proxyPort: proxyPort) {
+        case .success(let list):
+            return .success(list.first)
+        case .failure(let err):
+            return .failure(err)
         }
-        do {
-            let data = try fetchDataSyncWithProxyFallback(url: url, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12)
-            return .success(parseReleaseJSON(data, includePrerelease: includePrerelease))
-        } catch {
-            return .failure(error)
+    }
+
+    private nonisolated static func fetchReleasesSync(
+        includePrerelease: Bool,
+        proxyHost: String?,
+        proxyPort: Int?
+    ) -> Result<[UpdateReleaseInfo], Error> {
+        let listEndpoint = "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases?per_page=15"
+        if let listURL = URL(string: listEndpoint),
+           let listData = try? fetchDataSyncWithProxyFallback(url: listURL, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12) {
+            let parsed = parseReleaseListJSON(listData, includePrerelease: includePrerelease)
+            if !parsed.isEmpty {
+                return .success(parsed)
+            }
         }
+
+        if !includePrerelease,
+           let latestURL = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest") {
+            do {
+                let data = try fetchDataSyncWithProxyFallback(url: latestURL, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12)
+                return .success(parseReleaseListJSON(data, includePrerelease: false))
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        return .failure(updateError("无法获取 GitHub Releases 列表"))
     }
 
     private nonisolated static func makeSession(proxyHost: String?, proxyPort: Int?, timeout: TimeInterval) -> URLSession {
@@ -724,4 +973,115 @@ final class UpdateManager: ObservableObject {
 private final class SyncDataBox: @unchecked Sendable {
     var data: Data?
     var error: Error?
+}
+
+enum FeedbackKind: String, CaseIterable, Identifiable, Sendable {
+    case bug = "Bug 反馈"
+    case compat = "代理/TUN 兼容"
+    case feature = "功能建议"
+
+    var id: String { rawValue }
+
+    var titlePrefix: String {
+        switch self {
+        case .bug: return "[Bug] "
+        case .compat: return "[Compat] "
+        case .feature: return "[Feature] "
+        }
+    }
+
+    var labels: String {
+        switch self {
+        case .bug: return "bug,auto-triage"
+        case .compat: return "bug,proxy-compat,auto-triage"
+        case .feature: return "enhancement,auto-triage"
+        }
+    }
+}
+
+enum IssueFeedbackBuilder {
+    nonisolated static let newIssueBaseURL = "https://github.com/\(UpdateManager.repoOwner)/\(UpdateManager.repoName)/issues/new"
+
+    nonisolated static func redactIPs(_ text: String) -> String {
+        var out = text
+        if let v4Regex = try? NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#) {
+            out = v4Regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "<IP>")
+        }
+        if let v6Regex = try? NSRegularExpression(pattern: #"\b[0-9a-fA-F:]{2,}:[0-9a-fA-F:]{2,}\b"#) {
+            out = v6Regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "<IPv6>")
+        }
+        return out
+    }
+
+    @MainActor
+    static func buildSanitizedDiagnostics(engine: MonitorEngine) -> String {
+        let h = engine.tunnelHealth
+        let gp = engine.guardProxyStatus
+        let s = engine.settings
+        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
+        let tunNames = h.activeTunnels.map(\.interface).joined(separator: ", ")
+        #if arch(arm64)
+        let archName = "arm64"
+        #else
+        let archName = "x86_64"
+        #endif
+
+        let failedItems = (engine.healthReport?.items ?? [])
+            .filter { !$0.passed }
+            .map { "\($0.id)(\($0.title))" }
+        let auditFailedDesc = failedItems.isEmpty ? "none" : failedItems.joined(separator: ", ")
+        let exitCountry = engine.claudeProbe?.country ?? engine.generalProbe?.country ?? "unknown"
+        let hasLock = !s.expectedExitIP.isEmpty || !s.expectedExitCountry.isEmpty
+        let recentAlerts = engine.alerts.prefix(3).map { alert -> String in
+            "- [\(alert.severity)] \(alert.appName): \(redactIPs(alert.message))"
+        }
+
+        var lines: [String] = [
+            "- **App**: AI NetGuard v\(UpdateManager.currentVersion) (macOS \(archName))",
+            "- **OS**: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "- **Proxy Mode**: app=\(h.detectedProxyAppName ?? "none"), proxyPortOpen=\(h.proxyPortOpen), port=\(h.detectedProxyPort), tunUp=\(h.shadowrocketTunnelUp) [\(tunNames.isEmpty ? "none" : tunNames)], pureTUN=\(isPureTun)",
+            "- **Guard Proxy**: running=\(gp.running), claudeBound=\(h.claudeBoundToGuardProxy), failClosedOnQuit=\(s.guardProxyFailClosedOnQuit)",
+            "- **Kill Switch**: enabled=\(s.killSwitchEnabled), paused=\(engine.isKillSwitchPaused), action=\(s.killSwitchAction.rawValue)",
+            "- **Health Audit**: \(engine.healthReport?.score ?? 0)/100, failed=[\(auditFailedDesc)]",
+            "- **Exit Geo**: country=\(exitCountry), baselineLocked=\(hasLock)"
+        ]
+        if !recentAlerts.isEmpty {
+            lines.append("- **Recent Alerts (sanitized)**:")
+            lines.append(contentsOf: recentAlerts)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    nonisolated static func buildIssueURL(
+        kind: FeedbackKind,
+        title: String,
+        detail: String,
+        diagnostics: String?
+    ) -> URL {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullTitle = trimmedTitle.isEmpty
+            ? "\(kind.titlePrefix)用户反馈问题"
+            : (trimmedTitle.hasPrefix("[") ? trimmedTitle : "\(kind.titlePrefix)\(trimmedTitle)")
+
+        let detailText = redactIPs(detail.trimmingCharacters(in: .whitespacesAndNewlines))
+        var sections: [String] = [
+            "## 问题描述\n\(detailText.isEmpty ? "（请补充具体现象与复现步骤）" : detailText)",
+            "## 复现步骤 / 期望行为\n1. \n2. "
+        ]
+        if let diag = diagnostics?.trimmingCharacters(in: .whitespacesAndNewlines), !diag.isEmpty {
+            sections.append("## 环境信息（已脱敏）\n\(redactIPs(diag))")
+        }
+        var body = sections.joined(separator: "\n\n")
+        if body.count > 3200 {
+            body = String(body.prefix(3180)) + "\n\n...(truncated)"
+        }
+
+        var comps = URLComponents(string: newIssueBaseURL)!
+        comps.queryItems = [
+            URLQueryItem(name: "title", value: fullTitle),
+            URLQueryItem(name: "labels", value: kind.labels),
+            URLQueryItem(name: "body", value: body)
+        ]
+        return comps.url ?? URL(string: newIssueBaseURL)!
+    }
 }

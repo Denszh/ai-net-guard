@@ -256,3 +256,82 @@ func TestGuardProxyRunDrill(t *testing.T) {
 		t.Fatalf("expected 0 upstream connects during drill, got %d", upConnects.Load())
 	}
 }
+
+func TestGuardProxyStrictNoCacheCatchesImmediateIPRotationAndProbeFailure(t *testing.T) {
+	upHost, upPort, upConnects, cleanup := startMockUpstream(t)
+	defer cleanup()
+
+	var currentIP atomic.Value
+	currentIP.Store("203.0.113.42")
+	var probeCalls atomic.Int64
+
+	srv := New(func(_ context.Context, _ string, _ int) models.ExitProbeResult {
+		probeCalls.Add(1)
+		ip := currentIP.Load().(string)
+		if ip == "" {
+			return models.ExitProbeResult{Error: "probe timeout", CheckedAt: time.Now()}
+		}
+		return models.ExitProbeResult{IP: ip, Country: "JP", CheckedAt: time.Now()}
+	}, nil)
+	if err := srv.Start(0); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Stop()
+
+	srv.UpdateConfig(Config{
+		UpstreamHost:      upHost,
+		UpstreamPort:      upPort,
+		UpstreamOpen:      true,
+		ExpectedCountries: "JP",
+		ExpectedExitIP:    "203.0.113.42",
+		BaselineExitIP:    "203.0.113.42",
+		EnforceIPDrift:    true,
+		CacheTTL:          10 * time.Second,
+		StrictNoCache:     true,
+	})
+	if st := srv.Status(); !st.StrictNoCache || st.CacheTTLSeconds != 0 {
+		t.Fatalf("expected strict no-cache status, got %+v", st)
+	}
+
+	addr := srv.Status().ListenAddr
+
+	activeConn, resp1, _ := dialConnect(t, addr, "claude.ai:443", "")
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on matching IP, got %d", resp1.StatusCode)
+	}
+	_ = resp1.Body.Close()
+	defer activeConn.Close()
+
+	// Rotate upstream exit IP silently WITHOUT calling InvalidateCache: 2nd request must still probe and block!
+	currentIP.Store("203.0.113.88")
+	upBefore := upConnects.Load()
+	c2, resp2, _ := dialConnect(t, addr, "api.anthropic.com:443", "")
+	defer c2.Close()
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on silent IP rotation under strict mode, got %d", resp2.StatusCode)
+	}
+	_ = resp2.Body.Close()
+	if upConnects.Load() != upBefore {
+		t.Fatalf("strict mode leaked drifted request upstream")
+	}
+
+	// Pre-existing tunnel should be severed cleanly
+	_ = activeConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	one := make([]byte, 1)
+	if _, err := activeConn.Read(one); err == nil {
+		t.Fatalf("expected pre-existing protected tunnel to be severed under strict mode")
+	}
+
+	// Empty / failed probe must also fail closed (503)
+	currentIP.Store("")
+	c3, resp3, _ := dialConnect(t, addr, "claude.ai:443", "")
+	defer c3.Close()
+	if resp3.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when probe fails in strict mode, got %d", resp3.StatusCode)
+	}
+	_ = resp3.Body.Close()
+
+	if probeCalls.Load() != 3 {
+		t.Fatalf("expected 3 live probes (0 cache hits), got %d", probeCalls.Load())
+	}
+}

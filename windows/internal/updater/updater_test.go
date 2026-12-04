@@ -299,3 +299,49 @@ func TestDoHTTPProxy403FallbackToDirect(t *testing.T) {
 		t.Fatalf("expected direct fallback to succeed with v1.3.9, got %+v", st)
 	}
 }
+
+func TestBuildChangelogSummary(t *testing.T) {
+	releases := []ghRelease{
+		{
+			TagName: "v1.3.12",
+			Name:    "AI NetGuard v1.3.12",
+			Body:    "### 新功能\n- 新增更新清单与问题反馈弹窗\n### 修复\n- 修复纯 TUN 状态提示",
+		},
+		{
+			TagName: "v1.3.11",
+			Name:    "AI NetGuard v1.3.11",
+			Body:    "## What's New in v1.3.11",
+		},
+		{
+			TagName: "v1.3.10",
+			Name:    "AI NetGuard v1.3.10",
+			Body:    "## What's New in v1.3.10\n- **In-App Quick Node Switching (换节点 / 改道)**: Quickly switch nodes.",
+		},
+	}
+	target := releases[0]
+	summary := BuildChangelogSummary("1.3.9-win", releases, &target)
+	if summary.VersionCount != 3 || summary.VersionRange != "v1.3.10 – v1.3.12" {
+		t.Fatalf("unexpected changelog range: %+v", summary)
+	}
+	var gotDynFeat, gotDynFix, gotCurated1311, gotCurated1310 bool
+	for _, it := range summary.Items {
+		if it.Version == "1.3.12" && it.Category == "新功能" && strings.Contains(it.Text, "问题反馈") {
+			gotDynFeat = true
+		}
+		if it.Version == "1.3.12" && it.Category == "修复" {
+			gotDynFix = true
+		}
+		if it.Version == "1.3.11" && strings.Contains(it.Text, "安全闸门") {
+			gotCurated1311 = true
+		}
+		if it.Version == "1.3.10" && strings.Contains(it.Text, "Clash Verge Rev") {
+			gotCurated1310 = true
+		}
+		if strings.Contains(it.Text, "Quick Node Switching") {
+			t.Fatalf("expected English body with tiny Chinese snippet to fall back to curated Chinese notes, got %+v", it)
+		}
+	}
+	if !gotDynFeat || !gotDynFix || !gotCurated1311 || !gotCurated1310 {
+		t.Fatalf("missing expected changelog entries: dynFeat=%v dynFix=%v curated1311=%v curated1310=%v items=%+v", gotDynFeat, gotDynFix, gotCurated1311, gotCurated1310, summary.Items)
+	}
+}

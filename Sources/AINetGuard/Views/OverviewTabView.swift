@@ -15,6 +15,7 @@ struct OverviewTabView: View {
     let onJumpToConnections: (String) -> Void
     var onJumpToTools: () -> Void = {}
     @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
+    @AppStorage("guardProxyCardCollapsePref") private var guardProxyCollapsePref: String = "auto"
     @State private var expandedAppId: String? = nil
     @State private var selectedRouteAppId: String? = nil
     @State private var highlightedRouteAppId: String? = nil
@@ -95,10 +96,12 @@ struct OverviewTabView: View {
                                     .padding(.leading, 46)
                                     .padding(.trailing, 10)
                             }
+                            let useClaudeGate = snapshot.id == "claude" && engine.guardProxyStatus.running && engine.guardProxyStatus.listenPort > 0
                             AppMonitorRow(
                                 snapshot: snapshot,
-                                proxyHost: engine.tunnelHealth.detectedProxyHost,
-                                proxyPort: engine.tunnelHealth.detectedProxyPort,
+                                proxyHost: useClaudeGate ? "127.0.0.1" : engine.tunnelHealth.detectedProxyHost,
+                                proxyPort: useClaudeGate ? engine.guardProxyStatus.listenPort : engine.tunnelHealth.detectedProxyPort,
+                                proxyScheme: useClaudeGate ? "http" : "socks5",
                                 isExpanded: expandedAppId == snapshot.id,
                                 isRouteFocused: displayedRouteSnapshots.contains(where: { $0.id == snapshot.id }),
                                 onToggleExpand: {
@@ -475,32 +478,70 @@ struct OverviewTabView: View {
         let h = engine.tunnelHealth
         let port = gp.listenPort > 0 ? gp.listenPort : s.guardProxyPort
         let up = gp.upstreamAddr.isEmpty ? "\(h.detectedProxyHost):\(h.detectedProxyPort)" : gp.upstreamAddr
+        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
+        let isCollapsed: Bool = {
+            switch guardProxyCollapsePref {
+            case "collapsed": return true
+            case "expanded": return false
+            default:
+                return (gp.running && h.claudeBoundToGuardProxy && gp.lastError.isEmpty)
+                    || (!gp.running && isPureTun && gp.lastError.isEmpty)
+            }
+        }()
+        let shortUpstream: String = up.hasPrefix("127.0.0.1:") ? String(up.dropFirst("127.0.0.1".count)) : up
+        let compactRouteText = ":\(port) → \(shortUpstream)"
 
         return VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 6) {
-                Image(systemName: gp.running ? "checkmark.shield.fill" : "shield")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(gp.running ? palette.safe : palette.textSecondary)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        guardProxyCollapsePref = isCollapsed ? "expanded" : "collapsed"
+                    }
+                } label: {
+                    HStack(spacing: 5.5) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .frame(width: 9)
 
-                Text("安全闸门代理")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
+                        Image(systemName: gp.running ? "checkmark.shield.fill" : "shield")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(gp.running ? palette.safe : palette.textSecondary)
 
-                StatusBadge(
-                    text: gp.running ? "127.0.0.1:\(port) → \(up)" : (gp.lastError.isEmpty ? ((!h.proxyPortOpen && h.shadowrocketTunnelUp) ? "纯 TUN 无需闸门" : "未开启") : "启动失败"),
-                    color: gp.running ? palette.safe : (gp.lastError.isEmpty ? palette.textMuted : palette.danger)
-                )
+                        Text("安全闸门代理")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
 
-                StatusBadge(
-                    text: h.claudeBoundToGuardProxy ? "Claude 已接入" : (h.claudeSettingsBound ? "CLI 仅直连上游" : "CLI 未绑定"),
-                    color: h.claudeBoundToGuardProxy ? palette.safe : (h.claudeSettingsBound ? palette.warning : palette.textMuted)
-                )
+                        StatusBadge(
+                            text: gp.running ? compactRouteText : (gp.lastError.isEmpty ? (isPureTun ? "纯 TUN 无需闸门" : "未开启") : "启动失败"),
+                            color: gp.running ? palette.safe : (gp.lastError.isEmpty ? palette.textMuted : palette.danger)
+                        )
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(gp.running ? "本地安全闸门监听 127.0.0.1:\(port) → 上游 \(up)" : gp.lastError)
 
-                Spacer(minLength: 4)
+                        StatusBadge(
+                            text: h.claudeBoundToGuardProxy ? "Claude 已接入" : (h.claudeSettingsBound ? "未接入闸门" : "未绑定"),
+                            color: h.claudeBoundToGuardProxy ? palette.safe : (h.claudeSettingsBound ? palette.warning : palette.textMuted)
+                        )
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isCollapsed ? "展开安全闸门详情与测试" : "收起安全闸门详情")
 
                 Toggle("", isOn: Binding(
                     get: { engine.settings.guardProxyEnabled },
                     set: { val in
+                        if val && !h.claudeBoundToGuardProxy {
+                            guardProxyCollapsePref = "expanded"
+                        }
                         engine.setGuardProxyEnabled(val)
                     }
                 ))
@@ -509,57 +550,96 @@ struct OverviewTabView: View {
                 .controlSize(.small)
             }
 
-            HStack(spacing: 6) {
-                Button(h.claudeBoundToGuardProxy ? "切回直连上游" : "将 Claude 接入闸门") {
-                    _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(h.claudeBoundToGuardProxy ? palette.tunnel : palette.safe)
-                .controlSize(.mini)
+            if !isCollapsed {
+                let claudeSnap = engine.snapshots.first(where: { $0.id == "claude" })
+                let claudeBundle = claudeSnap?.config.bundlePath ?? "/Applications/Claude.app"
+                let hasClaudeDesktop = FileManager.default.fileExists(atPath: claudeBundle)
+                let desktopViaGate = gp.running && (claudeSnap?.connections.contains(where: {
+                    $0.remotePort == port && ($0.remoteIP == "127.0.0.1" || $0.remoteIP == "::1")
+                }) ?? false)
 
-                Button("演练跳 IP 拦截") {
-                    Task { _ = await engine.runGuardProxyDrill() }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-
-                Toggle("退出宁断不漏", isOn: Binding(
-                    get: { engine.settings.guardProxyFailClosedOnQuit },
-                    set: { val in
-                        engine.setGuardProxyFailClosedOnQuit(val)
+                HStack(spacing: 6) {
+                    Button(h.claudeBoundToGuardProxy ? "取消接入" : "接入 Claude") {
+                        _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
                     }
-                ))
-                .font(.system(size: 10))
-                .foregroundStyle(palette.textSecondary)
-                .toggleStyle(.checkbox)
-                .controlSize(.mini)
-                .help("开启后，退出 AI NetGuard 不会把 ~/.claude/settings.json 改回上游端口，避免在无监护状态下外泄")
+                    .buttonStyle(.borderedProminent)
+                    .tint(h.claudeBoundToGuardProxy ? palette.tunnel : palette.safe)
+                    .controlSize(.mini)
 
-                Spacer(minLength: 2)
-            }
+                    Button("测试拦截") {
+                        Task { _ = await engine.runGuardProxyDrill() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
 
-            let verDesc = gp.lastVerifiedIP.isEmpty
-                ? "待首次连接核验"
-                : "\(gp.lastVerifiedCountry.isEmpty ? "?" : gp.lastVerifiedCountry) \(gp.lastVerifiedIP)"
-            let blockDesc = gp.lastBlockReason.isEmpty ? "" : " · 最近拦截: \(gp.lastBlockHost) (\(gp.lastBlockReason))"
-            Text("放行 \(gp.allowedCount) · 事前拦截 \(gp.blockedCount) (0字节外泄) · 切断旧通道 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 最近核验: \(verDesc)\(blockDesc)")
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(2)
+                    if gp.running && hasClaudeDesktop {
+                        if desktopViaGate {
+                            StatusBadge(text: "桌面版已走闸门", color: palette.safe)
+                        } else {
+                            Button("经闸门重启桌面版") {
+                                _ = engine.launchClaudeDesktopViaGuardProxy()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("使用 --proxy-server=http://127.0.0.1:\(port) 重启 Claude Desktop，让桌面版也经安全闸门校验")
+                        }
+                    }
 
-            if let drill = engine.guardDrillResult {
-                Text("\(drill.passed ? "✅" : "⚠") \(drill.detail) (\(drill.latencyMs)ms)")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(drill.passed ? palette.safe : palette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let bindMsg = engine.claudeGateBindFeedback {
-                Text(bindMsg)
+                    Spacer(minLength: 2)
+                }
+
+                HStack(spacing: 10) {
+                    Toggle("每次新建连接实时核验 (0缓存)", isOn: Binding(
+                        get: { engine.settings.guardProxyStrictNoCache },
+                        set: { val in
+                            engine.setGuardProxyStrictNoCache(val)
+                        }
+                    ))
                     .font(.system(size: 10))
-                    .foregroundStyle(palette.tunnel)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(palette.textSecondary)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .help("开启后每次新建连接都实时查当前出口 IP，查不到或已变更立即拒连并断开旧连接，防止上游静默换 IP")
+
+                    Toggle("退出时保持拦截", isOn: Binding(
+                        get: { engine.settings.guardProxyFailClosedOnQuit },
+                        set: { val in
+                            engine.setGuardProxyFailClosedOnQuit(val)
+                        }
+                    ))
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textSecondary)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .help("退出软件后不自动恢复直连，避免失去保护")
+
+                    Spacer(minLength: 2)
+                }
+
+                let verDesc = gp.lastVerifiedIP.isEmpty
+                    ? "待首次核验"
+                    : "\(gp.lastVerifiedCountry.isEmpty ? "?" : gp.lastVerifiedCountry) \(gp.lastVerifiedIP)"
+                let blockDesc = gp.lastBlockReason.isEmpty ? "" : " · 最近拦截：\(gp.lastBlockHost)"
+                Text("127.0.0.1:\(port) → \(up) · 放行 \(gp.allowedCount) · 拦截 \(gp.blockedCount) · 断开旧连接 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 核验：\(verDesc)\(blockDesc)")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+
+                if let drill = engine.guardDrillResult {
+                    Text("\(drill.passed ? "✅" : "⚠") \(drill.detail) (\(drill.latencyMs)ms)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(drill.passed ? palette.safe : palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let bindMsg = engine.claudeGateBindFeedback {
+                    Text(bindMsg)
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.tunnel)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, isCollapsed ? 7 : 10)
         .liquidGlassCard(
             accent: gp.running ? palette.safe : nil,
             tint: gp.running ? palette.safe.opacity(0.05) : nil,
@@ -888,6 +968,7 @@ struct AppMonitorRow: View {
     let snapshot: AppNetworkSnapshot
     let proxyHost: String
     let proxyPort: Int
+    var proxyScheme: String = "socks5"
     let isExpanded: Bool
     var isRouteFocused: Bool = false
     let onToggleExpand: () -> Void
@@ -926,20 +1007,20 @@ struct AppMonitorRow: View {
     }
 
     private var statusBadgeTooltip: String {
-        if snapshot.isFrozen { return "已冻结：检测到直连或 IP 漂移，已暂停该应用进程保护账号，代理恢复后自动解冻" }
-        if snapshot.hasWebRTCLeak { return "WebRTC 泄漏：检测到 UDP/STUN 直连出站，建议开启代理 TUN 模式并启用 UDP 转发" }
-        if snapshot.hasDirectLeak { return "直连泄漏：应用正通过物理网卡直接出站！请检查分流规则或开启断网保护" }
-        if snapshot.exitIPDriftMessage != nil { return "IP 漂移：出口 IP 相对锁定基准发生变动，已触发锁 IP 防护" }
-        if snapshot.geoViolationMessage != nil { return "围栏违规：当前出口地区不在允许国家列表内" }
-        if snapshot.hasTunnelOnlyWarning { return "仅 TUN：已开启「严检」，但应用目前仅走了虚拟网卡隧道、未走显式代理端口，TUN 闪断时存在回退风险" }
+        if snapshot.isFrozen { return "已冻结：检测到直连或换 IP，已暂停该应用保护账号，代理恢复后自动继续" }
+        if snapshot.hasWebRTCLeak { return "WebRTC 泄漏：检测到 UDP 直连外网，建议在代理软件开启 TUN 与 UDP 转发" }
+        if snapshot.hasDirectLeak { return "检测到直连外网，未走代理！请检查分流规则或开启断网保护" }
+        if snapshot.exitIPDriftMessage != nil { return "IP 漂移：出口 IP 与锁定基准不一致，已触发锁 IP 保护" }
+        if snapshot.geoViolationMessage != nil { return "地区不符：当前出口地区不在允许范围内" }
+        if snapshot.hasTunnelOnlyWarning { return "当前仅走虚拟网卡，未锁定代理端口，切换网络时可能有短暂直连风险" }
         if let route = snapshot.primaryRoute {
             switch route {
-            case .proxyLock: return "代理锁死：正显式连入本地代理端口，代理离线立即失败，最稳固"
-            case .shadowrocketTUN: return "VPN TUN：流量经由虚拟网卡隧道转发"
+            case .proxyLock: return "端口锁定：正走本地代理端口，代理断开会立即停连，最稳妥"
+            case .shadowrocketTUN: return "VPN TUN：流量经由虚拟网卡转发"
             case .aTrust: return "企业内网隧道"
-            case .tailscale: return "Tailscale Mesh 隧道"
+            case .tailscale: return "Tailscale 隧道"
             case .localIPC: return "本机进程间通信"
-            case .directLeak: return "物理网卡直连泄漏"
+            case .directLeak: return "直连外网"
             case .unknown: return "未知路由"
             }
         }
@@ -1193,7 +1274,8 @@ struct AppMonitorRow: View {
                             SystemCollectors.safeLaunchApp(
                                 bundlePath: bundlePath,
                                 proxyHost: targetProxy.host,
-                                proxyPort: targetProxy.port
+                                proxyPort: targetProxy.port,
+                                scheme: proxyScheme
                             )
                         } label: {
                             Label("经 :\(targetProxy.port) 启动", systemImage: "play.circle")
@@ -1204,7 +1286,7 @@ struct AppMonitorRow: View {
                                 .liquidGlassPill(tint: palette.tunnel.opacity(0.10))
                         }
                         .buttonStyle(.plain)
-                        .help("附加 --proxy-server=socks5://\(targetProxy.host):\(targetProxy.port) 启动该应用")
+                        .help("附加 --proxy-server=\(proxyScheme)://\(targetProxy.host):\(targetProxy.port) 启动该应用")
                     }
                 }
 
@@ -1244,7 +1326,8 @@ struct AppMonitorRow: View {
                         SystemCollectors.safeLaunchApp(
                             bundlePath: bundlePath,
                             proxyHost: targetProxy.host,
-                            proxyPort: targetProxy.port
+                            proxyPort: targetProxy.port,
+                            scheme: proxyScheme
                         )
                     }
                     .buttonStyle(.borderedProminent)
@@ -1389,13 +1472,15 @@ struct HelpGlossaryPopoverView: View {
     @Environment(\.appPalette) private var palette
     @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
     var onReopenOnboarding: () -> Void = {}
+    var onOpenAbout: (() -> Void)? = nil
+    var onOpenFeedback: (() -> Void)? = nil
 
     private let items: [(title: String, detail: String)] = [
-        ("代理锁死（最稳）", "应用显式连入本地代理端口（如 :1087 / :7897），代理端口一断立刻报错，绝不回退直连。"),
-        ("仅 TUN（黄色预警）", "该应用开了「严检」，但实际只经过虚拟网卡 TUN、未走显式代理端口。此刻没泄漏，但切换 Wi-Fi 瞬间可能回退直连。"),
-        ("严检（开关）", "强制要求走显式本地代理端口；开启后不仅会把纯 TUN 标黄预警，本地代理端口离线时也会立刻触发断网保护。"),
-        ("锁IP（开关）", "同国家内换 IP（如住宅切机房）也会冻结保护。Claude 强烈建议开启；按域名分流或动态节点的浏览器应关闭。"),
-        ("断网保护（Kill Switch）", "发生直连泄漏或 IP 漂移时自动暂停（SIGSTOP）或退出进程；代理恢复后自动解冻续跑。")
+        ("端口锁定（最稳）", "应用强制走本地代理端口，代理一断立刻停连，绝不回退直连。"),
+        ("仅 TUN（黄色预警）", "当前只通过虚拟网卡转发，未锁定代理端口；网络切换瞬间可能有短暂直连风险。"),
+        ("严检", "强制应用走本地代理端口；端口断开时立即触发断网保护。"),
+        ("锁IP", "出口 IP 一旦变化就触发保护（哪怕仍在同一国家），适合 Claude 等风控严格的应用。"),
+        ("断网保护", "检测到直连或换 IP 时自动暂停或退出应用，网络恢复后自动继续。")
     ]
 
     var body: some View {
@@ -1426,6 +1511,46 @@ struct HelpGlossaryPopoverView: View {
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+            Divider().opacity(0.22)
+
+            HStack(spacing: 8) {
+                if let onOpenAbout {
+                    Button {
+                        onOpenAbout()
+                    } label: {
+                        Label("关于与更新", systemImage: "info.circle")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                if let onOpenFeedback {
+                    Button {
+                        onOpenFeedback()
+                    } label: {
+                        Label("反馈问题", systemImage: "envelope")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                Spacer()
+
+                Button {
+                    NSWorkspace.shared.open(UpdateManager.repoURL)
+                } label: {
+                    HStack(spacing: 4) {
+                        GitHubIconView(size: 11)
+                        Text("GitHub")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)

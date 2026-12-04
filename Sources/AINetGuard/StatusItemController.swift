@@ -100,6 +100,37 @@ final class StatusItemController: NSObject {
         }
     }
 
+    func showPanel() {
+        syncAppearance(engine.settings.themeMode)
+        if let glassPanel {
+            if let button = statusItem.button,
+               let win = button.window,
+               win.isVisible,
+               button.bounds.width > 0 {
+                if !glassPanel.isShown {
+                    glassPanel.present(from: button)
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            } else {
+                DashboardWindowController.shared.show(engine: engine)
+            }
+            return
+        }
+
+        if let button = statusItem.button,
+           let win = button.window,
+           win.isVisible,
+           button.bounds.width > 0 {
+            NSApp.activate(ignoringOtherApps: true)
+            if !popover.isShown {
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            }
+        } else {
+            DashboardWindowController.shared.show(engine: engine)
+        }
+    }
+
     private func syncAppearance(_ mode: AppThemeMode) {
         let appearance = mode.nsAppearance
         glassPanel?.setAppearance(appearance)

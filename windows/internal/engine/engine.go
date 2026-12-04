@@ -1211,7 +1211,9 @@ func (e *MonitorEngine) syncGuardProxy() error {
 		expCountries = strings.TrimSpace(s.ExpectedExitCountry)
 	}
 	ttl := time.Duration(s.GuardProxyCacheTTLSeconds * float64(time.Second))
-	if ttl < 500*time.Millisecond {
+	if s.GuardProxyStrictNoCache {
+		ttl = 0
+	} else if ttl < 500*time.Millisecond {
 		ttl = 3 * time.Second
 	}
 
@@ -1227,6 +1229,7 @@ func (e *MonitorEngine) syncGuardProxy() error {
 		EnforceIPDrift:        claudeCfg.FreezeOnExitIPChange || s.KillSwitchOnExitIPDrift,
 		KillSwitchPausedUntil: paused,
 		CacheTTL:              ttl,
+		StrictNoCache:         s.GuardProxyStrictNoCache,
 	})
 
 	isRunning := e.guardProxy.Status().Running
@@ -1345,7 +1348,7 @@ func (e *MonitorEngine) guardNodeWatcherLoop() {
 	}
 }
 
-func (e *MonitorEngine) SetGuardProxyConfig(enabled bool, port int, cacheTTL float64, failClosed bool) error {
+func (e *MonitorEngine) SetGuardProxyConfig(enabled bool, port int, cacheTTL float64, strictNoCache bool, failClosed bool) error {
 	if port < 1024 || port > 65535 {
 		port = 18999
 	}
@@ -1361,6 +1364,7 @@ func (e *MonitorEngine) SetGuardProxyConfig(enabled bool, port int, cacheTTL flo
 	s.GuardProxyEnabled = enabled
 	s.GuardProxyPort = port
 	s.GuardProxyCacheTTLSeconds = cacheTTL
+	s.GuardProxyStrictNoCache = strictNoCache
 	s.GuardProxyFailClosedOnQuit = failClosed
 	e.settings = s
 	e.mu.Unlock()
@@ -1390,7 +1394,7 @@ func (e *MonitorEngine) BindClaudeToGuardProxy(bind bool) (string, error) {
 
 	if bind {
 		if !s.GuardProxyEnabled || (e.guardProxy != nil && !e.guardProxy.Status().Running) {
-			if err := e.SetGuardProxyConfig(true, gPort, s.GuardProxyCacheTTLSeconds, s.GuardProxyFailClosedOnQuit); err != nil {
+			if err := e.SetGuardProxyConfig(true, gPort, s.GuardProxyCacheTTLSeconds, s.GuardProxyStrictNoCache, s.GuardProxyFailClosedOnQuit); err != nil {
 				return "", fmt.Errorf("启动安全闸门失败: %w", err)
 			}
 		}

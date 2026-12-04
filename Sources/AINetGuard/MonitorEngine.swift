@@ -206,6 +206,7 @@ final class MonitorEngine: ObservableObject {
             old.guardProxyEnabled == newSettings.guardProxyEnabled &&
             old.guardProxyPort == newSettings.guardProxyPort &&
             old.guardProxyCacheTTLSeconds == newSettings.guardProxyCacheTTLSeconds &&
+            old.guardProxyStrictNoCache == newSettings.guardProxyStrictNoCache &&
             old.guardProxyFailClosedOnQuit == newSettings.guardProxyFailClosedOnQuit &&
             old.monitoredApps == newSettings.monitoredApps
 
@@ -220,6 +221,7 @@ final class MonitorEngine: ObservableObject {
             || newSettings.guardProxyEnabled != old.guardProxyEnabled
             || newSettings.guardProxyPort != old.guardProxyPort
             || newSettings.guardProxyCacheTTLSeconds != old.guardProxyCacheTTLSeconds
+            || newSettings.guardProxyStrictNoCache != old.guardProxyStrictNoCache
             || newSettings.monitoredApps != old.monitoredApps
         let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
 
@@ -718,7 +720,7 @@ final class MonitorEngine: ObservableObject {
                 NSWorkspace.shared.open(fallback)
             }
         case .launchDetectedProxyApp:
-            if let app = RuleGenerator.detectedAnyProxyApp() {
+            if let app = RuleGenerator.preferredProxyApp(for: tunnelHealth) {
                 NSWorkspace.shared.openApplication(
                     at: URL(fileURLWithPath: app.path),
                     configuration: NSWorkspace.OpenConfiguration(),
@@ -1427,7 +1429,8 @@ final class MonitorEngine: ObservableObject {
             baselineExitIP: lastStableExitIPByApp["claude"] ?? "",
             enforceIPDrift: (claudeCfg?.freezeOnExitIPChange ?? false) || s.killSwitchOnExitIPDrift,
             killSwitchPausedUntil: killSwitchPausedUntil,
-            cacheTTLSeconds: ttl
+            cacheTTLSeconds: s.guardProxyStrictNoCache ? 0.0 : ttl,
+            strictNoCache: s.guardProxyStrictNoCache
         ))
 
         let currentStatus = guardProxyServer.status()
@@ -1457,6 +1460,37 @@ final class MonitorEngine: ObservableObject {
         var s = settings
         s.guardProxyFailClosedOnQuit = failClosed
         updateSettings(s)
+    }
+
+    func setGuardProxyStrictNoCache(_ strict: Bool) {
+        var s = settings
+        s.guardProxyStrictNoCache = strict
+        updateSettings(s)
+        if strict {
+            guardProxyServer.invalidateCache(reason: "strict-no-cache")
+        }
+        syncGuardProxy()
+    }
+
+    @discardableResult
+    func launchClaudeDesktopViaGuardProxy() -> Bool {
+        let gPort = (settings.guardProxyPort >= 1024 && settings.guardProxyPort <= 65535) ? settings.guardProxyPort : 18999
+        if !settings.guardProxyEnabled || !guardProxyServer.status().running {
+            setGuardProxyEnabled(true)
+        }
+        guard guardProxyServer.status().running else {
+            claudeGateBindFeedback = "安全闸门未就绪，无法启动 Claude 桌面版"
+            return false
+        }
+        let configuredPath = settings.monitoredApps.first(where: { $0.id == "claude" })?.bundlePath
+        let candidates = [configuredPath, "/Applications/Claude.app"].compactMap { $0 }
+        guard let targetBundle = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            claudeGateBindFeedback = "未在本机找到 Claude.app（仅使用终端 CLI 可忽略）"
+            return false
+        }
+        SystemCollectors.safeLaunchApp(bundlePath: targetBundle, proxyHost: "127.0.0.1", proxyPort: gPort, scheme: "http")
+        claudeGateBindFeedback = "已通过闸门 127.0.0.1:\(gPort) 重启 Claude 桌面版，发一条消息即可看到放行计数增长"
+        return true
     }
 
     @discardableResult

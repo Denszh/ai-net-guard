@@ -97,6 +97,10 @@ func SafeLaunchApp(_ string, _ string, _ int) error {
 	return fmt.Errorf("SafeLaunchApp 仅在 Windows 上可用")
 }
 
+func SafeLaunchAppWithScheme(_ string, _ string, _ string, _ int) error {
+	return fmt.Errorf("SafeLaunchApp 仅在 Windows 上可用")
+}
+
 func OpenBrowser(url string) {
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("open", url).Start()

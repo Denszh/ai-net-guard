@@ -40,7 +40,7 @@ enum HealthAuditEngine {
 
         // 2. VPN / TUN tunnel active (+15)
         let tunPass = tunnelHealth.shadowrocketTunnelUp
-        let detectedProxyApp = RuleGenerator.detectedAnyProxyApp()
+        let detectedProxyApp = RuleGenerator.preferredProxyApp(for: tunnelHealth)
         items.append(HealthCheckItem(
             id: "vpn_tun",
             title: "VPN / TUN 虚拟网卡接管",

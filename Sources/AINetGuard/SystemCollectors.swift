@@ -8,7 +8,7 @@ enum SystemCollectors {
     ]
 
     private static let commonProxyPorts: [Int] = [
-        1087, 7897, 7890, 7891, 6152, 6153, 9090, 1082, 1080, 10808, 10809, 2080, 20170, 20171, 12334
+        1087, 7897, 7890, 7891, 6152, 6153, 9090, 1082, 1080, 10808, 10809, 2080, 20170, 20171, 12334, 1235
     ]
 
     static func runTool(_ path: String, args: [String], timeout: TimeInterval = 5.0) -> String {
@@ -135,7 +135,8 @@ enum SystemCollectors {
         "Shadowrocket": [1082, 1087],
         "Surge": [6152, 6153],
         "Quantumult X": [9090],
-        "sing-box": [2080, 2081]
+        "sing-box": [2080, 2081],
+        "Crown": [1235]
     ]
 
     /// 从所有用户的进程里识别正在运行的代理客户端（`ps` 能看到 root 进程，lsof 不能）。
@@ -189,6 +190,7 @@ enum SystemCollectors {
         if lower.contains("sing-box") || lower.contains("singbox") { return "sing-box" }
         if lower.contains("v2ray") || lower.contains("xray") { return "V2Ray/Xray" }
         if lower.contains("nekoray") || lower.contains("nekobox") { return "NekoBox" }
+        if lower.contains("crown") { return "Crown" }
         if lower.contains("trojan") { return "Trojan" }
         return nil
     }
@@ -224,7 +226,8 @@ enum SystemCollectors {
             "Hiddify": ["Hiddify.app"],
             "sing-box": ["SFM.app", "sing-box.app"],
             "V2Ray/Xray": ["v2rayN.app", "V2RayU.app"],
-            "NekoBox": ["NekoBox.app", "NekoRay.app"]
+            "NekoBox": ["NekoBox.app", "NekoRay.app"],
+            "Crown": ["Crown.app"]
         ]
         var bundleNames = bundleNamesByKey[name] ?? []
         let exactBundle = "\(name).app"
@@ -1076,7 +1079,7 @@ enum SystemCollectors {
         return NetworkClassifier.parseSTUNBindingResponse(Data(recvBuf.prefix(n)), expectedTransactionId: txData)
     }
 
-    static func safeLaunchApp(bundlePath: String, proxyHost: String, proxyPort: Int) {
+    static func safeLaunchApp(bundlePath: String, proxyHost: String, proxyPort: Int, scheme: String = "socks5") {
         let name = URL(fileURLWithPath: bundlePath).deletingPathExtension().lastPathComponent
         _ = runTool("/usr/bin/killall", args: [name], timeout: 2.0)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
@@ -1085,7 +1088,7 @@ enum SystemCollectors {
                 args: [
                     "-a", bundlePath,
                     "--args",
-                    "--proxy-server=socks5://\(proxyHost):\(proxyPort)",
+                    "--proxy-server=\(scheme)://\(proxyHost):\(proxyPort)",
                     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE \(proxyHost)"
                 ],
                 timeout: 4.0

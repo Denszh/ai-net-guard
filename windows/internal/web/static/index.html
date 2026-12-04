@@ -162,6 +162,39 @@
     background: rgba(245,158,11,.10); border: 1px solid rgba(245,158,11,.42);
     display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
+  .gh-icon-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 7px 10px;
+  }
+  .upd-modal { width: min(540px, 100%); padding: 0; overflow: hidden; }
+  .upd-modal-head {
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+    padding: 15px 20px; border-bottom: 1px solid rgba(148,163,184,.14);
+  }
+  .upd-modal-title { font-size: 15px; font-weight: 700; color: var(--text); }
+  .upd-modal-sub { font-size: 12px; color: var(--muted); }
+  .upd-modal-body { padding: 16px 20px; max-height: 58vh; overflow-y: auto; }
+  .upd-cat-head {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; font-weight: 700; color: var(--text); margin: 14px 0 8px;
+  }
+  .upd-cat-count { font-size: 12px; color: var(--muted); font-weight: 500; font-family: ui-monospace, Consolas, monospace; }
+  .upd-bullet-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; }
+  .upd-bullet-list li { font-size: 13px; line-height: 1.55; color: #e2e8f0; }
+  .upd-bullet-list code {
+    font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
+    background: rgba(148,163,184,.16); padding: 1px 6px; border-radius: 5px; color: #f8fafc;
+  }
+  .upd-ver-tag { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--muted); margin-left: 6px; }
+  .upd-modal-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 13px 20px; border-top: 1px solid rgba(148,163,184,.14);
+  }
+  .fb-textarea {
+    width: 100%; min-height: 88px; resize: vertical; background: rgba(15,23,42,.8);
+    color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; font-size: 13px; font-family: inherit;
+  }
 </style>
 </head>
 <body>
@@ -187,7 +220,10 @@
       <button onclick="probeNow()" title="立即探测出口 IP、延迟与 WebRTC 防泄漏状态">立即测速</button>
       <button class="primary" onclick="lockExit()" title="把当前出口 IP 锁定为唯一合规基准，换 IP 即告警">固定当前 IP</button>
       <button onclick="openHelp()">? 新手引导</button>
-      <button id="btnUpdateChip" onclick="handleUpdateChipClick()" title="点击检查 GitHub Releases 最新版本">检查更新</button>
+      <button class="gh-icon-btn" onclick="openSystem('github')" title="打开 GitHub 开源仓库">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5.5 5.55.5 12.1c0 5.2 3.35 9.55 7.85 11 .6.1.8-.25.8-.7v-2.25c-3.15.7-3.6-1.55-3.6-1.55-.55-1.4-1.25-1.65-1.25-1.65-1.1-.7.1-.5.1-.5 1.1.1 1.75 1.2 1.75 1.2 1.05 1.8 2.7 1.25 3.1.75.1-.75.4-1.3.7-1.6-2.55-.3-5.15-1.3-5.15-5.6 0-1.25.45-2.3 1.2-3.25-.15-.3-.55-1.5.1-3.2 0 0 1-.3 3.15 1.2 1.85-.5 3.65-.5 5.5 0 2.15-1.5 3.15-1.2 3.15-1.2.65 1.7.25 2.9.1 3.2.75.95 1.2 2 1.2 3.25 0 4.3-2.6 5.3-5.2 5.6.4.35.85 1.1.85 2.2v3.4c0 .45.2.8.8.7 4.5-1.45 7.85-5.8 7.85-11C23.5 5.55 18.63.5 12 .5z"/></svg>
+      </button>
+      <button id="btnUpdateChip" onclick="handleUpdateChipClick()" title="查看更新内容并检查 GitHub Releases 最新版本">检查更新</button>
       <button onclick="openSettings()">⚙ 设置</button>
     </div>
   </div>
@@ -295,20 +331,30 @@
     </div>
 
     <div class="glass card" id="guardGateCard" style="margin-bottom:12px">
-      <div class="section-title">
-        <span>🛡 本地安全闸门代理（事前 0 漏网） <span class="badge b-idle" id="gpStatusBadge" style="margin-left:6px">未开启</span> <span class="badge b-idle" id="gpClaudeBadge" style="margin-left:4px">Claude 未接入</span></span>
+      <div class="section-title" id="gpHeaderRow">
+        <span onclick="toggleGuardGateCollapse()" style="cursor:pointer;user-select:none" title="点击展开或收起详情">🛡 安全闸门代理 <span class="badge b-idle" id="gpStatusBadge" style="margin-left:6px">未开启</span> <span class="badge b-idle" id="gpClaudeBadge" style="margin-left:4px">未绑定</span></span>
         <div class="actions">
-          <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="退出 AI NetGuard 时不把 ~/.claude/settings.json 改回直连，宁断网不裸连">
-            <input type="checkbox" id="gpFailClosed" onchange="toggleGuardFailClosed(this.checked)"> 退出宁断不漏
-          </label>
           <button id="btnToggleGuardGate" onclick="toggleGuardProxy()">开启安全闸门</button>
-          <button id="btnBindClaudeGate" class="emerald" onclick="toggleBindClaudeGate()">将 Claude 接入闸门</button>
-          <button onclick="runGuardDrill()">演练跳 IP 拦截</button>
+          <button id="btnCollapseGuardGate" onclick="toggleGuardGateCollapse()">▾ 收起</button>
         </div>
       </div>
-      <div class="sub" id="gpSummary" style="line-height:1.5">开启后，对 claude.ai / anthropic.com 的每次新连接在放行前先验明上游出口 IP；若节点漂移立即返回 503 并切断活跃长连接，避免“跳 IP 后的第一笔请求”外泄。</div>
-      <div id="gpMetrics" class="sub" style="margin-top:6px;font-family:ui-monospace,Consolas,monospace"></div>
-      <div id="gpDrillFeedback" class="onboard-feedback"></div>
+      <div id="gpBody">
+        <div class="actions" style="margin-bottom:8px;flex-wrap:wrap">
+          <button id="btnBindClaudeGate" class="emerald" onclick="toggleBindClaudeGate()">接入 Claude</button>
+          <button onclick="runGuardDrill()">测试拦截</button>
+          <span class="badge b-proxyLock" id="gpDesktopGateBadge" style="display:none">桌面版已走闸门</span>
+          <button id="gpDesktopGateBtn" style="display:none" onclick="launchClaudeDesktopViaGate()" title="使用 http://127.0.0.1:18999 重启 Claude 桌面版">经闸门重启 Claude 桌面版</button>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="开启后每次新建连接都实时查当前出口 IP，查不到或已变更立即拒连并断开旧连接，防止上游静默换 IP">
+            <input type="checkbox" id="gpStrictNoCache" onchange="toggleGuardStrictNoCache(this.checked)"> 每次新建连接实时核验 (0缓存)
+          </label>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="退出软件后不自动恢复直连，避免失去保护">
+            <input type="checkbox" id="gpFailClosed" onchange="toggleGuardFailClosed(this.checked)"> 退出时保持拦截
+          </label>
+        </div>
+        <div class="sub" id="gpSummary" style="line-height:1.5">代理换 IP 时提前拦截新请求并断开旧连接，防止切换瞬间漏连。</div>
+        <div id="gpMetrics" class="sub" style="margin-top:6px;font-family:ui-monospace,Consolas,monospace"></div>
+        <div id="gpDrillFeedback" class="onboard-feedback"></div>
+      </div>
     </div>
 
     <div class="glass card">
@@ -365,7 +411,7 @@
           <span>Kill Switch 沙盒演练</span>
           <button class="primary" onclick="runDryRunNow()">运行演练</button>
         </div>
-        <div id="dryRunBox" class="sub">点击「运行演练」模拟直连泄漏并验证 NtSuspendProcess / Terminate 阻断链路。</div>
+        <div id="dryRunBox" class="sub">点击「运行演练」模拟直连异常，测试断网保护是否能正常拦住应用。</div>
       </div>
     </div>
 
@@ -455,9 +501,6 @@
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setAutoResume"> 代理恢复自动解冻</label>
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setIPDrift"> 同国家换 IP 触发断网锁</label>
         <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setStartup" onchange="toggleStartup(this.checked)"> Windows 开机自动启动</label>
-        <label style="display:block;margin-bottom:6px;font-size:13px"><input type="checkbox" id="setAutoCheckUpdates"> 启动后自动检查软件更新</label>
-        <label style="display:block;margin-bottom:8px;font-size:13px"><input type="checkbox" id="setReceiveBetaUpdates"> 接收预览版更新 (Beta)</label>
-        <button onclick="checkForUpdate(false)">立即检查更新</button>
       </div>
       <div class="glass card">
         <div class="section-title">CLI & MCP 接入命令</div>
@@ -478,6 +521,24 @@
       <div id="disableAppGuide" class="route-guide-banner"></div>
     </div>
 
+    <div class="glass card" style="margin-bottom:12px">
+      <div class="section-title">
+        <span>关于 AI NetGuard、软件更新与问题反馈</span>
+        <span class="badge" id="aboutVerBadge">-</span>
+      </div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <label style="font-size:13px"><input type="checkbox" id="setAutoCheckUpdates"> 启动后自动检查软件更新</label>
+        <label style="font-size:13px"><input type="checkbox" id="setReceiveBetaUpdates"> 接收预览版更新 (Beta)</label>
+      </div>
+      <div class="actions">
+        <button class="primary" onclick="openUpdateModal(true)">查看更新内容</button>
+        <button onclick="checkForUpdate(false)">检查更新</button>
+        <button class="emerald" onclick="openFeedbackModal()">反馈问题与建议</button>
+        <button onclick="openSystem('github')">GitHub 仓库</button>
+        <button onclick="openSystem('docs')">使用指南</button>
+      </div>
+    </div>
+
     <div class="actions" style="justify-content:flex-end">
       <button onclick="undoLast()">撤销上次配置</button>
       <button class="primary" onclick="saveSettings()">保存配置</button>
@@ -490,30 +551,31 @@
     <div class="section-title">
       <span>? 新手指南 & 界面名词白话说明</span>
       <div class="actions">
+        <button onclick="openFeedbackModal()">反馈问题与建议</button>
         <button class="emerald" onclick="reopenOnboarding()">重新展开首页 3 步向导</button>
         <button onclick="closeHelp()">关闭</button>
       </div>
     </div>
     <div class="glossary-grid" style="margin-bottom:12px">
       <div class="glossary-item">
-        <h4>🟢 代理锁死（最安全）</h4>
-        <p>应用正显式连接本机代理端口（如 <code>127.0.0.1:7897</code>）。只要代理软件关了，应用请求会直接报错，<strong>绝不会偷偷走普通宽带直连</strong>。</p>
+        <h4>🟢 端口锁定（最稳）</h4>
+        <p>应用强制走本地代理端口（如 <code>127.0.0.1:7897</code>）。只要代理关闭，应用请求会立即停连，<strong>绝不回退普通宽带直连</strong>。</p>
       </div>
       <div class="glossary-item">
         <h4>🟡 仅 TUN（黄色预警）</h4>
-        <p>表示你给该应用开了「严检」，但它没有走 <code>:7897</code> 端口，而是只靠虚拟网卡 TUN 兜底。虽然此刻没泄漏，但切换 Wi-Fi 或睡眠唤醒瞬间存在回退直连风险。</p>
+        <p>表示当前只通过虚拟网卡转发，未锁定代理端口；在切换 Wi-Fi 或休眠唤醒瞬间可能有短暂直连风险。</p>
       </div>
       <div class="glossary-item">
-        <h4>🔍 严检（严格检测显式代理）</h4>
-        <p>开启后，除了会把纯 TUN 流量标黄提醒为「仅 TUN」，一旦检测到本地代理端口离线，<strong>断网保护会不等直连出现就提前冻结该应用</strong>。Claude/浏览器建议开，纯靠 TUN 接管的 CLI/桌面进程可关。</p>
+        <h4>🔍 严检</h4>
+        <p>强制应用走本地代理端口；端口离线时会立刻触发断网保护。Claude 与浏览器建议开启，纯靠 TUN 接管的 CLI 可关闭。</p>
       </div>
       <div class="glossary-item">
-        <h4>🔒 锁IP（防同国家换 IP）</h4>
-        <p>不仅看「国家对不对」，还死盯具体出口 IP 是否变化。就算都在日本/美国，从住宅 IP 跳到机房 IP 也会触发保护。<strong>Claude 账号强烈建议开启</strong>；动态换节点的浏览器请关闭。</p>
+        <h4>🔒 锁IP</h4>
+        <p>出口 IP 一旦变化就触发保护（哪怕仍在同一国家），防止从住宅 IP 意外切到机房 IP。<strong>Claude 建议开启</strong>；需要经常切节点的浏览器可关闭。</p>
       </div>
       <div class="glossary-item">
-        <h4>🛡️ 断网保护（Kill Switch）</h4>
-        <p>当检测到物理网卡直连泄漏、WebRTC 漏 IP 或触发锁 IP 漂移时，自动通过 <code>NtSuspendProcess</code> <strong>冻结进程保留现场</strong>（代理恢复后自动解冻），防止封号。</p>
+        <h4>🛡️ 断网保护</h4>
+        <p>检测到直连外网或换 IP 时自动暂停或退出应用（网络恢复后自动继续），防止账号受影响。</p>
       </div>
       <div class="glossary-item">
         <h4>🏠 静态住宅 IP + 链式代理</h4>
@@ -574,6 +636,71 @@
       </div>
     </div>
     <pre id="routeGeneratedRulesBox" style="display:none;margin:0;max-height:150px"></pre>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="updateModal">
+  <div class="glass modal upd-modal">
+    <div class="upd-modal-head">
+      <span class="upd-modal-title" id="updModalTitle">更新内容</span>
+      <span class="upd-modal-sub" id="updModalSub"></span>
+    </div>
+    <div class="upd-modal-body">
+      <div class="sub" id="updModalRange" style="margin-bottom:10px"></div>
+      <div id="updModalStatus" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.82);border:1px solid rgba(56,189,248,.32)">
+        <div id="updModalStatusText" style="font-size:12.5px;margin-bottom:6px"></div>
+        <div id="updModalProgWrap" style="display:none;height:6px;border-radius:999px;background:rgba(148,163,184,.22);overflow:hidden">
+          <div id="updModalProgBar" style="height:100%;width:0%;background:linear-gradient(90deg,#10b981,#38bdf8)"></div>
+        </div>
+      </div>
+      <div id="updModalList"></div>
+    </div>
+    <div class="upd-modal-foot">
+      <button class="gh-icon-btn" onclick="openSystem('release')">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5.5 5.55.5 12.1c0 5.2 3.35 9.55 7.85 11 .6.1.8-.25.8-.7v-2.25c-3.15.7-3.6-1.55-3.6-1.55-.55-1.4-1.25-1.65-1.25-1.65-1.1-.7.1-.5.1-.5 1.1.1 1.75 1.2 1.75 1.2 1.05 1.8 2.7 1.25 3.1.75.1-.75.4-1.3.7-1.6-2.55-.3-5.15-1.3-5.15-5.6 0-1.25.45-2.3 1.2-3.25-.15-.3-.55-1.5.1-3.2 0 0 1-.3 3.15 1.2 1.85-.5 3.65-.5 5.5 0 2.15-1.5 3.15-1.2 3.15-1.2.65 1.7.25 2.9.1 3.2.75.95 1.2 2 1.2 3.25 0 4.3-2.6 5.3-5.2 5.6.4.35.85 1.1.85 2.2v3.4c0 .45.2.8.8.7 4.5-1.45 7.85-5.8 7.85-11C23.5 5.55 18.63.5 12 .5z"/></svg>
+        <span>GitHub 查看</span>
+      </button>
+      <div class="actions">
+        <button id="updModalDismissBtn" onclick="closeUpdateModal()">稍后</button>
+        <button id="updModalPrimaryBtn" class="primary" onclick="handleUpdateModalPrimary()">更新并重启</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="feedbackModal">
+  <div class="glass modal" style="width:min(540px, 100%)">
+    <div class="section-title">
+      <span>✉ 反馈问题与建议</span>
+      <button onclick="closeFeedbackModal()">关闭</button>
+    </div>
+    <div style="margin-bottom:8px">
+      <div class="sub" style="margin-bottom:4px">类型</div>
+      <select id="fbKind" style="width:100%">
+        <option value="bug">Bug 反馈</option>
+        <option value="compat">代理 / TUN 兼容</option>
+        <option value="feature">功能建议</option>
+      </select>
+    </div>
+    <div style="margin-bottom:8px">
+      <div class="sub" style="margin-bottom:4px">标题</div>
+      <input id="fbTitle" placeholder="简单描述遇到的问题" style="width:100%">
+    </div>
+    <div style="margin-bottom:8px">
+      <div class="sub" style="margin-bottom:4px">详细说明</div>
+      <textarea id="fbDetail" class="fb-textarea" placeholder="问题现象、复现步骤或使用的代理软件…"></textarea>
+    </div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:8px">
+      <input type="checkbox" id="fbIncludeDiag" checked onchange="renderFeedbackDiag()"> 附带基础环境信息（不含 IP 与账号）
+    </label>
+    <pre id="fbDiagPreview" style="max-height:130px;margin:0 0 12px"></pre>
+    <div class="actions" style="justify-content:space-between">
+      <button onclick="copyFeedbackDiag()">复制信息</button>
+      <div class="actions">
+        <button onclick="closeFeedbackModal()">取消</button>
+        <button class="primary" onclick="submitGithubIssue()">去 GitHub 提交</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -897,6 +1024,23 @@ function renderSessions() {
   `).join('') || '<tr><td colspan="6" class="sub">暂无连接记录</td></tr>';
 }
 
+function isGuardGateCollapsed(state) {
+  const pref = localStorage.getItem('ainetguard_guard_gate_collapsed');
+  if (pref === '1') return true;
+  if (pref === '0') return false;
+  const gp = (state && state.guardProxy) || {};
+  const h = (state && state.tunnelHealth) || {};
+  const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  return (!!gp.running && !!h.claudeBoundToGuardProxy && !gp.lastError)
+      || (!gp.running && isPureTun && !gp.lastError);
+}
+
+function toggleGuardGateCollapse() {
+  const collapsed = isGuardGateCollapsed(STATE);
+  localStorage.setItem('ainetguard_guard_gate_collapsed', collapsed ? '0' : '1');
+  if (STATE) renderGuardGate(STATE);
+}
+
 function renderGuardGate(state) {
   const gp = state.guardProxy || {};
   const s = state.settings || {};
@@ -905,16 +1049,27 @@ function renderGuardGate(state) {
   const claudeBadge = document.getElementById('gpClaudeBadge');
   const btnToggle = document.getElementById('btnToggleGuardGate');
   const btnBind = document.getElementById('btnBindClaudeGate');
+  const btnCollapse = document.getElementById('btnCollapseGuardGate');
+  const headerRow = document.getElementById('gpHeaderRow');
+  const bodyEl = document.getElementById('gpBody');
+  const strictChk = document.getElementById('gpStrictNoCache');
+  const desktopBadge = document.getElementById('gpDesktopGateBadge');
+  const desktopBtn = document.getElementById('gpDesktopGateBtn');
   const failChk = document.getElementById('gpFailClosed');
   const metrics = document.getElementById('gpMetrics');
   const summaryEl = document.getElementById('gpSummary');
   if (!statusBadge) return;
 
+  const collapsed = isGuardGateCollapsed(state);
+  if (bodyEl) bodyEl.style.display = collapsed ? 'none' : 'block';
+  if (headerRow) headerRow.style.marginBottom = collapsed ? '0' : '';
+  if (btnCollapse) btnCollapse.textContent = collapsed ? '▸ 展开' : '▾ 收起';
+
   const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
   if (summaryEl) {
     summaryEl.textContent = isPureTun
-      ? `当前为纯 TUN 模式（${h.shadowrocketIface || 'Wintun'}，无本地代理端口），已由 TUN 路由监控 + 断网保护自动护航；若切换为 Clash / v2rayN 等带本地端口的客户端，可再开启安全闸门。`
-      : '开启后，对 claude.ai / anthropic.com 的每次新连接在放行前先验明上游出口 IP；若节点漂移立即返回 503 并切断活跃长连接，避免“跳 IP 后的第一笔请求”外泄。';
+      ? `当前为纯 TUN 模式（${h.shadowrocketIface || 'Wintun'}），已自动受监控与断网保护，无需开启闸门。`
+      : '代理换 IP 时提前拦截新请求并断开旧连接，防止切换瞬间漏连。';
   }
 
   const port = gp.listenPort || s.guardProxyPort || 18999;
@@ -933,32 +1088,57 @@ function renderGuardGate(state) {
 
   if (h.claudeBoundToGuardProxy) {
     claudeBadge.className = 'badge b-proxyLock';
-    claudeBadge.textContent = 'Claude CLI 已接入闸门';
-    btnBind.textContent = '切回直连上游端口';
+    claudeBadge.textContent = 'Claude 已接入';
+    btnBind.textContent = '取消接入';
     btnBind.className = '';
   } else if (h.claudeSettingsBound) {
     claudeBadge.className = 'badge b-hasTunnelOnly';
-    claudeBadge.textContent = `Claude CLI 仅直连上游 :${h.detectedProxyPort || 7897}`;
-    btnBind.textContent = '将 Claude 接入闸门';
+    claudeBadge.textContent = `未接入闸门 (:${h.detectedProxyPort || 7897})`;
+    btnBind.textContent = '接入 Claude';
     btnBind.className = 'emerald';
   } else {
     claudeBadge.className = 'badge b-idle';
-    claudeBadge.textContent = 'Claude CLI 未绑定';
-    btnBind.textContent = '将 Claude 接入闸门';
+    claudeBadge.textContent = '未绑定';
+    btnBind.textContent = '接入 Claude';
     btnBind.className = 'emerald';
   }
 
+  if (strictChk) {
+    strictChk.checked = !!(s.guardProxyStrictNoCache || gp.strictNoCache);
+  }
   if (failChk) {
     failChk.checked = s.guardProxyFailClosedOnQuit !== false;
   }
 
-  const verInfo = gp.lastVerifiedIP ? `${gp.lastVerifiedCountry || '?'} ${gp.lastVerifiedIP}` : '待首次连接核验';
-  const blockInfo = gp.lastBlockReason ? ` · 最近拦截: ${gp.lastBlockHost || ''} (${gp.lastBlockReason})` : '';
-  metrics.textContent = `放行 ${gp.allowedCount || 0} · 事前拦截 ${gp.blockedCount || 0} (0字节外泄) · 切断旧通道 ${gp.killedTunnelsCount || 0} · 活跃 ${gp.activeTunnelsCount || 0} · 最近核验: ${verInfo}${blockInfo}`;
+  const claudeSnap = ((state.snapshots || []).find(x => x.config && x.config.id === 'claude')) || null;
+  const hasDesktopBundle = !!(claudeSnap && claudeSnap.config && claudeSnap.config.bundlePath);
+  const desktopViaGate = !!gp.running && !!(claudeSnap && (claudeSnap.connections || []).some(c =>
+    c.remotePort === port && (c.remoteIP === '127.0.0.1' || c.remoteIP === '::1')
+  ));
+  if (desktopBadge) desktopBadge.style.display = desktopViaGate ? 'inline-block' : 'none';
+  if (desktopBtn) desktopBtn.style.display = (gp.running && hasDesktopBundle && !desktopViaGate) ? 'inline-block' : 'none';
+
+  const verInfo = gp.lastVerifiedIP ? `${gp.lastVerifiedCountry || '?'} ${gp.lastVerifiedIP}` : '待首次核验';
+  const blockInfo = gp.lastBlockReason ? ` · 最近拦截：${gp.lastBlockHost || ''}` : '';
+  metrics.textContent = `放行 ${gp.allowedCount || 0} · 拦截 ${gp.blockedCount || 0} · 断开旧连接 ${gp.killedTunnelsCount || 0} · 活跃 ${gp.activeTunnelsCount || 0} · 核验：${verInfo}${blockInfo}`;
+}
+
+async function toggleGuardStrictNoCache(checked) {
+  await api('/api/guard-proxy/toggle', 'POST', { strictNoCache: !!checked });
+  toast(checked ? '已开启每次新建连接实时核验 (0缓存)' : '已恢复 3 秒核验缓存');
+}
+
+async function launchClaudeDesktopViaGate() {
+  const r = await api('/api/safe-launch', 'POST', { appId: 'claude' });
+  toast(r && r.ok ? '已通过安全闸门重启 Claude 桌面版' : ('启动失败: ' + ((r && r.error) || '未知错误')));
 }
 
 async function toggleGuardProxy() {
   const cur = !!(STATE && STATE.settings && STATE.settings.guardProxyEnabled);
+  const boundToGate = !!(STATE && STATE.tunnelHealth && STATE.tunnelHealth.claudeBoundToGuardProxy);
+  if (!cur && !boundToGate) {
+    localStorage.setItem('ainetguard_guard_gate_collapsed', '0');
+  }
   const r = await api('/api/guard-proxy/toggle', 'POST', { enabled: !cur });
   if (r && r.ok) {
     toast(!cur ? '本地安全闸门已开启' : '本地安全闸门已关闭');
@@ -969,7 +1149,7 @@ async function toggleGuardProxy() {
 
 async function toggleGuardFailClosed(checked) {
   await api('/api/guard-proxy/toggle', 'POST', { failClosedOnQuit: !!checked });
-  toast(checked ? '退出时保持 Fail-Closed（宁断不漏）' : '退出时自动切回上游代理端口');
+  toast(checked ? '退出时保持拦截' : '退出时自动恢复上游代理');
 }
 
 async function toggleBindClaudeGate() {
@@ -1362,7 +1542,7 @@ async function refreshRouteGroups() {
   const body = document.getElementById('routeHotBody');
   const relaxRow = document.getElementById('routeRelaxCheckRow');
   hdr.textContent = '正在读取代理客户端策略组…';
-  body.innerHTML = '<div class="sub">正在连接本地控制通道（Named Pipe / Controller）…</div>';
+  body.innerHTML = '<div class="sub">正在连接代理客户端…</div>';
   relaxRow.style.display = 'none';
 
   const res = await api(`/api/proxy/groups?appId=${encodeURIComponent(activeRouteAppId)}`);
@@ -1528,6 +1708,8 @@ function renderUpdate(state) {
   const u = state.updateStatus || {};
   const ver = state.version || u.currentVersion || '';
   const chip = document.getElementById('btnUpdateChip');
+  const aboutBadge = document.getElementById('aboutVerBadge');
+  if (aboutBadge) aboutBadge.textContent = ver ? `当前 v${ver}` : '-';
   const banner = document.getElementById('updateBanner');
   const title = document.getElementById('updBannerTitle');
   const desc = document.getElementById('updBannerDesc');
@@ -1566,7 +1748,7 @@ function renderUpdate(state) {
     title.textContent = `⬆ 发现新版本 v${u.latestVersion}（当前 v${u.currentVersion || ver}）`;
     const sizeMB = u.assetSize ? ` · ${(u.assetSize / (1024 * 1024)).toFixed(1)} MB` : '';
     desc.textContent = `${u.assetName || ''}${sizeMB} · 下载后自动校验 SHA-256 并静默覆盖升级`;
-    acts.innerHTML = `<button class="emerald" onclick="installUpdate()">立即自动更新</button>`;
+    acts.innerHTML = `<button onclick="openUpdateModal(false)">查看更新内容</button><button class="emerald" onclick="openUpdateModal(false)">更新并重启</button>`;
   } else if (st === 'downloading') {
     const pct = Math.round((u.downloadProgress || 0) * 100);
     banner.style.display = 'flex';
@@ -1587,19 +1769,246 @@ function renderUpdate(state) {
     progWrap.style.display = 'none';
     title.textContent = '⚠ 检查或下载更新失败';
     desc.textContent = u.error || '请确认网络连接或代理可用';
-    acts.innerHTML = `<button onclick="checkForUpdate(false)">重试检查</button>`;
+    acts.innerHTML = `<button onclick="openUpdateModal(true)">查看详情 / 重试</button>`;
   } else {
     banner.style.display = 'none';
+  }
+
+  const updModal = document.getElementById('updateModal');
+  if (updModal && updModal.classList.contains('open')) {
+    renderUpdateModal();
+  }
+}
+
+async function openSystem(target, extraUrl) {
+  await api('/api/open-system', 'POST', { target, url: extraUrl || '' });
+}
+
+function fmtChangelogHtml(text) {
+  const parts = String(text || '').split('`');
+  return parts.map((p, idx) => {
+    const isCode = (idx % 2 === 1) && (idx < parts.length - 1) && p.length <= 36;
+    if (isCode) return `<code>${esc(p)}</code>`;
+    return idx % 2 === 1 ? esc('`' + p) : esc(p);
+  }).join('');
+}
+
+function openUpdateModal(refreshIfNoUpdate) {
+  document.getElementById('updateModal').classList.add('open');
+  renderUpdateModal();
+  const st = STATE && STATE.updateStatus ? STATE.updateStatus.state : 'idle';
+  if (refreshIfNoUpdate && st !== 'available' && st !== 'downloading' && st !== 'installing' && st !== 'checking') {
+    checkForUpdate(true);
+  }
+}
+
+function closeUpdateModal() {
+  document.getElementById('updateModal').classList.remove('open');
+}
+
+function renderUpdateModal() {
+  const u = (STATE && STATE.updateStatus) || {};
+  const st = u.state || 'idle';
+  const cur = u.currentVersion || (STATE && STATE.version) || '';
+  const cl = u.changelog || {};
+  const hasUpdate = st === 'available' || ((st === 'downloading' || st === 'installing' || st === 'error') && !!u.latestVersion);
+  const toVer = u.latestVersion || cl.toVersion || cur;
+
+  const titleEl = document.getElementById('updModalTitle');
+  const subEl = document.getElementById('updModalSub');
+  const rangeEl = document.getElementById('updModalRange');
+  const statusEl = document.getElementById('updModalStatus');
+  const statusTxt = document.getElementById('updModalStatusText');
+  const progWrap = document.getElementById('updModalProgWrap');
+  const progBar = document.getElementById('updModalProgBar');
+  const listEl = document.getElementById('updModalList');
+  const dismissBtn = document.getElementById('updModalDismissBtn');
+  const primaryBtn = document.getElementById('updModalPrimaryBtn');
+
+  const vCount = cl.versionCount || 1;
+  const vRange = cl.versionRange || (toVer ? `v${toVer}` : '');
+
+  if (st === 'checking') {
+    titleEl.textContent = '正在检查更新…';
+    subEl.textContent = cur ? `当前版本 v${cur}` : '';
+  } else if (hasUpdate) {
+    titleEl.textContent = `更新到 v${toVer}`;
+    subEl.textContent = vCount > 1 && cur ? `自 v${cur} 以来的更新内容` : '本次更新内容';
+  } else {
+    titleEl.textContent = cur ? `当前已是最新 v${cur}` : '版本更新内容';
+    subEl.textContent = '当前版本内容';
+  }
+
+  rangeEl.textContent = vCount > 1 ? `${vCount} 个版本${vRange ? ` · ${vRange}` : ''}` : (vRange ? `版本 ${vRange}` : '');
+
+  if (st === 'downloading') {
+    const pct = Math.round((u.downloadProgress || 0) * 100);
+    statusEl.style.display = 'block';
+    progWrap.style.display = 'block';
+    progBar.style.width = `${pct}%`;
+    statusTxt.style.color = '#7dd3fc';
+    statusTxt.textContent = `正在下载 ${u.assetName || ''} (${pct}%)…`;
+  } else if (st === 'installing') {
+    statusEl.style.display = 'block';
+    progWrap.style.display = 'block';
+    progBar.style.width = '100%';
+    statusTxt.style.color = '#6ee7b7';
+    statusTxt.textContent = u.sha256Verified ? '✓ SHA-256 校验通过，正在安装并准备自动重启…' : '正在安装升级并重启…';
+  } else if (st === 'error') {
+    statusEl.style.display = 'block';
+    progWrap.style.display = 'none';
+    statusTxt.style.color = '#fda4af';
+    statusTxt.textContent = `⚠ ${u.error || '检查或下载更新失败'}`;
+  } else {
+    statusEl.style.display = 'none';
+  }
+
+  const items = cl.items || [];
+  const cats = ['新功能', '改进', '修复'];
+  const showVer = vCount > 1;
+  const html = cats.map(cat => {
+    const matched = items.filter(x => x.category === cat);
+    if (!matched.length) return '';
+    return `<div class="upd-cat-head"><span>${esc(cat)}</span><span class="upd-cat-count">${matched.length}</span></div>`
+      + `<ul class="upd-bullet-list">${matched.map(it =>
+          `<li>${fmtChangelogHtml(it.text)}${showVer ? `<span class="upd-ver-tag">v${esc(it.version)}</span>` : ''}</li>`
+        ).join('')}</ul>`;
+  }).join('');
+  listEl.innerHTML = html || '<div class="sub">暂无详细更新条目，可点击左下角前往 GitHub Releases 查看。</div>';
+
+  dismissBtn.textContent = hasUpdate ? '稍后' : '关闭';
+  primaryBtn.disabled = false;
+  if (st === 'available') {
+    primaryBtn.textContent = '更新并重启';
+    primaryBtn.className = 'primary';
+  } else if (st === 'downloading') {
+    primaryBtn.textContent = `下载中 ${Math.round((u.downloadProgress || 0) * 100)}%`;
+    primaryBtn.className = 'primary';
+    primaryBtn.disabled = true;
+  } else if (st === 'installing') {
+    primaryBtn.textContent = '正在安装…';
+    primaryBtn.className = 'emerald';
+    primaryBtn.disabled = true;
+  } else if (st === 'checking') {
+    primaryBtn.textContent = '检查中…';
+    primaryBtn.className = '';
+    primaryBtn.disabled = true;
+  } else if (st === 'error' && hasUpdate) {
+    primaryBtn.textContent = '重试升级';
+    primaryBtn.className = 'primary';
+  } else {
+    primaryBtn.textContent = '检查更新';
+    primaryBtn.className = 'primary';
+  }
+}
+
+async function handleUpdateModalPrimary() {
+  const st = (STATE && STATE.updateStatus && STATE.updateStatus.state) || 'idle';
+  if (st === 'available' || (st === 'error' && STATE && STATE.updateStatus && STATE.updateStatus.latestVersion)) {
+    await installUpdate();
+  } else {
+    await checkForUpdate(false);
   }
 }
 
 function handleUpdateChipClick() {
-  const st = STATE && STATE.updateStatus ? STATE.updateStatus.state : 'idle';
-  if (st === 'available') {
-    installUpdate();
-  } else {
-    checkForUpdate(false);
+  openUpdateModal(true);
+}
+
+function redactIPText(s) {
+  return String(s || '')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '<IP>')
+    .replace(/\b[0-9a-fA-F:]{2,}:[0-9a-fA-F:]{2,}\b/g, '<IPv6>');
+}
+
+function buildWindowsSanitizedDiag() {
+  const s = (STATE && STATE.settings) || {};
+  const h = (STATE && STATE.tunnelHealth) || {};
+  const gp = (STATE && STATE.guardProxy) || {};
+  const rep = (STATE && STATE.healthReport) || {};
+  const ver = (STATE && STATE.version) || '';
+  const isPureTun = !h.proxyPortOpen && !!h.shadowrocketTunnelUp;
+  const tunNames = (h.activeTunnels || []).map(t => t.interface).join(', ') || 'none';
+  const failed = (rep.items || []).filter(i => !i.passed).map(i => `${i.id}(${i.title})`).join(', ') || 'none';
+  const country = (STATE && STATE.claudeProbe && STATE.claudeProbe.country) || 'unknown';
+  const hasLock = !!(s.expectedExitIP || s.expectedExitCountry);
+  const alerts = ((STATE && STATE.alerts) || []).slice(0, 3).map(a =>
+    `- [${a.severity}] ${a.appName}: ${redactIPText(a.message)}`
+  );
+  const lines = [
+    `- **App**: AI NetGuard v${ver} (Windows)`,
+    `- **Proxy Mode**: app=${h.detectedProxyAppName || 'none'}, proxyPortOpen=${!!h.proxyPortOpen}, port=${h.detectedProxyPort || 0}, tunUp=${!!h.shadowrocketTunnelUp} [${tunNames}], pureTUN=${isPureTun}`,
+    `- **Guard Proxy**: running=${!!gp.running}, claudeBound=${!!h.claudeBoundToGuardProxy}, failClosedOnQuit=${s.guardProxyFailClosedOnQuit !== false}`,
+    `- **Kill Switch**: enabled=${!!s.killSwitchEnabled}, action=${s.killSwitchAction || ''}`,
+    `- **Health Audit**: ${rep.score || 0}/100, failed=[${failed}]`,
+    `- **Exit Geo**: country=${country}, baselineLocked=${hasLock}`
+  ];
+  if (alerts.length) {
+    lines.push('- **Recent Alerts (sanitized)**:');
+    lines.push(...alerts);
   }
+  return lines.join('\n');
+}
+
+function openFeedbackModal() {
+  renderFeedbackDiag();
+  document.getElementById('feedbackModal').classList.add('open');
+}
+
+function closeFeedbackModal() {
+  document.getElementById('feedbackModal').classList.remove('open');
+}
+
+function renderFeedbackDiag() {
+  const chk = document.getElementById('fbIncludeDiag');
+  const pre = document.getElementById('fbDiagPreview');
+  if (!pre) return;
+  if (chk && !chk.checked) {
+    pre.style.display = 'none';
+    return;
+  }
+  pre.style.display = 'block';
+  pre.textContent = buildWindowsSanitizedDiag();
+}
+
+async function copyFeedbackDiag() {
+  const txt = buildWindowsSanitizedDiag();
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('已复制脱敏环境诊断信息');
+  } catch {
+    toast('复制失败，请手动选中文本框复制');
+  }
+}
+
+async function submitGithubIssue() {
+  const kind = document.getElementById('fbKind').value || 'bug';
+  const meta = {
+    bug: { prefix: '[Bug] ', labels: 'bug,auto-triage' },
+    compat: { prefix: '[Compat] ', labels: 'bug,proxy-compat,auto-triage' },
+    feature: { prefix: '[Feature] ', labels: 'enhancement,auto-triage' }
+  }[kind] || { prefix: '[Bug] ', labels: 'bug,auto-triage' };
+
+  const rawTitle = (document.getElementById('fbTitle').value || '').trim();
+  const fullTitle = rawTitle ? (rawTitle.startsWith('[') ? rawTitle : meta.prefix + rawTitle) : `${meta.prefix}Windows 问题反馈`;
+  const detail = redactIPText((document.getElementById('fbDetail').value || '').trim());
+  const inc = document.getElementById('fbIncludeDiag').checked;
+  const parts = [
+    `## 问题描述\n${detail || '（请补充具体现象与复现步骤）'}`,
+    '## 复现步骤 / 期望行为\n1. \n2. '
+  ];
+  if (inc) {
+    parts.push(`## 环境信息（已脱敏）\n${buildWindowsSanitizedDiag()}`);
+  }
+  let body = parts.join('\n\n');
+  if (body.length > 3200) body = body.slice(0, 3180) + '\n\n...(truncated)';
+  const u = new URL('https://github.com/Denszh/ai-net-guard/issues/new');
+  u.searchParams.set('title', fullTitle);
+  u.searchParams.set('labels', meta.labels);
+  u.searchParams.set('body', body);
+  await openSystem('issue', u.toString());
+  closeFeedbackModal();
+  toast('已在浏览器打开 GitHub Issue 提交页面');
 }
 
 async function checkForUpdate(silent) {

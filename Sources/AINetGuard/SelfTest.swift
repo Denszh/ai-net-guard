@@ -120,6 +120,7 @@ enum SelfTest {
         ]
         let picked = SystemCollectors.pickRunningProxyApp(psArgsLines: psLines, portHint: 7897)
         expect("clashVergeRootCoreByPs", picked?.name == "Clash Verge")
+        expect("crownCliByPs", SystemCollectors.pickRunningProxyApp(psArgsLines: ["/usr/local/bin/crown-cli --port 1235"], portHint: 1235)?.name == "Crown")
         expect("ignoreUnrelatedStash", SystemCollectors.pickRunningProxyApp(psArgsLines: ["/usr/bin/git stash list"], portHint: nil) == nil)
         // 端到端：用客户环境（Clash Verge TUN + Tailscale + Wi-Fi）的 ifconfig / netstat 快照走完整流程
         let clashIfconfig = """
@@ -608,6 +609,76 @@ enum SelfTest {
             print("PASS [updater-parse]: stable=\(stableParsed?.tagName ?? "-") beta=\(betaParsed?.tagName ?? "-")")
         } else {
             print("FAIL [updater-parse]: stable=\(stableParsed?.tagName ?? "nil") beta=\(betaParsed?.tagName ?? "nil")")
+            ok = false
+        }
+
+        let releasesFixture: [UpdateReleaseInfo] = [
+            UpdateReleaseInfo(
+                tagName: "v1.3.12",
+                version: "1.3.12",
+                title: "AI NetGuard v1.3.12",
+                body: """
+                ### 新功能
+                - 新增更新摘要与 GitHub Issue 反馈弹窗
+                ### 修复
+                - 修复状态栏折叠动画闪烁
+                """,
+                htmlURL: UpdateManager.releasesURL,
+                isPrerelease: false,
+                publishedAt: nil,
+                asset: nil
+            ),
+            UpdateReleaseInfo(
+                tagName: "v1.3.11",
+                version: "1.3.11",
+                title: "AI NetGuard v1.3.11",
+                body: "## What's New in v1.3.11",
+                htmlURL: UpdateManager.releasesURL,
+                isPrerelease: false,
+                publishedAt: nil,
+                asset: nil
+            ),
+            UpdateReleaseInfo(
+                tagName: "v1.3.10",
+                version: "1.3.10",
+                title: "AI NetGuard v1.3.10",
+                body: "## What's New in v1.3.10\n- **In-App Quick Node Switching (换节点 / 改道)**: Quickly switch selector nodes.",
+                htmlURL: UpdateManager.releasesURL,
+                isPrerelease: false,
+                publishedAt: nil,
+                asset: nil
+            )
+        ]
+        let clSummary = UpdateManager.buildChangelogSummary(
+            currentVersion: "1.3.9",
+            releases: releasesFixture,
+            targetRelease: releasesFixture.first
+        )
+        let hasDynamicFeature = clSummary.items(for: .feature).contains { $0.version == "1.3.12" && $0.text.contains("GitHub Issue") }
+        let hasDynamicFix = clSummary.items(for: .fix).contains { $0.version == "1.3.12" }
+        let hasCurated1311 = clSummary.items.contains { $0.version == "1.3.11" && $0.text.contains("安全闸门") }
+        let mixedBodyUsesCurated = clSummary.items.contains { $0.version == "1.3.10" && $0.text.contains("不用切去代理软件") }
+            && !clSummary.items.contains { $0.text.contains("Quick Node Switching") }
+        let issueURL = IssueFeedbackBuilder.buildIssueURL(
+            kind: .bug,
+            title: "测试反馈",
+            detail: "IP 198.51.100.42 和 2001:db8::1234 异常",
+            diagnostics: "exit=203.0.113.9"
+        )
+        let urlStr = issueURL.absoluteString
+        let redactedOK = !urlStr.contains("198.51.100.42") && !urlStr.contains("2001%3Adb8") && !urlStr.contains("203.0.113.9")
+        if clSummary.versionCount == 3,
+           clSummary.versionRangeText == "v1.3.10 – v1.3.12",
+           hasDynamicFeature,
+           hasDynamicFix,
+           hasCurated1311,
+           mixedBodyUsesCurated,
+           urlStr.hasPrefix("https://github.com/Denszh/ai-net-guard/issues/new?"),
+           urlStr.contains("bug"),
+           redactedOK {
+            print("PASS [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
+        } else {
+            print("FAIL [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
             ok = false
         }
 
@@ -1130,6 +1201,74 @@ enum SelfTest {
             && (tunAudit.items.first(where: { $0.id == "cli_bound" })?.passed ?? false)
             && (tunAudit.items.first(where: { $0.id == "vpn_tun" })?.passed ?? false)
 
+        // Active CLI proxy without GUI bundle (e.g. crown-cli) should NOT suggest opening an unrelated client like Shadowrocket
+        var crownHealth = TunnelHealth()
+        crownHealth.proxyPortOpen = true
+        crownHealth.detectedProxyPort = 1235
+        crownHealth.detectedProxySource = "系统代理 · Crown"
+        crownHealth.detectedProxyAppName = "Crown"
+        crownHealth.detectedProxyAppPath = nil
+        crownHealth.shadowrocketTunnelUp = false
+        let crownAudit = HealthAuditEngine.runAudit(settings: tunSettings, tunnelHealth: crownHealth, snapshots: [], claudeProbe: tunProbe, webRTCProbe: nil)
+        let crownTunItem = crownAudit.items.first(where: { $0.id == "vpn_tun" })
+        let crownNoWrongApp = (crownTunItem?.passed == false)
+            && (crownTunItem?.fixAction == .openSystemNetworkSettings)
+            && !(crownTunItem?.fixTitle?.contains("Shadowrocket") ?? false)
+
+        // 6. Strict 0-cache mode: silent IP rotation (without invalidating cache) is caught on the very next request, and probe error fails closed
+        state.setProbeIP("203.0.113.42")
+        server.updateConfig(GuardProxyConfig(
+            listenPort: gatePort,
+            upstreamHost: "127.0.0.1",
+            upstreamPort: upPort,
+            upstreamOpen: true,
+            expectedCountries: "JP",
+            expectedIPPrefix: "",
+            expectedExitIP: "203.0.113.42",
+            baselineExitIP: "203.0.113.42",
+            enforceIPDrift: true,
+            killSwitchPausedUntil: nil,
+            cacheTTLSeconds: 0.0,
+            strictNoCache: true
+        ))
+        var strictActiveFD: CloseableFD? = nil
+        var strictAllowedFirst = false
+        let strictProbesBefore = state.snapshot().probes
+        if let sc1 = connectGate(target: "claude.ai:443"), sc1.status == 200 {
+            strictAllowedFirst = true
+            strictActiveFD = sc1.fd
+        }
+        // Silently rotate IP without calling invalidateCache()
+        state.setProbeIP("203.0.113.77")
+        let strictConnectsBeforeDrift = state.snapshot().connects
+        var strictCaughtImmediate = false
+        if let sc2 = connectGate(target: "api.anthropic.com:443") {
+            strictCaughtImmediate = (sc2.status == 503) && state.snapshot().connects == strictConnectsBeforeDrift
+            sc2.fd.closeIfOpen()
+        }
+        var strictSeveredActive = false
+        if let oldStrict = strictActiveFD {
+            var pfd = pollfd(fd: oldStrict.rawFD, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&pfd, 1, 800) > 0 {
+                var b = [UInt8](repeating: 0, count: 8)
+                strictSeveredActive = Darwin.recv(oldStrict.rawFD, &b, b.count, 0) <= 0
+            }
+            oldStrict.closeIfOpen()
+        }
+        // Probe returns empty IP -> fail closed (503)
+        state.setProbeIP("")
+        var strictFailClosedOnError = false
+        if let sc3 = connectGate(target: "claude.ai:443") {
+            strictFailClosedOnError = (sc3.status == 503)
+            sc3.fd.closeIfOpen()
+        }
+        let strictProbesAfter = state.snapshot().probes
+        let strictNoCacheOk = strictAllowedFirst
+            && strictCaughtImmediate
+            && strictSeveredActive
+            && strictFailClosedOnError
+            && (strictProbesAfter - strictProbesBefore) >= 3
+
         let st = server.status()
         let ok = drill.passed
             && connectsAfterDrill == 0
@@ -1140,10 +1279,12 @@ enum SelfTest {
             && activeSeveredOk
             && nonProtectedOk
             && pureTunAuditOk
+            && crownNoWrongApp
+            && strictNoCacheOk
             && firedBlocks >= 1
             && st.blockedCount >= 1
             && st.killedTunnelsCount >= 1
-        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk)")
+        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk) crownNoWrongApp=\(crownNoWrongApp) strictNoCache=\(strictNoCacheOk)")
         return ok
     }
 

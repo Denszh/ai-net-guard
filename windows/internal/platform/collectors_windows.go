@@ -668,6 +668,7 @@ func CollectTunnels(health *models.TunnelHealth) {
 			strings.Contains(descr, "wireguard") ||
 			strings.Contains(descr, "tailscale") ||
 			strings.Contains(descr, "surflare") ||
+			strings.Contains(descr, "crown") ||
 			strings.Contains(descr, "surfshark") ||
 			strings.Contains(descr, "mullvad") ||
 			strings.Contains(descr, "nord") ||
@@ -1064,6 +1065,7 @@ func ResolveProxyAppPath(name string) (string, bool) {
 		"NekoBox":       {"nekoray\\nekobox.exe", "NekoBox\\nekobox.exe"},
 		"sing-box":      {"sing-box\\sing-box.exe"},
 		"Surflare":      {"Surflare\\Surflare.exe"},
+		"Crown":         {"Crown\\Crown.exe", "Crown\\crown.exe"},
 	}
 	rels := candidatesByKey[name]
 	var roots []string
@@ -1094,7 +1096,7 @@ func DetectedAnyProxyApp() (name string, path string, ok bool) {
 	}); found {
 		return name, p, true
 	}
-	keys := []string{"Clash Verge", "Clash Nyanpasu", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box", "Surflare"}
+	keys := []string{"Clash Verge", "Clash Nyanpasu", "FlClash", "Mihomo Party", "v2rayN", "Hiddify", "NekoBox", "sing-box", "Surflare", "Crown"}
 	for _, k := range keys {
 		if p, found := ResolveProxyAppPath(k); found {
 			return k, p, true
@@ -1142,8 +1144,15 @@ func SetLaunchAtLogin(enabled bool) error {
 }
 
 func SafeLaunchApp(exePath, proxyHost string, proxyPort int) error {
+	return SafeLaunchAppWithScheme(exePath, "socks5", proxyHost, proxyPort)
+}
+
+func SafeLaunchAppWithScheme(exePath, scheme, proxyHost string, proxyPort int) error {
 	if strings.TrimSpace(exePath) == "" {
 		return fmt.Errorf("未设置应用可执行文件路径")
+	}
+	if strings.TrimSpace(scheme) == "" {
+		scheme = "socks5"
 	}
 	base := strings.ToLower(filepath.Base(exePath))
 	procs := CollectProcesses()
@@ -1158,7 +1167,7 @@ func SafeLaunchApp(exePath, proxyHost string, proxyPort int) error {
 	}
 	cmd := exec.Command(
 		exePath,
-		fmt.Sprintf("--proxy-server=socks5://%s:%d", proxyHost, proxyPort),
+		fmt.Sprintf("--proxy-server=%s://%s:%d", scheme, proxyHost, proxyPort),
 		fmt.Sprintf("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE %s", proxyHost),
 	)
 	return cmd.Start()

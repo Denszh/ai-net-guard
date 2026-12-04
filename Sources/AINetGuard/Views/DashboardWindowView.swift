@@ -24,6 +24,7 @@ enum DashboardNavTab: String, CaseIterable, Identifiable {
 struct DashboardWindowView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.colorScheme) private var systemColorScheme
+    @ObservedObject private var updater = UpdateManager.shared
 
     @State private var selectedTab: DashboardNavTab = .overview
     @State private var selectedRouteAppId: String? = nil
@@ -34,6 +35,8 @@ struct DashboardWindowView: View {
     @State private var filterOnlyAnomalies: Bool = false
     @State private var showHelpGlossary: Bool = false
     @State private var quickRouteTarget: QuickRouteTarget? = nil
+    @State private var showUpdateSheet: Bool = false
+    @State private var showFeedbackSheet: Bool = false
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -79,6 +82,21 @@ struct DashboardWindowView: View {
         .sheet(item: $quickRouteTarget) { target in
             AppRouteQuickSheet(appId: target.id)
                 .environmentObject(engine)
+        }
+        .sheet(isPresented: $showUpdateSheet) {
+            UpdateChangelogSheet(
+                activeProxyHost: engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil,
+                activeProxyPort: engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil,
+                compact: false,
+                onDismiss: { showUpdateSheet = false }
+            )
+            .environmentObject(engine)
+            .environment(\.appPalette, palette)
+        }
+        .sheet(isPresented: $showFeedbackSheet) {
+            IssueFeedbackSheet(onDismiss: { showFeedbackSheet = false })
+                .environmentObject(engine)
+                .environment(\.appPalette, palette)
         }
     }
 
@@ -143,12 +161,85 @@ struct DashboardWindowView: View {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showHelpGlossary, arrowEdge: .trailing) {
-                    HelpGlossaryPopoverView(onReopenOnboarding: {
-                        showHelpGlossary = false
-                        selectedTab = .overview
-                    })
+                    HelpGlossaryPopoverView(
+                        onReopenOnboarding: {
+                            showHelpGlossary = false
+                            selectedTab = .overview
+                        },
+                        onOpenAbout: {
+                            showHelpGlossary = false
+                            SettingsWindowController.shared.show(engine: engine, section: .about)
+                        },
+                        onOpenFeedback: {
+                            showHelpGlossary = false
+                            showFeedbackSheet = true
+                        }
+                    )
                     .environment(\.appPalette, palette)
                 }
+
+                Button {
+                    showUpdateSheet = true
+                    if updater.availableUpdate == nil {
+                        let proxyHost = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil
+                        let proxyPort = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil
+                        Task {
+                            await updater.checkForUpdates(
+                                manual: true,
+                                includePrerelease: engine.settings.receiveBetaUpdates,
+                                proxyHost: proxyHost,
+                                proxyPort: proxyPort
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: updater.availableUpdate != nil ? "arrow.down.circle.fill" : "arrow.down.circle")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary)
+                        Text(updater.availableUpdate.map { "更新 \($0.version)" } ?? "更新日志")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showFeedbackSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "envelope")
+                            .font(.system(size: 11.5))
+                        Text("反馈问题")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    NSWorkspace.shared.open(UpdateManager.repoURL)
+                } label: {
+                    HStack(spacing: 6) {
+                        GitHubIconView(size: 11.5)
+                        Text("GitHub 仓库")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
 
                 Button {
                     SettingsWindowController.shared.show(engine: engine)

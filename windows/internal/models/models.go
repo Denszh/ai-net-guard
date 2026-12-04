@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.3.11-win"
+const AppVersion = "1.3.12-win"
 
 type RouteKind string
 
@@ -191,6 +191,7 @@ type AppSettings struct {
 	GuardProxyEnabled          bool                 `json:"guardProxyEnabled"`
 	GuardProxyPort             int                  `json:"guardProxyPort"`
 	GuardProxyCacheTTLSeconds  float64              `json:"guardProxyCacheTTLSeconds"`
+	GuardProxyStrictNoCache    bool                 `json:"guardProxyStrictNoCache"`
 	GuardProxyFailClosedOnQuit bool                 `json:"guardProxyFailClosedOnQuit"`
 	MonitoredApps              []MonitoredAppConfig `json:"monitoredApps"`
 }
@@ -202,6 +203,7 @@ type GuardProxyStatus struct {
 	UpstreamAddr          string     `json:"upstreamAddr,omitempty"`
 	UpstreamOpen          bool       `json:"upstreamOpen"`
 	CacheTTLSeconds       float64    `json:"cacheTTLSeconds"`
+	StrictNoCache         bool       `json:"strictNoCache"`
 	ProtectedDomainsCount int        `json:"protectedDomainsCount"`
 	ActiveTunnelsCount    int        `json:"activeTunnelsCount"`
 	AllowedCount          uint64     `json:"allowedCount"`

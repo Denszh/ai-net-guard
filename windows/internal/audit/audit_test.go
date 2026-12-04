@@ -89,3 +89,29 @@ func TestKillSwitchDryRun(t *testing.T) {
 		t.Fatalf("expected dry run to pass, got %+v", rep)
 	}
 }
+
+func TestRunAuditActiveCliProxyNoWrongAppSuggestion(t *testing.T) {
+	settings := config.DefaultSettings()
+	health := models.TunnelHealth{
+		DetectedProxyHost:    "127.0.0.1",
+		DetectedProxyPort:    1235,
+		DetectedProxySource:  "系统代理 · Crown",
+		DetectedProxyAppName: "Crown",
+		DetectedProxyAppPath: "",
+		ProxyPortOpen:        true,
+		ShadowrocketTunnelUp: false,
+	}
+	report := RunAuditWithFirewall(settings, health, nil, nil, nil, &platform.FirewallInfo{Enabled: true, Detail: "mock firewall enabled"})
+	for _, it := range report.Items {
+		if it.ID == "vpn_tun" {
+			if it.Passed {
+				t.Fatalf("expected vpn_tun to fail when TUN is down")
+			}
+			if it.FixAction == models.FixLaunchProxyApp {
+				t.Fatalf("expected active CLI proxy without GUI not to suggest launching an unrelated GUI app, got fixTitle=%q", it.FixTitle)
+			}
+			return
+		}
+	}
+	t.Fatalf("vpn_tun item missing from audit report")
+}

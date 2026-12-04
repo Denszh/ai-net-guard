@@ -107,6 +107,8 @@ func CanonicalProxyName(cmd string) string {
 		return "V2Ray/Xray"
 	case strings.Contains(lower, "nekoray") || strings.Contains(lower, "nekobox"):
 		return "NekoBox"
+	case strings.Contains(lower, "crown"):
+		return "Crown"
 	case strings.Contains(lower, "trojan"):
 		return "Trojan"
 	default:
@@ -209,6 +211,7 @@ var knownProxyGUIBasenames = []string{
 	"nekobox.exe",
 	"nekoray.exe",
 	"clash for windows.exe",
+	"crown.exe",
 }
 
 var knownProxySidecarCores = map[string]bool{
@@ -218,6 +221,8 @@ var knownProxySidecarCores = map[string]bool{
 	"clash-meta.exe":         true,
 	"xray.exe":               true,
 	"sing-box.exe":           true,
+	"crown-cli.exe":          true,
+	"crown.exe":              true,
 }
 
 func splitCrossPlatformDir(p string) (dir string, sep string) {
@@ -281,6 +286,8 @@ func FindRunningProxyGUI(entries map[int32]ProcessEntry, fileExists func(string)
 		"nekobox.exe",
 		"nekoray.exe",
 		"Clash for Windows.exe",
+		"Crown.exe",
+		"crown.exe",
 	}
 
 	for _, pid := range pids {

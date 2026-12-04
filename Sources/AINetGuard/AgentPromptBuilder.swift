@@ -195,7 +195,7 @@ enum AgentPromptBuilder {
             case "proxy_port":
                 suggestedCmds.append("\(cmd) fix proxy --auto  # 或 --host 127.0.0.1 --port <你的代理端口>")
             case "vpn_tun":
-                if let proxyApp = RuleGenerator.detectedAnyProxyApp() {
+                if let proxyApp = RuleGenerator.preferredProxyApp(for: health) {
                     suggestedCmds.append("open \"\(proxyApp.path)\"  # 请在客户端内开启 TUN / 增强模式")
                 } else {
                     suggestedCmds.append("# 请确认已启动代理客户端并开启 TUN / 增强模式")

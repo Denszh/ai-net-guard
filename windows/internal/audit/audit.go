@@ -73,7 +73,7 @@ func RunAuditWithFirewall(
 
 	// 2. VPN / TUN virtual adapter (+15)
 	tunPass := health.ShadowrocketTunnelUp
-	detName, _, detOK := platform.DetectedAnyProxyApp()
+	detName, _, detOK := PreferredProxyApp(health)
 	tunDetail := "未检测到 VPN 默认路由隧道（请确认代理软件 TUN 模式已开启）"
 	var tunGuidance, tunFix, tunSec string
 	var tunAct, tunSecAct models.HealthFixAction
@@ -365,6 +365,27 @@ func boolPts(ok bool, pts int) int {
 		return pts
 	}
 	return 0
+}
+
+// PreferredProxyApp resolves the actively detected proxy client's GUI path when available,
+// avoiding suggesting an unrelated installed client if an active CLI daemon (e.g. crown-cli) is running.
+func PreferredProxyApp(health models.TunnelHealth) (string, string, bool) {
+	if p := strings.TrimSpace(health.DetectedProxyAppPath); p != "" {
+		name := strings.TrimSpace(health.DetectedProxyAppName)
+		if name == "" {
+			name = platform.CanonicalProxyName(p)
+		}
+		return name, p, true
+	}
+	if name := strings.TrimSpace(health.DetectedProxyAppName); name != "" {
+		if p, ok := platform.ResolveProxyAppPath(name); ok {
+			return name, p, true
+		}
+		if health.ProxyPortOpen {
+			return "", "", false
+		}
+	}
+	return platform.DetectedAnyProxyApp()
 }
 
 func RunKillSwitchDryRun(settings models.AppSettings, health models.TunnelHealth) models.DryRunReport {

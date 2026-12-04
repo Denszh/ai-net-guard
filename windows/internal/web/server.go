@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Denszh/ai-net-guard/windows/internal/audit"
 	"github.com/Denszh/ai-net-guard/windows/internal/cli"
 	"github.com/Denszh/ai-net-guard/windows/internal/config"
 	"github.com/Denszh/ai-net-guard/windows/internal/engine"
@@ -470,8 +471,13 @@ func (s *Server) handleSafeLaunch(w http.ResponseWriter, r *http.Request) {
 	st := s.engine.State()
 	for _, app := range st.Settings.MonitoredApps {
 		if app.ID == body.AppID {
+			if app.ID == "claude" && st.GuardProxy.Running && st.GuardProxy.ListenPort > 0 {
+				err := platform.SafeLaunchAppWithScheme(app.BundlePath, "http", "127.0.0.1", st.GuardProxy.ListenPort)
+				writeJSON(w, http.StatusOK, map[string]any{"ok": err == nil, "error": errStr(err)})
+				return
+			}
 			h, p := app.ResolvedProxy(st.TunnelHealth.DetectedProxyHost, st.TunnelHealth.DetectedProxyPort)
-			err := platform.SafeLaunchApp(app.BundlePath, h, p)
+			err := platform.SafeLaunchAppWithScheme(app.BundlePath, "socks5", h, p)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": err == nil, "error": errStr(err)})
 			return
 		}
@@ -486,6 +492,7 @@ func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Target string `json:"target"`
+		URL    string `json:"url"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	switch body.Target {
@@ -495,8 +502,25 @@ func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
 		platform.OpenSystemNetworkSettings()
 	case "firewall":
 		platform.OpenFirewallSettings()
+	case "github":
+		platform.OpenBrowser("https://github.com/Denszh/ai-net-guard")
+	case "release":
+		relURL := strings.TrimSpace(s.engine.UpdateStatus().ReleaseURL)
+		if !strings.HasPrefix(relURL, "https://github.com/Denszh/ai-net-guard") {
+			relURL = "https://github.com/Denszh/ai-net-guard/releases"
+		}
+		platform.OpenBrowser(relURL)
+	case "docs":
+		platform.OpenBrowser("https://denszh.github.io/ai-net-guard/")
+	case "issue":
+		u := strings.TrimSpace(body.URL)
+		if !strings.HasPrefix(u, "https://github.com/Denszh/ai-net-guard/issues/new") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid issue url"})
+			return
+		}
+		platform.OpenBrowser(u)
 	case "proxyApp":
-		name, p, ok := platform.DetectedAnyProxyApp()
+		name, p, ok := audit.PreferredProxyApp(s.engine.State().TunnelHealth)
 		if !ok {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":    false,
@@ -690,10 +714,11 @@ func (s *Server) handleGuardProxyToggle(w http.ResponseWriter, r *http.Request) 
 	}
 	cur := s.engine.State().Settings
 	body := struct {
-		Enabled    *bool    `json:"enabled"`
-		Port       *int     `json:"port"`
-		CacheTTL   *float64 `json:"cacheTTLSeconds"`
-		FailClosed *bool    `json:"failClosedOnQuit"`
+		Enabled       *bool    `json:"enabled"`
+		Port          *int     `json:"port"`
+		CacheTTL      *float64 `json:"cacheTTLSeconds"`
+		StrictNoCache *bool    `json:"strictNoCache"`
+		FailClosed    *bool    `json:"failClosedOnQuit"`
 	}{}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -711,12 +736,16 @@ func (s *Server) handleGuardProxyToggle(w http.ResponseWriter, r *http.Request) 
 	if body.CacheTTL != nil && *body.CacheTTL > 0 {
 		ttl = *body.CacheTTL
 	}
+	strictNoCache := cur.GuardProxyStrictNoCache
+	if body.StrictNoCache != nil {
+		strictNoCache = *body.StrictNoCache
+	}
 	failClosed := cur.GuardProxyFailClosedOnQuit
 	if body.FailClosed != nil {
 		failClosed = *body.FailClosed
 	}
 
-	if err := s.engine.SetGuardProxyConfig(enabled, port, ttl, failClosed); err != nil {
+	if err := s.engine.SetGuardProxyConfig(enabled, port, ttl, strictNoCache, failClosed); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"error":      err.Error(),

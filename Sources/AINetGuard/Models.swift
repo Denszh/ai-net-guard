@@ -377,6 +377,7 @@ struct AppSettings: Codable, Equatable {
     var guardProxyEnabled: Bool
     var guardProxyPort: Int
     var guardProxyCacheTTLSeconds: Double
+    var guardProxyStrictNoCache: Bool
     var guardProxyFailClosedOnQuit: Bool
     var monitoredApps: [MonitoredAppConfig]
 
@@ -387,7 +388,7 @@ struct AppSettings: Codable, Equatable {
         case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
         case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore, killSwitchOnExitIPDrift, exitProbeIntervalSeconds
         case themeMode, settingsLayout, glassTint, autoCheckUpdates, receiveBetaUpdates
-        case guardProxyEnabled, guardProxyPort, guardProxyCacheTTLSeconds, guardProxyFailClosedOnQuit
+        case guardProxyEnabled, guardProxyPort, guardProxyCacheTTLSeconds, guardProxyStrictNoCache, guardProxyFailClosedOnQuit
         case monitoredApps
     }
 
@@ -414,6 +415,7 @@ struct AppSettings: Codable, Equatable {
         guardProxyEnabled: Bool = false,
         guardProxyPort: Int = 18999,
         guardProxyCacheTTLSeconds: Double = 3.0,
+        guardProxyStrictNoCache: Bool = false,
         guardProxyFailClosedOnQuit: Bool = true,
         monitoredApps: [MonitoredAppConfig] = []
     ) {
@@ -439,6 +441,7 @@ struct AppSettings: Codable, Equatable {
         self.guardProxyEnabled = guardProxyEnabled
         self.guardProxyPort = guardProxyPort
         self.guardProxyCacheTTLSeconds = guardProxyCacheTTLSeconds
+        self.guardProxyStrictNoCache = guardProxyStrictNoCache
         self.guardProxyFailClosedOnQuit = guardProxyFailClosedOnQuit
         self.monitoredApps = monitoredApps
     }
@@ -473,6 +476,7 @@ struct AppSettings: Codable, Equatable {
         guardProxyPort = (rawPort >= 1024 && rawPort <= 65535) ? rawPort : 18999
         let rawTTL = try c.decodeIfPresent(Double.self, forKey: .guardProxyCacheTTLSeconds) ?? 3.0
         guardProxyCacheTTLSeconds = rawTTL > 0 ? min(30.0, max(0.5, rawTTL)) : 3.0
+        guardProxyStrictNoCache = try c.decodeIfPresent(Bool.self, forKey: .guardProxyStrictNoCache) ?? false
         guardProxyFailClosedOnQuit = try c.decodeIfPresent(Bool.self, forKey: .guardProxyFailClosedOnQuit) ?? true
         monitoredApps = try c.decodeIfPresent([MonitoredAppConfig].self, forKey: .monitoredApps) ?? []
     }
@@ -501,6 +505,7 @@ struct AppSettings: Codable, Equatable {
         try c.encode(guardProxyEnabled, forKey: .guardProxyEnabled)
         try c.encode(guardProxyPort, forKey: .guardProxyPort)
         try c.encode(guardProxyCacheTTLSeconds, forKey: .guardProxyCacheTTLSeconds)
+        try c.encode(guardProxyStrictNoCache, forKey: .guardProxyStrictNoCache)
         try c.encode(guardProxyFailClosedOnQuit, forKey: .guardProxyFailClosedOnQuit)
         try c.encode(monitoredApps, forKey: .monitoredApps)
     }
@@ -522,6 +527,31 @@ struct UpdateReleaseInfo: Equatable, Sendable {
     let isPrerelease: Bool
     let publishedAt: Date?
     let asset: GitHubReleaseAsset?
+}
+
+enum UpdateChangelogCategory: String, CaseIterable, Codable, Sendable {
+    case feature = "新功能"
+    case improvement = "改进"
+    case fix = "修复"
+}
+
+struct UpdateChangelogItem: Equatable, Identifiable, Sendable {
+    let id: String
+    let category: UpdateChangelogCategory
+    let text: String
+    let version: String
+}
+
+struct UpdateChangelogSummary: Equatable, Sendable {
+    let fromVersion: String
+    let toVersion: String
+    let versionCount: Int
+    let versionRangeText: String
+    let items: [UpdateChangelogItem]
+
+    func items(for category: UpdateChangelogCategory) -> [UpdateChangelogItem] {
+        items.filter { $0.category == category }
+    }
 }
 
 struct DailyStatsRecord: Codable, Identifiable, Equatable {

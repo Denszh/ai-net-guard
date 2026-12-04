@@ -215,7 +215,7 @@ enum InteractiveTUI {
                 if activeTab == .audit && !payload.report.items.isEmpty {
                     let idx = min(selectedAuditIndex, payload.report.items.count - 1)
                     let item = payload.report.items[idx]
-                    let fixMsg = applyQuickFixForAuditItem(item)
+                    let fixMsg = applyQuickFixForAuditItem(item, health: payload.health)
                     payload = CLIRunner.collectAuditPayload(probeExit: true)
                     lastSnapshotAt = Date()
                     lastProbeAt = lastSnapshotAt
@@ -630,7 +630,7 @@ enum InteractiveTUI {
         return .safe
     }
 
-    private static func applyQuickFixForAuditItem(_ item: HealthCheckItem) -> String {
+    private static func applyQuickFixForAuditItem(_ item: HealthCheckItem, health: TunnelHealth) -> String {
         switch item.fixAction {
         case .enableKillSwitch:
             return CLIRunner.runFixCommand(args: ["kill-switch", "--on", "--action", "freeze"]).output
@@ -647,7 +647,7 @@ enum InteractiveTUI {
             try? p.run()
             return "已打开 macOS 防火墙设置页面，请在系统设置中开启防火墙"
         case .launchDetectedProxyApp:
-            if let app = RuleGenerator.detectedAnyProxyApp() {
+            if let app = RuleGenerator.preferredProxyApp(for: health) {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                 p.arguments = [app.path]

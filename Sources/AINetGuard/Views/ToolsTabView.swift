@@ -255,12 +255,12 @@ struct ToolsTabView: View {
             auditFeedback = "正在打开「系统设置 → 网络」"
             engine.applyHealthFix(action)
         case .launchDetectedProxyApp:
-            if let app = RuleGenerator.detectedAnyProxyApp() {
+            if let app = RuleGenerator.preferredProxyApp(for: engine.tunnelHealth) {
                 auditFeedback = "正在打开 \(app.name)，请在客户端内开启 TUN 模式"
             }
             engine.applyHealthFix(action)
         case .bindClaudeCLI:
-            auditFeedback = "已死绑 Claude CLI 本地代理，正在重测..."
+            auditFeedback = "已锁定 Claude CLI 代理，正在重新检测..."
             engine.applyHealthFix(action)
         case .lockExitIP:
             auditFeedback = "已将当前出口锁定为基准 IP"

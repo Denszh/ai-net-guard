@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -36,21 +38,36 @@ const (
 	StateError       State = "error"
 )
 
+type ChangelogItem struct {
+	Category string `json:"category"`
+	Text     string `json:"text"`
+	Version  string `json:"version"`
+}
+
+type ChangelogSummary struct {
+	FromVersion  string          `json:"fromVersion"`
+	ToVersion    string          `json:"toVersion"`
+	VersionCount int             `json:"versionCount"`
+	VersionRange string          `json:"versionRange"`
+	Items        []ChangelogItem `json:"items"`
+}
+
 type Status struct {
-	State            State      `json:"state"`
-	CurrentVersion   string     `json:"currentVersion"`
-	LatestVersion    string     `json:"latestVersion,omitempty"`
-	ReleaseNotes     string     `json:"releaseNotes,omitempty"`
-	ReleaseURL       string     `json:"releaseURL,omitempty"`
-	AssetName        string     `json:"assetName,omitempty"`
-	AssetURL         string     `json:"assetURL,omitempty"`
-	AssetSize        int64      `json:"assetSize,omitempty"`
-	InstallKind      string     `json:"installKind,omitempty"`
-	DownloadProgress float64    `json:"downloadProgress"`
-	SHA256Verified   bool       `json:"sha256Verified"`
-	ChecksumURL      string     `json:"checksumURL,omitempty"`
-	Error            string     `json:"error,omitempty"`
-	LastCheckedAt    *time.Time `json:"lastCheckedAt,omitempty"`
+	State            State             `json:"state"`
+	CurrentVersion   string            `json:"currentVersion"`
+	LatestVersion    string            `json:"latestVersion,omitempty"`
+	ReleaseNotes     string            `json:"releaseNotes,omitempty"`
+	ReleaseURL       string            `json:"releaseURL,omitempty"`
+	AssetName        string            `json:"assetName,omitempty"`
+	AssetURL         string            `json:"assetURL,omitempty"`
+	AssetSize        int64             `json:"assetSize,omitempty"`
+	InstallKind      string            `json:"installKind,omitempty"`
+	DownloadProgress float64           `json:"downloadProgress"`
+	SHA256Verified   bool              `json:"sha256Verified"`
+	ChecksumURL      string            `json:"checksumURL,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	LastCheckedAt    *time.Time        `json:"lastCheckedAt,omitempty"`
+	Changelog        *ChangelogSummary `json:"changelog,omitempty"`
 }
 
 type GHAsset struct {
@@ -137,6 +154,7 @@ func NewManager(opts Options) *Manager {
 		status: Status{
 			State:          StateIdle,
 			CurrentVersion: cur,
+			Changelog:      BuildChangelogSummary(cur, nil, nil),
 		},
 	}
 }
@@ -213,7 +231,7 @@ func (m *Manager) CheckNow(manual bool) Status {
 		_, receiveBeta = m.opts.GetSettings()
 	}
 
-	rel, err := m.fetchTargetRelease(receiveBeta)
+	rel, recentList, err := m.fetchRecentReleases(receiveBeta)
 	now := time.Now()
 	if err != nil {
 		st := Status{
@@ -221,12 +239,14 @@ func (m *Manager) CheckNow(manual bool) Status {
 			CurrentVersion: m.currentVersion,
 			Error:          err.Error(),
 			LastCheckedAt:  &now,
+			Changelog:      BuildChangelogSummary(m.currentVersion, nil, nil),
 		}
 		m.setStatus(st)
 		return st
 	}
 
 	latest := NormalizeVersion(rel.TagName)
+	changelog := BuildChangelogSummary(m.currentVersion, recentList, rel)
 	if CompareSemVer(latest, m.currentVersion) <= 0 {
 		st := Status{
 			State:          StateUpToDate,
@@ -234,6 +254,7 @@ func (m *Manager) CheckNow(manual bool) Status {
 			LatestVersion:  latest,
 			ReleaseURL:     rel.HTMLURL,
 			LastCheckedAt:  &now,
+			Changelog:      changelog,
 		}
 		m.setStatus(st)
 		return st
@@ -248,6 +269,7 @@ func (m *Manager) CheckNow(manual bool) Status {
 			ReleaseURL:     rel.HTMLURL,
 			Error:          fmt.Sprintf("已发布 v%s，但未找到匹配 Windows/%s 的安装包", latest, m.goarch),
 			LastCheckedAt:  &now,
+			Changelog:      changelog,
 		}
 		m.setStatus(st)
 		return st
@@ -265,6 +287,7 @@ func (m *Manager) CheckNow(manual bool) Status {
 		InstallKind:    installKind,
 		ChecksumURL:    checksumURL,
 		LastCheckedAt:  &now,
+		Changelog:      changelog,
 	}
 	m.setStatus(st)
 
@@ -374,41 +397,262 @@ func (m *Manager) runDownloadAndInstall(st Status) {
 	}
 }
 
-func (m *Manager) fetchTargetRelease(receiveBeta bool) (*ghRelease, error) {
-	if !receiveBeta {
-		endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/latest", m.apiBase, m.repoOwner, m.repoName)
-		body, err := m.fetchBytes(endpoint, 15*time.Second)
-		if err != nil {
-			if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
-				return webRel, nil
+func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease, error) {
+	listEndpoint := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=15", m.apiBase, m.repoOwner, m.repoName)
+	body, err := m.fetchBytes(listEndpoint, 15*time.Second)
+	var eligible []ghRelease
+	if err == nil {
+		var list []ghRelease
+		if uErr := json.Unmarshal(body, &list); uErr == nil {
+			for i := range list {
+				if list[i].Draft {
+					continue
+				}
+				if list[i].Prerelease && !receiveBeta {
+					continue
+				}
+				eligible = append(eligible, list[i])
 			}
-			return nil, err
 		}
-		var rel ghRelease
-		if err := json.Unmarshal(body, &rel); err != nil {
-			if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
-				return webRel, nil
-			}
-			return nil, fmt.Errorf("解析 GitHub Release 失败: %w", err)
-		}
-		return &rel, nil
+	}
+	if len(eligible) > 0 {
+		target := eligible[0]
+		return &target, eligible, nil
 	}
 
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=10", m.apiBase, m.repoOwner, m.repoName)
-	body, err := m.fetchBytes(endpoint, 15*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	var list []ghRelease
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("解析 GitHub Releases 列表失败: %w", err)
-	}
-	for i := range list {
-		if !list[i].Draft {
-			return &list[i], nil
+	if !receiveBeta {
+		latestEndpoint := fmt.Sprintf("%s/repos/%s/%s/releases/latest", m.apiBase, m.repoOwner, m.repoName)
+		latestBody, lErr := m.fetchBytes(latestEndpoint, 15*time.Second)
+		if lErr == nil {
+			var rel ghRelease
+			if uErr := json.Unmarshal(latestBody, &rel); uErr == nil && rel.TagName != "" {
+				return &rel, []ghRelease{rel}, nil
+			}
+		}
+		if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
+			return webRel, []ghRelease{*webRel}, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if lErr != nil {
+			return nil, nil, lErr
 		}
 	}
-	return nil, fmt.Errorf("未找到已发布的版本")
+
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, nil, fmt.Errorf("未找到已发布的版本")
+}
+
+var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.12": {
+		{Category: "新功能", Text: "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。", Version: "1.3.12"},
+		{Category: "改进", Text: "新增 Crown (`crown-cli`) 代理识别，设置中新增「关于」、白话更新清单与脱敏问题反馈入口，安全闸门卡片支持折叠。", Version: "1.3.12"},
+	},
+	"1.3.11": {
+		{Category: "新功能", Text: "新增「安全闸门代理」，节点换 IP 时提前拦截新请求并断开旧连接，防止漏连。", Version: "1.3.11"},
+		{Category: "新功能", Text: "原生支持纯 TUN 代理模式（如 Surflare、WireGuard），无需再手动开启本地代理端口。", Version: "1.3.11"},
+		{Category: "改进", Text: "安全闸门支持一键「测试拦截」与「退出时保持拦截」开关。", Version: "1.3.11"},
+		{Category: "改进", Text: "补充识别 Surflare 等常见 VPN 客户端与虚拟网卡。", Version: "1.3.11"},
+	},
+	"1.3.10": {
+		{Category: "新功能", Text: "支持在软件内直接「换节点 / 改道」，兼容 Clash Verge Rev 一键热切节点。", Version: "1.3.10"},
+		{Category: "改进", Text: "关闭应用监控时自动提醒残留分流规则，方便一键切回默认代理。", Version: "1.3.10"},
+		{Category: "改进", Text: "优化自动更新连接，遇到 GitHub 限流时自动切换直连完成升级。", Version: "1.3.10"},
+	},
+	"1.3.9": {
+		{Category: "新功能", Text: "新增静态住宅 IP 一键生成配置，以及新手 3 步快速上手向导。", Version: "1.3.9"},
+		{Category: "修复", Text: "修复部分代理客户端状态识别与健康体检误报问题。", Version: "1.3.9"},
+	},
+}
+
+func isUserFacingChineseChangelog(body string) bool {
+	if strings.Contains(body, "### 新功能") || strings.Contains(body, "### 改进") || strings.Contains(body, "### 修复") {
+		return true
+	}
+	total, cjk := 0, 0
+	for _, r := range body {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		total++
+		if unicode.Is(unicode.Han, r) {
+			cjk++
+		}
+	}
+	if total == 0 {
+		return false
+	}
+	return float64(cjk)/float64(total) >= 0.35
+}
+
+func ParseMarkdownChangelog(body, ver string) []ChangelogItem {
+	lines := strings.Split(body, "\n")
+	curCat := ""
+	skipOtherPlatform := false
+	var items []ChangelogItem
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.Contains(low, "full changelog") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			h := strings.ToLower(strings.TrimLeft(line, "# "))
+			if h == "macos" || strings.HasPrefix(h, "macos ") {
+				skipOtherPlatform = true
+				continue
+			}
+			skipOtherPlatform = false
+			switch {
+			case strings.Contains(h, "新功能") || strings.Contains(h, "feature") || strings.Contains(h, "added"):
+				curCat = "新功能"
+			case strings.Contains(h, "修复") || strings.Contains(h, "fix") || strings.Contains(h, "bug"):
+				curCat = "修复"
+			case strings.Contains(h, "改进") || strings.Contains(h, "优化") || strings.Contains(h, "improv") || strings.Contains(h, "enhanc") || strings.Contains(h, "chang"):
+				curCat = "改进"
+			case h == "windows" || h == "cross-platform":
+				curCat = ""
+			}
+			continue
+		}
+		if skipOtherPlatform {
+			continue
+		}
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
+			continue
+		}
+		text := strings.TrimSpace(line[2:])
+		if text == "" {
+			continue
+		}
+		if strings.HasPrefix(text, "**") {
+			if closeIdx := strings.Index(text[2:], "**"); closeIdx >= 0 {
+				bold := text[2 : 2+closeIdx]
+				rest := strings.TrimSpace(text[2+closeIdx+2:])
+				if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") {
+					rest = strings.TrimSpace(strings.TrimLeft(rest, ":："))
+					if rest == "" {
+						text = bold
+					} else {
+						text = bold + "：" + rest
+					}
+				} else if rest != "" {
+					text = bold + " " + rest
+				} else {
+					text = bold
+				}
+			}
+		}
+		text = strings.ReplaceAll(text, "**", "")
+
+		cat := curCat
+		if cat == "" {
+			tLow := strings.ToLower(text)
+			switch {
+			case strings.Contains(tLow, "修复") || strings.Contains(tLow, "fix") || strings.Contains(tLow, "bug") || strings.Contains(tLow, "解决"):
+				cat = "修复"
+			case strings.Contains(tLow, "新增") || strings.Contains(tLow, "支持") || strings.HasPrefix(tLow, "add") || strings.Contains(tLow, "new ") || strings.Contains(tLow, "support"):
+				cat = "新功能"
+			default:
+				cat = "改进"
+			}
+		}
+		items = append(items, ChangelogItem{
+			Category: cat,
+			Text:     text,
+			Version:  ver,
+		})
+	}
+	return items
+}
+
+func BuildChangelogSummary(currentVersion string, releases []ghRelease, target *ghRelease) *ChangelogSummary {
+	curVer := NormalizeVersion(currentVersion)
+	sorted := make([]ghRelease, len(releases))
+	copy(sorted, releases)
+	sort.Slice(sorted, func(i, j int) bool {
+		return CompareSemVer(sorted[i].TagName, sorted[j].TagName) > 0
+	})
+
+	hasUpdate := target != nil && CompareSemVer(target.TagName, curVer) > 0
+	var selected []ghRelease
+	if hasUpdate {
+		targetVer := NormalizeVersion(target.TagName)
+		seenTarget := false
+		for _, r := range sorted {
+			v := NormalizeVersion(r.TagName)
+			if CompareSemVer(v, curVer) > 0 && CompareSemVer(v, targetVer) <= 0 {
+				selected = append(selected, r)
+				if v == targetVer {
+					seenTarget = true
+				}
+			}
+		}
+		if !seenTarget {
+			selected = append([]ghRelease{*target}, selected...)
+		}
+	} else if len(sorted) > 0 {
+		selected = sorted[:1]
+	} else {
+		keys := make([]string, 0, len(curatedChineseNotes))
+		for k := range curatedChineseNotes {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			return CompareSemVer(keys[i], keys[j]) > 0
+		})
+		if len(keys) > 0 {
+			selected = append(selected, ghRelease{TagName: "v" + keys[0], Name: "AI NetGuard v" + keys[0]})
+		}
+	}
+
+	var items []ChangelogItem
+	for _, rel := range selected {
+		ver := NormalizeVersion(rel.TagName)
+		parsed := ParseMarkdownChangelog(rel.Body, ver)
+		if isUserFacingChineseChangelog(rel.Body) && len(parsed) > 0 {
+			items = append(items, parsed...)
+		} else if curated, ok := curatedChineseNotes[ver]; ok {
+			items = append(items, curated...)
+		} else if len(parsed) > 0 {
+			items = append(items, parsed...)
+		} else {
+			items = append(items, ChangelogItem{
+				Category: "改进",
+				Text:     fmt.Sprintf("版本 v%s 常规优化与稳定性提升", ver),
+				Version:  ver,
+			})
+		}
+	}
+
+	toVer := curVer
+	if target != nil {
+		toVer = NormalizeVersion(target.TagName)
+	} else if len(selected) > 0 {
+		toVer = NormalizeVersion(selected[0].TagName)
+	}
+	vRange := "v" + toVer
+	if len(selected) >= 2 {
+		vRange = "v" + NormalizeVersion(selected[len(selected)-1].TagName) + " – v" + NormalizeVersion(selected[0].TagName)
+	}
+	count := len(selected)
+	if count < 1 {
+		count = 1
+	}
+
+	return &ChangelogSummary{
+		FromVersion:  curVer,
+		ToVersion:    toVer,
+		VersionCount: count,
+		VersionRange: vRange,
+		Items:        items,
+	}
 }
 
 func (m *Manager) fetchLatestReleaseViaWebRedirect() (*ghRelease, error) {

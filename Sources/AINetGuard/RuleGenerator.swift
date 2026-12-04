@@ -720,7 +720,8 @@ enum RuleGenerator {
             "/Applications/Surfboard.app",
             "/Applications/Hiddify.app",
             "/Applications/sing-box.app",
-            "/Applications/v2rayN.app"
+            "/Applications/v2rayN.app",
+            "/Applications/Crown.app"
         ]
         let fm = FileManager.default
         for path in candidates where fm.fileExists(atPath: path) {
@@ -728,5 +729,27 @@ enum RuleGenerator {
             return (name, path)
         }
         return nil
+    }
+
+    static func preferredProxyApp(for health: TunnelHealth) -> (name: String, path: String)? {
+        let fm = FileManager.default
+        if let activePath = health.detectedProxyAppPath,
+           !activePath.isEmpty,
+           fm.fileExists(atPath: activePath) {
+            let name = (health.detectedProxyAppName?.isEmpty == false)
+                ? health.detectedProxyAppName!
+                : URL(fileURLWithPath: activePath).deletingPathExtension().lastPathComponent
+            return (name, activePath)
+        }
+        if let activeName = health.detectedProxyAppName, !activeName.isEmpty {
+            if let resolved = SystemCollectors.resolveProxyAppPath(forName: activeName) {
+                return (activeName, resolved)
+            }
+            // 当前已识别到活跃的命令行代理（例如 crown-cli），不要误建议打开其他未使用的 GUI 客户端。
+            if health.proxyPortOpen {
+                return nil
+            }
+        }
+        return detectedAnyProxyApp()
     }
 }

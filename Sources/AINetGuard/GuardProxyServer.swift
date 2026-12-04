@@ -13,6 +13,7 @@ struct GuardProxyConfig: Equatable, Sendable {
     var enforceIPDrift: Bool = false
     var killSwitchPausedUntil: Date? = nil
     var cacheTTLSeconds: Double = 3.0
+    var strictNoCache: Bool = false
 }
 
 struct GuardProxyStatus: Codable, Equatable, Sendable {
@@ -22,6 +23,7 @@ struct GuardProxyStatus: Codable, Equatable, Sendable {
     var upstreamAddr: String = ""
     var upstreamOpen: Bool = false
     var cacheTTLSeconds: Double = 3.0
+    var strictNoCache: Bool = false
     var protectedDomainsCount: Int = 5
     var activeTunnelsCount: Int = 0
     var allowedCount: UInt64 = 0
@@ -306,7 +308,9 @@ final class GuardProxyServer: @unchecked Sendable {
 
     func updateConfig(_ newConfig: GuardProxyConfig) {
         var clamped = newConfig
-        clamped.cacheTTLSeconds = min(30.0, max(0.5, clamped.cacheTTLSeconds > 0 ? clamped.cacheTTLSeconds : 3.0))
+        clamped.cacheTTLSeconds = clamped.strictNoCache
+            ? 0.0
+            : min(30.0, max(0.5, clamped.cacheTTLSeconds > 0 ? clamped.cacheTTLSeconds : 3.0))
 
         lock.lock()
         let prev = self.cfg
@@ -320,7 +324,8 @@ final class GuardProxyServer: @unchecked Sendable {
             || prev.expectedIPPrefix != clamped.expectedIPPrefix
             || prev.expectedExitIP != clamped.expectedExitIP
             || prev.baselineExitIP != clamped.baselineExitIP
-            || prev.enforceIPDrift != clamped.enforceIPDrift {
+            || prev.enforceIPDrift != clamped.enforceIPDrift
+            || prev.strictNoCache != clamped.strictNoCache {
             self.lastVerifiedAt = nil
             self.cacheEpoch &+= 1
         }
@@ -375,6 +380,7 @@ final class GuardProxyServer: @unchecked Sendable {
             upstreamAddr: upAddr,
             upstreamOpen: cfg.upstreamOpen,
             cacheTTLSeconds: cfg.cacheTTLSeconds,
+            strictNoCache: cfg.strictNoCache,
             protectedDomainsCount: Self.defaultProtectedDomains.count,
             activeTunnelsCount: activeCount,
             allowedCount: allowedCount,
@@ -650,7 +656,9 @@ final class GuardProxyServer: @unchecked Sendable {
             return reason
         }
 
-        if !cachedIP.isEmpty,
+        if !currentCfg.strictNoCache,
+           currentCfg.cacheTTLSeconds > 0,
+           !cachedIP.isEmpty,
            let cachedAt,
            Date().timeIntervalSince(cachedAt) <= currentCfg.cacheTTLSeconds {
             if let policyErr = evaluatePolicy(cfg: currentCfg, ip: cachedIP, country: cachedCC) {

@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-VERSION="1.3.11"
+VERSION="1.3.12"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
 DIST_DIR="$PROJECT_DIR/dist"
@@ -12,6 +12,9 @@ ARCH="$(uname -m)"
 DO_INSTALL=0
 DO_PACKAGE=0
 PACKAGE_ALL=0
+DO_NOTARIZE=0
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-AINetGuard-Notary}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,6 +28,9 @@ while [ $# -gt 0 ]; do
       DO_PACKAGE=1
       PACKAGE_ALL=1
       ;;
+    --notarize)
+      DO_NOTARIZE=1
+      ;;
     --arch)
       shift
       if [ $# -eq 0 ]; then
@@ -35,12 +41,27 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: ./build-app.sh [--arch arm64|x86_64] [--install] [--package] [--package-all]" >&2
+      echo "Usage: ./build-app.sh [--arch arm64|x86_64] [--install] [--package] [--package-all] [--notarize]" >&2
       exit 1
       ;;
   esac
   shift
 done
+
+if [ -z "$CODESIGN_IDENTITY" ]; then
+  CODESIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+
+sign_app_bundle() {
+  local TARGET_APP="$1"
+  if [ -n "$CODESIGN_IDENTITY" ]; then
+    echo "Signing $TARGET_APP with $CODESIGN_IDENTITY (Hardened Runtime + timestamp)..."
+    codesign --force --deep --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$TARGET_APP"
+  else
+    echo "Signing $TARGET_APP with ad-hoc signature..."
+    codesign --force --deep --sign - "$TARGET_APP"
+  fi
+}
 
 cd "$PROJECT_DIR"
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
@@ -224,7 +245,7 @@ SWIFT
 </plist>
 PLIST
 
-  codesign --force --deep --sign - "$STAGE_APP"
+  sign_app_bundle "$STAGE_APP"
   echo "Staged app ($TARGET_ARCH) at: $STAGE_APP"
 
   if [ "$DO_PACKAGE" -eq 1 ]; then
@@ -232,6 +253,19 @@ PLIST
     local ZIP_PATH="$DIST_DIR/${APP_NAME}-v${VERSION}-macos-${ARCH_SLUG}.zip"
     rm -f "$ZIP_PATH"
     ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
+    if [ "$DO_NOTARIZE" -eq 1 ]; then
+      if [ -z "$CODESIGN_IDENTITY" ]; then
+        echo "Error: --notarize requires a Developer ID Application signing identity." >&2
+        exit 1
+      fi
+      echo "Submitting $ZIP_PATH for Apple notarization (profile: $NOTARY_PROFILE)..."
+      xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+      echo "Stapling notarization ticket to $STAGE_APP..."
+      xcrun stapler staple "$STAGE_APP"
+      rm -f "$ZIP_PATH"
+      ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
+      spctl --assess --type execute --verbose=2 "$STAGE_APP" || true
+    fi
     echo "Packaged zip at: $ZIP_PATH"
   fi
 
@@ -239,7 +273,7 @@ PLIST
     mkdir -p "$INSTALL_DIR"
     rm -rf "$INSTALL_APP"
     cp -R "$STAGE_APP" "$INSTALL_APP"
-    codesign --force --deep --sign - "$INSTALL_APP"
+    sign_app_bundle "$INSTALL_APP"
     echo "Installed app at: $INSTALL_APP"
   fi
 }

@@ -9,6 +9,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case apps = "监控应用"
     case cliMcp = "CLI / MCP"
     case general = "通用数据"
+    case about = "关于"
 
     var id: String { rawValue }
 
@@ -21,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .apps: return "square.grid.2x2"
         case .cliMcp: return "terminal"
         case .general: return "gearshape"
+        case .about: return "info.circle"
         }
     }
 }
@@ -151,6 +153,8 @@ struct SettingsSectionsContent: View {
     @State private var appActionFeedback: String? = nil
     @State private var quickRouteTarget: QuickRouteTarget? = nil
     @State private var disabledRouteGuideApp: MonitoredAppConfig? = nil
+    @State private var showUpdateSheet: Bool = false
+    @State private var showFeedbackSheet: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -177,11 +181,14 @@ struct SettingsSectionsContent: View {
                 cliMcpSection.id(SettingsSection.cliMcp)
             }
             if onlySection == nil || onlySection == .general {
+                behaviorSection.id(SettingsSection.general)
+            }
+            if onlySection == nil || onlySection == .about {
                 VStack(alignment: .leading, spacing: 12) {
+                    aboutSection
                     softwareUpdateCard
-                    behaviorSection
                 }
-                .id(SettingsSection.general)
+                .id(SettingsSection.about)
             }
         }
         .alert(
@@ -205,6 +212,21 @@ struct SettingsSectionsContent: View {
         .sheet(item: $quickRouteTarget) { target in
             AppRouteQuickSheet(appId: target.id)
                 .environmentObject(engine)
+        }
+        .sheet(isPresented: $showUpdateSheet) {
+            UpdateChangelogSheet(
+                activeProxyHost: engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil,
+                activeProxyPort: engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil,
+                compact: false,
+                onDismiss: { showUpdateSheet = false }
+            )
+            .environmentObject(engine)
+            .environment(\.appPalette, palette)
+        }
+        .sheet(isPresented: $showFeedbackSheet) {
+            IssueFeedbackSheet(onDismiss: { showFeedbackSheet = false })
+                .environmentObject(engine)
+                .environment(\.appPalette, palette)
         }
     }
 
@@ -423,12 +445,12 @@ struct SettingsSectionsContent: View {
             Divider().opacity(0.2)
 
             HStack {
-                Text("Claude CLI 代理死绑")
+                Text("Claude CLI 代理锁定")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
                 let isBound = engine.tunnelHealth.claudeSettingsBound
-                Button(isBound ? "解除死绑" : "一键死绑") {
+                Button(isBound ? "解除锁定" : "立即锁定") {
                     let host = engine.tunnelHealth.detectedProxyHost
                     let port = engine.tunnelHealth.detectedProxyPort
                     let res = ConfigStore.toggleClaudeCLIProxyLock(enable: !isBound, host: host, port: port)
@@ -1187,6 +1209,115 @@ struct SettingsSectionsContent: View {
         }
     }
 
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 11) {
+                SelfAppIconView(size: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("AI NetGuard")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("v\(UpdateManager.currentVersion)")
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(palette.tunnel.opacity(0.14), in: Capsule())
+                            .foregroundStyle(palette.tunnel)
+                    }
+                    Text("AI 应用代理监控与防漏工具")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Spacer()
+            }
+
+            Divider().opacity(0.20)
+
+            VStack(spacing: 6) {
+                aboutActionRow(
+                    title: "GitHub 开源仓库",
+                    subtitle: "查看源码与更新记录",
+                    customIcon: AnyView(GitHubIconView(size: 14)),
+                    action: {
+                        NSWorkspace.shared.open(UpdateManager.repoURL)
+                    }
+                )
+
+                aboutActionRow(
+                    title: "反馈问题与建议",
+                    subtitle: nil,
+                    customIcon: AnyView(
+                        Image(systemName: "envelope")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.tunnel)
+                    ),
+                    action: {
+                        showFeedbackSheet = true
+                    }
+                )
+
+                aboutActionRow(
+                    title: "使用指南",
+                    subtitle: "安装与代理配置说明",
+                    customIcon: AnyView(
+                        Image(systemName: "book")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.safe)
+                    ),
+                    action: {
+                        if let url = URL(string: "https://denszh.github.io/ai-net-guard/") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                )
+            }
+        }
+        .padding(11)
+        .liquidGlassCard(cornerRadius: 11)
+    }
+
+    private func aboutActionRow(
+        title: String,
+        subtitle: String? = nil,
+        customIcon: AnyView,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                        .frame(width: 28, height: 28)
+                    customIcon
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textMuted)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                (palette.isDark ? Color.white : Color.black).opacity(palette.isDark ? 0.04 : 0.03),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var softwareUpdateCard: some View {
         let proxyHost: String? = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyHost : nil
         let proxyPort: Int? = engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil
@@ -1240,36 +1371,26 @@ struct SettingsSectionsContent: View {
             }
 
             if let release = updater.availableUpdate {
-                if !release.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ScrollView {
-                        Text(release.body)
-                            .font(.system(size: 10))
-                            .foregroundStyle(palette.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                    .frame(maxHeight: 90)
-                    .padding(6)
-                    .background(
-                        (palette.isDark ? Color.black : Color.white).opacity(palette.isDark ? 0.28 : 0.65),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    )
-                }
-
                 HStack(spacing: 8) {
                     Button {
-                        Task {
-                            await updater.downloadAndInstallUpdate(proxyHost: proxyHost, proxyPort: proxyPort)
-                        }
+                        showUpdateSheet = true
                     } label: {
-                        Label("一键下载并重启更新 (\(release.tagName))", systemImage: "arrow.down.circle.fill")
+                        Label("查看更新内容并升级 (\(release.tagName))", systemImage: "arrow.down.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(palette.tunnel)
                     .controlSize(.small)
                     .disabled(isUpdaterBusy)
 
-                    Button("GitHub 查看") {
+                    Button("直接升级") {
+                        Task {
+                            await updater.downloadAndInstallUpdate(proxyHost: proxyHost, proxyPort: proxyPort)
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(isUpdaterBusy)
+
+                    Button("GitHub") {
                         NSWorkspace.shared.open(release.htmlURL)
                     }
                     .controlSize(.small)
@@ -1286,10 +1407,15 @@ struct SettingsSectionsContent: View {
                             )
                         }
                     } label: {
-                        Text(isUpdaterBusy ? "检查中…" : "立即检查更新")
+                        Text(isUpdaterBusy ? "检查中…" : "检查更新")
                     }
                     .controlSize(.small)
                     .disabled(isUpdaterBusy)
+
+                    Button("更新清单") {
+                        showUpdateSheet = true
+                    }
+                    .controlSize(.small)
 
                     if let checkedAt = updater.lastCheckedAt {
                         Text("上次检查 \(Self.updateTimeFormatter.string(from: checkedAt))")
