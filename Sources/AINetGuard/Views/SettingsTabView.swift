@@ -1722,7 +1722,7 @@ struct SettingsSectionsContent: View {
             id: inferredId,
             name: app.name,
             bundlePath: app.bundlePath,
-            processPatterns: [app.bundlePath],
+            processPatterns: MonitoredAppConfig.defaultProcessPatterns(forAppName: app.name, id: inferredId, bundlePath: app.bundlePath),
             iconSymbol: "app.badge.checkmark"
         )
         s.monitoredApps.append(newCfg)

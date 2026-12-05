@@ -226,9 +226,11 @@ func CollectAuditPayload(probeExit bool, cachedProbe *models.ExitProbeResult) Au
 				nonIPC = append(nonIPC, r)
 			}
 		}
-		hasDirectLeak := false
-		hasWebRTC := false
-		hasTunWarn := false
+		rb := models.SummarizeAppRoutes(cfg, health.ProxyPortOpen, nonIPC)
+		hasDirectLeak := rb.HasDirectLeak
+		hasWebRTC := rb.HasWebRTCLeak
+		hasTunWarn := rb.HasTunOnly
+		hasPartialTun := rb.HasPartialTun
 		var primaryRoute models.RouteKind
 		bestRank := -1
 		cands := nonIPC
@@ -239,17 +241,6 @@ func CollectAuditPayload(probeExit bool, cachedProbe *models.ExitProbeResult) Au
 			if c.RouteKind.PriorityRank() > bestRank {
 				bestRank = c.RouteKind.PriorityRank()
 				primaryRoute = c.RouteKind
-			}
-		}
-		for _, c := range nonIPC {
-			if c.RouteKind == models.RouteDirectLeak {
-				hasDirectLeak = true
-			}
-			if c.IsWebRTCLeak {
-				hasWebRTC = true
-			}
-			if cfg.RequireExplicitProxy && c.RouteKind == models.RouteShadowrocket {
-				hasTunWarn = true
 			}
 		}
 		if hasWebRTC {
@@ -293,11 +284,17 @@ func CollectAuditPayload(probeExit bool, cachedProbe *models.ExitProbeResult) Au
 			PIDs:                 pids,
 			Connections:          nonIPC,
 			LocalIPCConnections:  ipc,
-			PrimaryRoute:         primaryRoute,
-			HasDirectLeak:        hasDirectLeak,
-			HasWebRTCLeak:        hasWebRTC,
-			HasTunnelOnlyWarning: hasTunWarn,
-			AppExitProbe:         appProbe,
+			PrimaryRoute:            primaryRoute,
+			HasDirectLeak:           hasDirectLeak,
+			HasWebRTCLeak:           hasWebRTC,
+			HasTunnelOnlyWarning:    hasTunWarn,
+			HasPartialTunnelWarning: hasPartialTun,
+			ExplicitProxyCount:      rb.ExplicitCount,
+			TunConnectionsCount:     rb.TunCount,
+			ExplicitProxyProcesses:  rb.ExplicitProcs,
+			TunProcesses:            rb.TunProcs,
+			DirectLeakProcesses:     rb.LeakProcs,
+			AppExitProbe:            appProbe,
 			GeoViolationMessage:  geoViol,
 			ExitIPDriftMessage:   ipDrift,
 		})
@@ -362,21 +359,28 @@ func StatusMap(p AuditPayload) map[string]any {
 			}
 		}
 		apps = append(apps, map[string]any{
-			"id":               s.Config.ID,
-			"name":             s.Config.Name,
-			"running":          s.IsRunning,
-			"pids":             s.PIDs,
-			"primaryRoute":     route,
-			"connectionCount":  len(s.Connections),
-			"hasDirectLeak":    s.HasDirectLeak,
-			"hasWebRTCLeak":    s.HasWebRTCLeak,
-			"geoViolation":     s.GeoViolationMessage,
-			"exitIPDrift":      s.ExitIPDriftMessage,
-			"expectedCountry":  s.Config.ExpectedCountries,
-			"freezeOnIPChange": s.Config.FreezeOnExitIPChange,
-			"resolvedProxy":    fmt.Sprintf("%s:%d", h, port),
-			"customPolicy":     s.Config.CustomPolicyName,
-			"exitProbe":        appExit,
+			"id":                      s.Config.ID,
+			"name":                    s.Config.Name,
+			"running":                 s.IsRunning,
+			"pids":                    s.PIDs,
+			"primaryRoute":            route,
+			"connectionCount":         len(s.Connections),
+			"hasDirectLeak":           s.HasDirectLeak,
+			"hasWebRTCLeak":           s.HasWebRTCLeak,
+			"hasTunnelOnlyWarning":    s.HasTunnelOnlyWarning,
+			"hasPartialTunnelWarning": s.HasPartialTunnelWarning,
+			"explicitProxyCount":      s.ExplicitProxyCount,
+			"tunConnectionsCount":     s.TunConnectionsCount,
+			"explicitProxyProcesses":  s.ExplicitProxyProcesses,
+			"tunProcesses":            s.TunProcesses,
+			"directLeakProcesses":     s.DirectLeakProcesses,
+			"geoViolation":            s.GeoViolationMessage,
+			"exitIPDrift":             s.ExitIPDriftMessage,
+			"expectedCountry":         s.Config.ExpectedCountries,
+			"freezeOnIPChange":        s.Config.FreezeOnExitIPChange,
+			"resolvedProxy":           fmt.Sprintf("%s:%d", h, port),
+			"customPolicy":            s.Config.CustomPolicyName,
+			"exitProbe":               appExit,
 		})
 	}
 	return map[string]any{

@@ -2,11 +2,12 @@ package models
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
 
-const AppVersion = "1.3.12-win"
+const AppVersion = "1.3.13-win"
 
 type RouteKind string
 
@@ -216,6 +217,7 @@ type GuardProxyStatus struct {
 	LastBlockHost         string     `json:"lastBlockHost,omitempty"`
 	LastBlockAt           *time.Time `json:"lastBlockAt,omitempty"`
 	LastError             string     `json:"lastError,omitempty"`
+	ProxyLoopDetected     bool       `json:"proxyLoopDetected"`
 }
 
 type InstalledAppInfo struct {
@@ -358,6 +360,62 @@ type WebRTCProbeResult struct {
 	CheckedAt      time.Time       `json:"checkedAt"`
 }
 
+type AppRouteBreakdown struct {
+	ExplicitCount  int
+	TunCount       int
+	DirectLeaks    []ConnectionRecord
+	ExplicitProcs  []string
+	TunProcs       []string
+	LeakProcs      []string
+	HasWebRTCLeak  bool
+	HasDirectLeak  bool
+	HasTunOnly     bool
+	HasPartialTun  bool
+}
+
+func SummarizeAppRoutes(cfg MonitoredAppConfig, proxyPortOpen bool, nonIPC []ConnectionRecord) AppRouteBreakdown {
+	var out AppRouteBreakdown
+	seenExp := map[string]bool{}
+	seenTun := map[string]bool{}
+	seenLeak := map[string]bool{}
+	for _, c := range nonIPC {
+		proc := strings.TrimSpace(c.ProcessName)
+		lowProc := strings.ToLower(proc)
+		switch c.RouteKind {
+		case RouteDirectLeak:
+			out.DirectLeaks = append(out.DirectLeaks, c)
+			if proc != "" && !seenLeak[lowProc] {
+				seenLeak[lowProc] = true
+				out.LeakProcs = append(out.LeakProcs, proc)
+			}
+		case RouteProxyLock:
+			out.ExplicitCount++
+			if proc != "" && !seenExp[lowProc] {
+				seenExp[lowProc] = true
+				out.ExplicitProcs = append(out.ExplicitProcs, proc)
+			}
+		case RouteShadowrocket:
+			out.TunCount++
+			if proc != "" && !seenTun[lowProc] {
+				seenTun[lowProc] = true
+				out.TunProcs = append(out.TunProcs, proc)
+			}
+		}
+		if c.IsWebRTCLeak {
+			out.HasWebRTCLeak = true
+		}
+	}
+	sort.Strings(out.ExplicitProcs)
+	sort.Strings(out.TunProcs)
+	sort.Strings(out.LeakProcs)
+	out.HasDirectLeak = len(out.DirectLeaks) > 0
+	if cfg.RequireExplicitProxy && proxyPortOpen && !out.HasDirectLeak && out.TunCount > 0 {
+		out.HasTunOnly = out.ExplicitCount == 0
+		out.HasPartialTun = out.ExplicitCount > 0
+	}
+	return out
+}
+
 type AppNetworkSnapshot struct {
 	Config               MonitoredAppConfig `json:"config"`
 	IsRunning            bool               `json:"isRunning"`
@@ -369,11 +427,17 @@ type AppNetworkSnapshot struct {
 	SpeedInBps           float64            `json:"speedInBps"`
 	SpeedOutBps          float64            `json:"speedOutBps"`
 	History              []TrafficPoint     `json:"history"`
-	PrimaryRoute         RouteKind          `json:"primaryRoute,omitempty"`
-	HasDirectLeak        bool               `json:"hasDirectLeak"`
-	HasWebRTCLeak        bool               `json:"hasWebRTCLeak"`
-	HasTunnelOnlyWarning bool               `json:"hasTunnelOnlyWarning"`
-	IsFrozen             bool               `json:"isFrozen"`
+	PrimaryRoute            RouteKind          `json:"primaryRoute,omitempty"`
+	HasDirectLeak           bool               `json:"hasDirectLeak"`
+	HasWebRTCLeak           bool               `json:"hasWebRTCLeak"`
+	HasTunnelOnlyWarning    bool               `json:"hasTunnelOnlyWarning"`
+	HasPartialTunnelWarning bool               `json:"hasPartialTunnelWarning"`
+	ExplicitProxyCount      int                `json:"explicitProxyCount"`
+	TunConnectionsCount     int                `json:"tunConnectionsCount"`
+	ExplicitProxyProcesses  []string           `json:"explicitProxyProcesses,omitempty"`
+	TunProcesses            []string           `json:"tunProcesses,omitempty"`
+	DirectLeakProcesses     []string           `json:"directLeakProcesses,omitempty"`
+	IsFrozen                bool               `json:"isFrozen"`
 	AppExitProbe         *ExitProbeResult   `json:"appExitProbe,omitempty"`
 	GeoViolationMessage  string             `json:"geoViolationMessage,omitempty"`
 	ExitIPDriftMessage   string             `json:"exitIPDriftMessage,omitempty"`

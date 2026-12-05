@@ -201,7 +201,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     static func defaultProbeURL(for id: String, appName: String = "") -> String {
         switch id.lowercased() {
         case "claude": return "https://claude.ai/cdn-cgi/trace"
-        case "chatgpt", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
+        case "chatgpt", "codex", "codex-cli": return "https://chatgpt.com/cdn-cgi/trace"
         case "cursor": return "https://www.cloudflare.com/cdn-cgi/trace"
         case "grokbot": return "https://grok.com/cdn-cgi/trace"
         case "antigravity", "gemini-cli": return "https://speed.cloudflare.com/cdn-cgi/trace"
@@ -221,6 +221,7 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
             if lower.contains("claude") { return "claude" }
             if lower.contains("cursor") { return "cursor" }
             if lower.contains("antigravity") { return "antigravity" }
+            if lower.contains("codex") && !lower.contains("cli") { return "codex" }
             if lower.contains("chatgpt") { return "chatgpt" }
             if lower.contains("grok") { return "grokbot" }
             let slug = lower.unicodeScalars.map { scalar -> Character in
@@ -316,10 +317,27 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
         return names
     }
 
+    static func defaultProcessPatterns(forAppName name: String, id: String, bundlePath: String?) -> [String] {
+        var patterns: [String] = []
+        if let bundlePath, !bundlePath.isEmpty {
+            patterns.append(bundlePath)
+        }
+        let key = "\(id) \(name)".lowercased()
+        if key.contains("codex") && !key.contains("cli") {
+            for extra in ["SkyComputerUseService", "com.openai.sky.CUAService", "codex"] where !patterns.contains(extra) {
+                patterns.append(extra)
+            }
+        }
+        if patterns.isEmpty {
+            patterns.append(name)
+        }
+        return patterns
+    }
+
     var builtInRuleServiceGroup: RuleServiceGroup? {
         switch id.lowercased() {
         case "claude": return .claude
-        case "chatgpt", "codex-cli": return .openai
+        case "chatgpt", "codex", "codex-cli": return .openai
         case "cursor": return .cursor
         case "grokbot": return .grok
         case "antigravity", "gemini", "gemini-cli": return .gemini
@@ -742,6 +760,7 @@ struct AppNetworkSnapshot: Identifiable {
     let hasDirectLeak: Bool
     let hasWebRTCLeak: Bool
     let hasTunnelOnlyWarning: Bool
+    let hasPartialTunnelWarning: Bool
     let isFrozen: Bool
     let appExitProbe: ExitProbeResult?
     let geoViolationMessage: String?
@@ -762,6 +781,7 @@ struct AppNetworkSnapshot: Identifiable {
         hasDirectLeak: Bool,
         hasWebRTCLeak: Bool = false,
         hasTunnelOnlyWarning: Bool,
+        hasPartialTunnelWarning: Bool = false,
         isFrozen: Bool,
         appExitProbe: ExitProbeResult?,
         geoViolationMessage: String?,
@@ -781,6 +801,7 @@ struct AppNetworkSnapshot: Identifiable {
         self.hasDirectLeak = hasDirectLeak
         self.hasWebRTCLeak = hasWebRTCLeak
         self.hasTunnelOnlyWarning = hasTunnelOnlyWarning
+        self.hasPartialTunnelWarning = hasPartialTunnelWarning
         self.isFrozen = isFrozen
         self.appExitProbe = appExitProbe
         self.geoViolationMessage = geoViolationMessage
@@ -788,6 +809,98 @@ struct AppNetworkSnapshot: Identifiable {
     }
 
     var id: String { config.id }
+
+    static func computeTunnelWarnings(
+        requireExplicitProxy: Bool,
+        proxyPortOpen: Bool,
+        hasDirectLeak: Bool,
+        connections: [ConnectionRecord]
+    ) -> (tunOnly: Bool, partialTun: Bool) {
+        guard requireExplicitProxy, proxyPortOpen, !hasDirectLeak else {
+            return (false, false)
+        }
+        let hasExplicit = connections.contains { $0.routeKind == .proxyLock }
+        let hasTun = connections.contains { $0.routeKind == .shadowrocketTUN }
+        return (tunOnly: hasTun && !hasExplicit, partialTun: hasTun && hasExplicit)
+    }
+
+    var explicitProxyConnections: [ConnectionRecord] {
+        connections.filter { $0.routeKind == .proxyLock }
+    }
+
+    var tunConnections: [ConnectionRecord] {
+        connections.filter { $0.routeKind == .shadowrocketTUN }
+    }
+
+    var directLeakConnections: [ConnectionRecord] {
+        connections.filter { $0.routeKind == .directLeak }
+    }
+
+    var explicitProxyProcesses: [String] {
+        Self.uniqueProcessNames(from: explicitProxyConnections)
+    }
+
+    var tunProcesses: [String] {
+        Self.uniqueProcessNames(from: tunConnections)
+    }
+
+    var directLeakProcesses: [String] {
+        Self.uniqueProcessNames(from: directLeakConnections)
+    }
+
+    var hasMixedExplicitAndTun: Bool {
+        !explicitProxyConnections.isEmpty && !tunConnections.isEmpty
+    }
+
+    func representativeConnections(limit: Int = 4) -> [ConnectionRecord] {
+        guard limit > 0 else { return [] }
+        var picked: [ConnectionRecord] = []
+        var pickedIds = Set<String>()
+        var seenRoute = Set<RouteKind>()
+        var seenProcRoute = Set<String>()
+        let ordered = connections.sorted { lhs, rhs in
+            if lhs.routeKind.priorityRank != rhs.routeKind.priorityRank {
+                return lhs.routeKind.priorityRank > rhs.routeKind.priorityRank
+            }
+            return lhs.processName < rhs.processName
+        }
+        // Pass 1: ensure every active route kind (e.g. directLeak, proxyLock, shadowrocketTUN) has a representative
+        for conn in ordered where seenRoute.insert(conn.routeKind).inserted {
+            picked.append(conn)
+            pickedIds.insert(conn.id)
+            seenProcRoute.insert("\(conn.processName)|\(conn.routeKind.rawValue)")
+            if picked.count >= limit { return picked }
+        }
+        // Pass 2: add distinct (processName, routeKind) pairs
+        for conn in ordered where !pickedIds.contains(conn.id) {
+            let key = "\(conn.processName)|\(conn.routeKind.rawValue)"
+            if seenProcRoute.insert(key).inserted {
+                picked.append(conn)
+                pickedIds.insert(conn.id)
+                if picked.count >= limit { return picked }
+            }
+        }
+        // Pass 3: fill any remaining slots
+        for conn in ordered where !pickedIds.contains(conn.id) {
+            picked.append(conn)
+            pickedIds.insert(conn.id)
+            if picked.count >= limit { break }
+        }
+        return picked
+    }
+
+    private static func uniqueProcessNames(from records: [ConnectionRecord]) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for rec in records {
+            let name = rec.processName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            if seen.insert(name.lowercased()).inserted {
+                names.append(name)
+            }
+        }
+        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
 }
 
 struct TunnelInfo: Identifiable, Hashable {

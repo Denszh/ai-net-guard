@@ -103,20 +103,40 @@ struct ConnectionsTabView: View {
 
     @ViewBuilder
     private var liveConnectionsBody: some View {
+        let explicitCount = filteredConnections.filter { $0.record.routeKind == .proxyLock }.count
+        let tunCount = filteredConnections.filter { $0.record.routeKind == .shadowrocketTUN }.count
+        let leakCount = filteredConnections.filter { $0.record.routeKind == .directLeak }.count
+
         if filteredConnections.isEmpty {
             emptyState(
                 icon: onlyAnomalies ? "checkmark.shield" : "network",
                 title: onlyAnomalies ? "无异常连接" : "无活跃连接"
             )
         } else {
-            ScrollView {
-                LazyVStack(spacing: 5) {
-                    ForEach(filteredConnections, id: \.record.id) { item in
-                        connectionRow(appName: item.appName, record: item.record)
+            VStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    Label("显式代理 \(explicitCount)", systemImage: "lock.shield")
+                        .foregroundStyle(explicitCount > 0 ? palette.safe : palette.textMuted)
+                    Label("TUN 隧道 \(tunCount)", systemImage: "network")
+                        .foregroundStyle(tunCount > 0 ? palette.tunnel : palette.textMuted)
+                    if leakCount > 0 {
+                        Label("直连 \(leakCount)", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(palette.danger)
                     }
+                    Spacer()
                 }
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(filteredConnections, id: \.record.id) { item in
+                            connectionRow(appName: item.appName, record: item.record)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                }
             }
         }
     }

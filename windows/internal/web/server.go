@@ -666,6 +666,9 @@ func (s *Server) handleAppRouteAction(w http.ResponseWriter, r *http.Request) {
 				app.FreezeOnExitIPChange = false
 			}
 			msg = fmt.Sprintf("已保存 %s 的分流配置", app.Name)
+		case "allowTunFallback":
+			app.RequireExplicitProxy = false
+			msg = fmt.Sprintf("已允许 %s 保留 TUN 兜底（关闭严检）", app.Name)
 		}
 	})
 	if !found {

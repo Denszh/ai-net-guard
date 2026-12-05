@@ -434,10 +434,14 @@ final class MonitorEngine: ObservableObject {
                 hist.removeFirst(hist.count - 60)
             }
             historyByApp[appConfig.id] = hist
-            let hasTunnelOnlyWarning = appConfig.requireExplicitProxy
-                && health.proxyPortOpen
-                && !hasDirectLeak
-                && nonIPC.contains(where: { $0.routeKind == .shadowrocketTUN })
+            let tunWarnings = AppNetworkSnapshot.computeTunnelWarnings(
+                requireExplicitProxy: appConfig.requireExplicitProxy,
+                proxyPortOpen: health.proxyPortOpen,
+                hasDirectLeak: hasDirectLeak,
+                connections: nonIPC
+            )
+            let hasTunnelOnlyWarning = tunWarnings.tunOnly
+            let hasPartialTunnelWarning = tunWarnings.partialTun
 
             let appResolvedProxy = appConfig.resolvedProxy(globalHost: health.detectedProxyHost, globalPort: health.detectedProxyPort)
             let appPortOpen: Bool = appConfig.hasCustomProxy
@@ -574,6 +578,7 @@ final class MonitorEngine: ObservableObject {
                 hasDirectLeak: hasDirectLeak,
                 hasWebRTCLeak: hasWebRTCLeak,
                 hasTunnelOnlyWarning: hasTunnelOnlyWarning,
+                hasPartialTunnelWarning: hasPartialTunnelWarning,
                 isFrozen: frozenApps[appConfig.id] != nil,
                 appExitProbe: appProbe,
                 geoViolationMessage: geoViolation,
@@ -1245,7 +1250,7 @@ final class MonitorEngine: ObservableObject {
         if hasChannel, claudeProbe?.matchesExpected == false {
             return .leak
         }
-        if !frozenApps.isEmpty || !hasChannel || webRTCProbe?.status == .leaked || snapshots.contains(where: { $0.hasTunnelOnlyWarning }) {
+        if !frozenApps.isEmpty || !hasChannel || webRTCProbe?.status == .leaked || snapshots.contains(where: { $0.hasTunnelOnlyWarning || $0.hasPartialTunnelWarning }) {
             return .warning
         }
         return .safe
@@ -1470,6 +1475,15 @@ final class MonitorEngine: ObservableObject {
             guardProxyServer.invalidateCache(reason: "strict-no-cache")
         }
         syncGuardProxy()
+    }
+
+    func setAppRequireExplicitProxy(appId: String, enabled: Bool) {
+        _ = ConfigBackup.snapshot(reason: "toggle requireExplicitProxy for \(appId)", paths: [ConfigStore.configURL])
+        var s = settings
+        if let idx = s.monitoredApps.firstIndex(where: { $0.id == appId }) {
+            s.monitoredApps[idx].requireExplicitProxy = enabled
+            updateSettings(s)
+        }
     }
 
     @discardableResult

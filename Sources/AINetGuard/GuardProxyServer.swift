@@ -36,6 +36,7 @@ struct GuardProxyStatus: Codable, Equatable, Sendable {
     var lastBlockHost: String = ""
     var lastBlockAt: Date? = nil
     var lastError: String = ""
+    var proxyLoopDetected: Bool = false
 
     static let idle = GuardProxyStatus()
 }
@@ -373,6 +374,7 @@ final class GuardProxyServer: @unchecked Sendable {
         let upAddr = (!cfg.upstreamHost.isEmpty && cfg.upstreamPort > 0)
             ? "\(cfg.upstreamHost):\(cfg.upstreamPort)"
             : ""
+        let loopDetected = Self.isLoopbackHost(cfg.upstreamHost) && cfg.listenPort > 0 && cfg.upstreamPort == cfg.listenPort
         return GuardProxyStatus(
             running: running,
             listenAddr: listenAddr,
@@ -392,7 +394,8 @@ final class GuardProxyServer: @unchecked Sendable {
             lastBlockReason: lastBlockReason,
             lastBlockHost: lastBlockHost,
             lastBlockAt: lastBlockAt,
-            lastError: lastError
+            lastError: lastError,
+            proxyLoopDetected: loopDetected
         )
     }
 
@@ -497,6 +500,11 @@ final class GuardProxyServer: @unchecked Sendable {
     private func handleClient(_ client: CloseableFD) {
         defer { client.closeIfOpen() }
 
+        if let firstByte = Self.peekFirstByte(fd: client.rawFD, timeoutMs: 12000), firstByte == 0x05 {
+            handleSocks5Client(client)
+            return
+        }
+
         guard let headerRead = Self.readHTTPHeaderBlock(fd: client.rawFD, timeoutMs: 12000),
               let req = Self.parseHTTPRequestHeader(headerRead.headerData) else {
             return
@@ -526,39 +534,12 @@ final class GuardProxyServer: @unchecked Sendable {
         let currentCfg = self.cfg
         lock.unlock()
 
-        if Self.isLoopbackHost(currentCfg.upstreamHost)
-            && currentCfg.listenPort > 0
-            && currentCfg.upstreamPort == currentCfg.listenPort {
+        if let gateErr = validateGateAndPreFlight(targetHostPort: targetHostPort, protected: protected, cfg: currentCfg) {
             Self.writeBlockedResponse(
                 fd: client.rawFD,
-                statusCode: 502,
-                blockedHeader: "guard-upstream-loopback",
-                message: "Guard proxy upstream port points to itself"
-            )
-            return
-        }
-
-        if protected {
-            if let reason = checkProtectedPreFlight(targetHostPort: targetHostPort) {
-                Self.writeBlockedResponse(
-                    fd: client.rawFD,
-                    statusCode: 503,
-                    blockedHeader: reason,
-                    message: "AI NetGuard pre-flight blocked: \(reason)"
-                )
-                return
-            }
-            lock.lock()
-            self.allowedCount &+= 1
-            lock.unlock()
-        }
-
-        guard !currentCfg.upstreamHost.isEmpty, currentCfg.upstreamPort > 0 else {
-            Self.writeBlockedResponse(
-                fd: client.rawFD,
-                statusCode: 503,
-                blockedHeader: "upstream-proxy-unconfigured",
-                message: "Upstream proxy not configured"
+                statusCode: gateErr.statusCode,
+                blockedHeader: gateErr.header,
+                message: gateErr.message
             )
             return
         }
@@ -581,10 +562,7 @@ final class GuardProxyServer: @unchecked Sendable {
 
         if isConnect {
             let connectTarget = req.target.isEmpty ? targetHostPort : req.target
-            let connectReq = "CONNECT \(connectTarget) HTTP/1.1\r\nHost: \(connectTarget)\r\n\r\n"
-            guard Self.sendAll(fd: upstream.rawFD, data: Data(connectReq.utf8)),
-                  let upHeader = Self.readHTTPHeaderBlock(fd: upstream.rawFD, timeoutMs: 8000),
-                  let upText = String(data: upHeader.headerData, encoding: .utf8) else {
+            guard let handshake = openUpstreamHTTPConnect(upstream: upstream, target: connectTarget) else {
                 Self.writeBlockedResponse(
                     fd: client.rawFD,
                     statusCode: 502,
@@ -593,10 +571,8 @@ final class GuardProxyServer: @unchecked Sendable {
                 )
                 return
             }
-
-            let parsedUp = Self.parseHTTPResponseHeaders(upText)
-            guard (200..<300).contains(parsedUp.statusCode) else {
-                let code = parsedUp.statusCode > 0 ? parsedUp.statusCode : 502
+            guard (200..<300).contains(handshake.statusCode) else {
+                let code = handshake.statusCode > 0 ? handshake.statusCode : 502
                 _ = Self.sendAll(fd: client.rawFD, data: Data("HTTP/1.1 \(code) Bad Gateway\r\nConnection: close\r\n\r\n".utf8))
                 return
             }
@@ -614,7 +590,7 @@ final class GuardProxyServer: @unchecked Sendable {
                 client: client,
                 initialToUpstream: headerRead.trailingData,
                 upstream: upstream,
-                initialToClient: upHeader.trailingData
+                initialToClient: handshake.trailingData
             )
             return
         }
@@ -630,6 +606,157 @@ final class GuardProxyServer: @unchecked Sendable {
             if let tid { unregisterTunnel(id: tid) }
         }
         splice(client: client, initialToUpstream: Data(), upstream: upstream, initialToClient: Data())
+    }
+
+    private func validateGateAndPreFlight(
+        targetHostPort: String,
+        protected: Bool,
+        cfg currentCfg: GuardProxyConfig
+    ) -> (statusCode: Int, header: String, message: String)? {
+        if Self.isLoopbackHost(currentCfg.upstreamHost)
+            && currentCfg.listenPort > 0
+            && currentCfg.upstreamPort == currentCfg.listenPort {
+            return (502, "guard-upstream-loopback", "Guard proxy upstream port points to itself")
+        }
+
+        if protected {
+            if let reason = checkProtectedPreFlight(targetHostPort: targetHostPort) {
+                return (503, reason, "AI NetGuard pre-flight blocked: \(reason)")
+            }
+            lock.lock()
+            self.allowedCount &+= 1
+            lock.unlock()
+        }
+
+        guard !currentCfg.upstreamHost.isEmpty, currentCfg.upstreamPort > 0 else {
+            return (503, "upstream-proxy-unconfigured", "Upstream proxy not configured")
+        }
+        return nil
+    }
+
+    private func openUpstreamHTTPConnect(
+        upstream: CloseableFD,
+        target: String
+    ) -> (statusCode: Int, trailingData: Data)? {
+        let connectReq = "CONNECT \(target) HTTP/1.1\r\nHost: \(target)\r\n\r\n"
+        guard Self.sendAll(fd: upstream.rawFD, data: Data(connectReq.utf8)),
+              let upHeader = Self.readHTTPHeaderBlock(fd: upstream.rawFD, timeoutMs: 8000),
+              let upText = String(data: upHeader.headerData, encoding: .utf8) else {
+            return nil
+        }
+        let parsed = Self.parseHTTPResponseHeaders(upText)
+        return (parsed.statusCode, upHeader.trailingData)
+    }
+
+    private func handleSocks5Client(_ client: CloseableFD) {
+        guard let greetingHdr = Self.readExact(fd: client.rawFD, count: 2, timeoutMs: 12000),
+              greetingHdr[0] == 0x05 else {
+            return
+        }
+        let nMethods = Int(greetingHdr[1])
+        guard nMethods > 0,
+              let methods = Self.readExact(fd: client.rawFD, count: nMethods, timeoutMs: 5000) else {
+            return
+        }
+        guard methods.contains(0x00) else {
+            _ = Self.sendAll(fd: client.rawFD, data: Data([0x05, 0xFF]))
+            return
+        }
+        guard Self.sendAll(fd: client.rawFD, data: Data([0x05, 0x00])) else { return }
+
+        guard let reqHdr = Self.readExact(fd: client.rawFD, count: 4, timeoutMs: 12000),
+              reqHdr[0] == 0x05 else {
+            return
+        }
+        let cmd = reqHdr[1]
+        let atyp = reqHdr[3]
+        guard cmd == 0x01 else {
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x07)
+            return
+        }
+
+        let host: String
+        switch atyp {
+        case 0x01:
+            guard let ipBytes = Self.readExact(fd: client.rawFD, count: 4, timeoutMs: 5000) else { return }
+            host = "\(ipBytes[0]).\(ipBytes[1]).\(ipBytes[2]).\(ipBytes[3])"
+        case 0x03:
+            guard let lenByte = Self.readExact(fd: client.rawFD, count: 1, timeoutMs: 5000) else { return }
+            let dLen = Int(lenByte[0])
+            guard dLen > 0,
+                  let domBytes = Self.readExact(fd: client.rawFD, count: dLen, timeoutMs: 5000),
+                  let dom = String(data: domBytes, encoding: .utf8) else {
+                Self.writeSocks5Reply(fd: client.rawFD, rep: 0x01)
+                return
+            }
+            host = dom
+        case 0x04:
+            guard let ip6Bytes = Self.readExact(fd: client.rawFD, count: 16, timeoutMs: 5000) else { return }
+            var addr6 = in6_addr()
+            _ = ip6Bytes.withUnsafeBytes { raw in
+                memcpy(&addr6, raw.baseAddress, 16)
+            }
+            var strBuf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &addr6, &strBuf, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+                Self.writeSocks5Reply(fd: client.rawFD, rep: 0x01)
+                return
+            }
+            let rawIP6 = String(decoding: strBuf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            host = "[\(rawIP6)]"
+        default:
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x08)
+            return
+        }
+
+        guard let portBytes = Self.readExact(fd: client.rawFD, count: 2, timeoutMs: 5000) else { return }
+        let port = Int(UInt16(portBytes[0]) << 8 | UInt16(portBytes[1]))
+        guard port > 0 else {
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x01)
+            return
+        }
+
+        let targetHostPort = "\(host):\(port)"
+        let protected = Self.isProtectedHost(targetHostPort)
+
+        lock.lock()
+        let currentCfg = self.cfg
+        lock.unlock()
+
+        if validateGateAndPreFlight(targetHostPort: targetHostPort, protected: protected, cfg: currentCfg) != nil {
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x02)
+            return
+        }
+
+        guard let upRawFD = Self.connectTCP(host: currentCfg.upstreamHost, port: currentCfg.upstreamPort, timeoutMs: 6000) else {
+            let msg = "上游代理 \(currentCfg.upstreamHost):\(currentCfg.upstreamPort) 不可达"
+            if protected {
+                recordBlock(host: Self.extractHostname(targetHostPort), reason: msg, killExisting: false)
+            }
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x05)
+            return
+        }
+        let upstream = CloseableFD(upRawFD)
+        defer { upstream.closeIfOpen() }
+
+        guard let handshake = openUpstreamHTTPConnect(upstream: upstream, target: targetHostPort),
+              (200..<300).contains(handshake.statusCode) else {
+            Self.writeSocks5Reply(fd: client.rawFD, rep: 0x01)
+            return
+        }
+
+        guard Self.writeSocks5Reply(fd: client.rawFD, rep: 0x00) else { return }
+
+        let tid: UInt64? = protected ? registerTunnel(client: client, upstream: upstream, host: Self.extractHostname(targetHostPort)) : nil
+        defer {
+            if let tid { unregisterTunnel(id: tid) }
+        }
+
+        splice(
+            client: client,
+            initialToUpstream: Data(),
+            upstream: upstream,
+            initialToClient: handshake.trailingData
+        )
     }
 
     // MARK: - Pre-Flight Gate & Policy
@@ -909,6 +1036,58 @@ final class GuardProxyServer: @unchecked Sendable {
             }
             return true
         }
+    }
+
+    private static func peekFirstByte(fd: Int32, timeoutMs: Int32) -> UInt8? {
+        guard fd >= 0 else { return nil }
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        while true {
+            let leftMs = Int(deadline.timeIntervalSinceNow * 1000.0)
+            if leftMs <= 0 { return nil }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let pRes = Darwin.poll(&pfd, 1, Int32(leftMs))
+            if pRes < 0 && errno == EINTR { continue }
+            if pRes <= 0 { return nil }
+
+            var byte: UInt8 = 0
+            let n = Darwin.recv(fd, &byte, 1, MSG_PEEK)
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { return nil }
+            return byte
+        }
+    }
+
+    private static func readExact(fd: Int32, count: Int, timeoutMs: Int32) -> Data? {
+        guard fd >= 0, count >= 0 else { return nil }
+        if count == 0 { return Data() }
+        var acc = Data()
+        acc.reserveCapacity(count)
+        var buf = [UInt8](repeating: 0, count: min(4096, max(64, count)))
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+
+        while acc.count < count {
+            let leftMs = Int(deadline.timeIntervalSinceNow * 1000.0)
+            if leftMs <= 0 { return nil }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let pRes = Darwin.poll(&pfd, 1, Int32(leftMs))
+            if pRes < 0 && errno == EINTR { continue }
+            if pRes <= 0 { return nil }
+
+            let want = min(buf.count, count - acc.count)
+            let n = buf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return Darwin.recv(fd, base, want, 0)
+            }
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { return nil }
+            acc.append(contentsOf: buf[..<n])
+        }
+        return acc
+    }
+
+    @discardableResult
+    private static func writeSocks5Reply(fd: Int32, rep: UInt8) -> Bool {
+        sendAll(fd: fd, data: Data([0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
     }
 
     private static func readHTTPHeaderBlock(fd: Int32, timeoutMs: Int32) -> (headerData: Data, trailingData: Data)? {

@@ -449,6 +449,11 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.13": [
+            (.feature, "区分展示「部分 TUN」与「仅 TUN」状态，展开应用即可查看已验证显式代理与仍走 TUN 的真实进程名，并为原生辅助组件提供兼容说明与一键「允许 TUN 兜底」。"),
+            (.feature, "安全闸门代理升级为 HTTP CONNECT 与 SOCKS5 混合监听入口，同时支持端口回环冲突检测与 TUN 共存提示。"),
+            (.fix, "修复含空格路径或长名称辅助进程被截断的问题，并新增 Codex 桌面端与辅助服务内置识别。")
+        ],
         "1.3.12": [
             (.feature, "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。"),
             (.feature, "macOS 正式接入 Apple Developer ID 签名与公证，下载后可直接双击打开；打开即自动弹出面板并防止重复多开。"),

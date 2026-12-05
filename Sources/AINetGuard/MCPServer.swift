@@ -792,11 +792,24 @@ enum MCPServer {
             "|---|---:|---|---|---:|---|"
         ]
         for snap in payload.snapshots {
-            let route = snap.primaryRoute?.shortLabel ?? (snap.isRunning ? "Idle" : "Stopped")
+            let route: String = {
+                if snap.hasPartialTunnelWarning { return "部分 TUN" }
+                if snap.hasTunnelOnlyWarning { return "仅 TUN" }
+                return snap.primaryRoute?.shortLabel ?? (snap.isRunning ? "Idle" : "Stopped")
+            }()
             let proxyDesc = snap.config.hasCustomProxy
                 ? ":\(snap.config.customProxyPort)" + (snap.config.customPolicyName.isEmpty ? "" : " (\(snap.config.customPolicyName))")
                 : (snap.config.customPolicyName.isEmpty ? "Global" : "Global (\(snap.config.customPolicyName))")
-            let leakFlag = (snap.hasDirectLeak || snap.exitIPDriftMessage != nil) ? "LEAK/DRIFT" : "OK"
+            let leakFlag: String = {
+                if snap.hasDirectLeak || snap.exitIPDriftMessage != nil { return "LEAK/DRIFT" }
+                if snap.hasPartialTunnelWarning {
+                    return "PARTIAL_TUN (explicit: \(snap.explicitProxyProcesses.joined(separator: ",")); tun: \(snap.tunProcesses.joined(separator: ",")))"
+                }
+                if snap.hasTunnelOnlyWarning {
+                    return "TUN_ONLY (\(snap.tunProcesses.joined(separator: ",")))"
+                }
+                return "OK"
+            }()
             lines.append("| \(snap.config.name) | \(snap.pids.count) | \(route) | \(proxyDesc) | \(snap.connections.count) | \(leakFlag) |")
         }
         return lines.joined(separator: "\n")

@@ -120,6 +120,9 @@ struct OverviewTabView: View {
                                 },
                                 onQuickRoute: {
                                     quickRouteTarget = QuickRouteTarget(id: snapshot.id)
+                                },
+                                onDisableStrictProxy: {
+                                    engine.setAppRequireExplicitProxy(appId: snapshot.id, enabled: false)
                                 }
                             )
                         }
@@ -620,10 +623,27 @@ struct OverviewTabView: View {
                     ? "待首次核验"
                     : "\(gp.lastVerifiedCountry.isEmpty ? "?" : gp.lastVerifiedCountry) \(gp.lastVerifiedIP)"
                 let blockDesc = gp.lastBlockReason.isEmpty ? "" : " · 最近拦截：\(gp.lastBlockHost)"
-                Text("127.0.0.1:\(port) → \(up) · 放行 \(gp.allowedCount) · 拦截 \(gp.blockedCount) · 断开旧连接 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 核验：\(verDesc)\(blockDesc)")
+                let verifiedApps = engine.snapshots.filter { !$0.explicitProxyConnections.isEmpty }.count
+                let uncoveredApps = engine.snapshots.filter { $0.hasPartialTunnelWarning || $0.hasTunnelOnlyWarning || $0.hasDirectLeak }.count
+                Text("HTTP CONNECT / SOCKS5 混合 · 127.0.0.1:\(port) → \(up) · 放行 \(gp.allowedCount) · 拦截 \(gp.blockedCount) · 断开旧连接 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 核验：\(verDesc)\(blockDesc)")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
+
+                if gp.proxyLoopDetected {
+                    Text("⚠️ 检测到代理端口回环冲突：上游代理端口与安全闸门监听端口相同 (:\(port))，已拒绝回环转发，请切换上游代理端口。")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if gp.running {
+                    let tunNote = h.shadowrocketTunnelUp
+                        ? "已与 TUN 共存（本机回环直连上游，代理不可用或核验失败时阻断且不回退直连）"
+                        : "代理不可用或核验失败时自动阻断，绝不回退直连"
+                    Text("覆盖概览：已配置 \(engine.settings.monitoredApps.filter(\.enabled).count) 项 · 显式代理已验证 \(verifiedApps) 项 · 仍有未覆盖连接 \(uncoveredApps) 项 · \(tunNote)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if let drill = engine.guardDrillResult {
                     Text("\(drill.passed ? "✅" : "⚠") \(drill.detail) (\(drill.latencyMs)ms)")
@@ -975,6 +995,7 @@ struct AppMonitorRow: View {
     let onInspectConnections: () -> Void
     let onResumeFrozen: () -> Void
     var onQuickRoute: (() -> Void)? = nil
+    var onDisableStrictProxy: (() -> Void)? = nil
 
     @State private var confirmSafeRestart: Bool = false
 
@@ -994,6 +1015,9 @@ struct AppMonitorRow: View {
         if snapshot.geoViolationMessage != nil {
             return ("围栏违规!", palette.danger)
         }
+        if snapshot.hasPartialTunnelWarning {
+            return ("部分 TUN", palette.warning)
+        }
         if snapshot.hasTunnelOnlyWarning {
             return ("仅 TUN", palette.warning)
         }
@@ -1012,7 +1036,12 @@ struct AppMonitorRow: View {
         if snapshot.hasDirectLeak { return "检测到直连外网，未走代理！请检查分流规则或开启断网保护" }
         if snapshot.exitIPDriftMessage != nil { return "IP 漂移：出口 IP 与锁定基准不一致，已触发锁 IP 保护" }
         if snapshot.geoViolationMessage != nil { return "地区不符：当前出口地区不在允许范围内" }
-        if snapshot.hasTunnelOnlyWarning { return "当前仅走虚拟网卡，未锁定代理端口，切换网络时可能有短暂直连风险" }
+        if snapshot.hasPartialTunnelWarning {
+            let explicitStr = snapshot.explicitProxyProcesses.joined(separator: "、")
+            let tunStr = snapshot.tunProcesses.joined(separator: "、")
+            return "部分连接已验证显式代理（\(explicitStr.isEmpty ? "主进程" : explicitStr)），另有原生组件或子进程（\(tunStr.isEmpty ? "辅助进程" : tunStr)）仍经 TUN 虚拟网卡转发，未发生公网直连"
+        }
+        if snapshot.hasTunnelOnlyWarning { return "整组应用当前仅走虚拟网卡，尚无连接通过本地代理端口验证，网络切换时可能有短暂直连风险" }
         if let route = snapshot.primaryRoute {
             switch route {
             case .proxyLock: return "端口锁定：正走本地代理端口，代理断开会立即停连，最稳妥"
@@ -1213,7 +1242,11 @@ struct AppMonitorRow: View {
                 .frame(height: 36)
             }
 
-            ForEach(snapshot.connections.prefix(3)) { conn in
+            if !snapshot.connections.isEmpty {
+                coverageSummaryCard
+            }
+
+            ForEach(snapshot.representativeConnections(limit: 4)) { conn in
                 let rColor = palette.color(for: conn.routeKind)
                 HStack(spacing: 6) {
                     Circle()
@@ -1347,6 +1380,98 @@ struct AppMonitorRow: View {
             }
         }
     }
+
+    private var coverageSummaryCard: some View {
+        let cfg = snapshot.config
+        var configuredTags: [String] = []
+        if cfg.requireExplicitProxy { configuredTags.append("严检") }
+        if cfg.freezeOnExitIPChange { configuredTags.append("锁IP") }
+        if !cfg.customPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            configuredTags.append("策略 \(cfg.customPolicyName)")
+        }
+        if cfg.hasCustomProxy { configuredTags.append(":\(cfg.customProxyPort)") }
+        let configuredText = configuredTags.isEmpty ? "TUN + 规则监控" : configuredTags.joined(separator: " · ")
+
+        let explicitConns = snapshot.explicitProxyConnections
+        let tunConns = snapshot.tunConnections
+        let leakConns = snapshot.directLeakConnections
+        let explicitProcs = snapshot.explicitProxyProcesses.joined(separator: ", ")
+        let tunProcs = snapshot.tunProcesses.joined(separator: ", ")
+        let leakProcs = snapshot.directLeakProcesses.joined(separator: ", ")
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
+                Text("已配置:")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 68, alignment: .leading)
+                Text(configuredText)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                Text("已实际验证:")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(explicitConns.isEmpty ? palette.textMuted : palette.safe)
+                    .frame(width: 68, alignment: .leading)
+                Text(explicitConns.isEmpty
+                     ? (cfg.requireExplicitProxy ? "0 条（暂无显式连入本地代理端口）" : "未要求显式端口")
+                     : "\(explicitConns.count) 条显式代理 · \(explicitProcs)")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(explicitConns.isEmpty ? palette.textMuted : palette.safe)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !tunConns.isEmpty || !leakConns.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("未覆盖连接:")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(!leakConns.isEmpty ? palette.danger : palette.warning)
+                        .frame(width: 68, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !leakConns.isEmpty {
+                            Text("直连泄漏 \(leakConns.count) 条 · \(leakProcs)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !tunConns.isEmpty {
+                            Text("仍走 TUN \(tunConns.count) 条 · \(tunProcs)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(cfg.requireExplicitProxy ? palette.warning : palette.tunnel)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if snapshot.hasPartialTunnelWarning || snapshot.hasTunnelOnlyWarning {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("原生辅助组件通常使用系统原生网络框架，不会读取启动参数或终端代理环境变量，因此会继续通过 TUN 虚拟网卡转发。当前未发现公网直连，无需关闭 TUN 或强制重启主应用。")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let onDisableStrictProxy {
+                        Button("允许 TUN 兜底（关闭此应用严检）") {
+                            onDisableStrictProxy()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill((palette.isDark ? Color.white : Color.black).opacity(0.04))
+        )
+    }
 }
 
 @MainActor
@@ -1477,7 +1602,8 @@ struct HelpGlossaryPopoverView: View {
 
     private let items: [(title: String, detail: String)] = [
         ("端口锁定（最稳）", "应用强制走本地代理端口，代理一断立刻停连，绝不回退直连。"),
-        ("仅 TUN（黄色预警）", "当前只通过虚拟网卡转发，未锁定代理端口；网络切换瞬间可能有短暂直连风险。"),
+        ("部分 TUN（黄色预警）", "主进程或终端已走本地代理端口，但部分原生辅助组件仍走 TUN 虚拟网卡，未发生公网直连，无需关闭 TUN。"),
+        ("仅 TUN（黄色预警）", "整组应用当前只通过虚拟网卡转发，未锁定代理端口；网络切换瞬间可能有短暂直连风险。"),
         ("严检", "强制应用走本地代理端口；端口断开时立即触发断网保护。"),
         ("锁IP", "出口 IP 一旦变化就触发保护（哪怕仍在同一国家），适合 Claude 等风控严格的应用。"),
         ("断网保护", "检测到直连或换 IP 时自动暂停或退出应用，网络恢复后自动继续。")

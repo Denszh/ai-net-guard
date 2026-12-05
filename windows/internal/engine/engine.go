@@ -594,25 +594,20 @@ func (e *MonitorEngine) RefreshSample() {
 			}
 		}
 
-		var directLeaks []models.ConnectionRecord
-		hasWebRTCLeak := false
-		hasTunOnly := false
-		for _, c := range nonIPC {
-			if c.RouteKind == models.RouteDirectLeak {
-				directLeaks = append(directLeaks, c)
-			}
-			if c.IsWebRTCLeak {
-				hasWebRTCLeak = true
-			}
-			if appCfg.RequireExplicitProxy && health.ProxyPortOpen && c.RouteKind == models.RouteShadowrocket {
-				hasTunOnly = true
-			}
-		}
-		hasDirectLeak := len(directLeaks) > 0
+		rb := models.SummarizeAppRoutes(appCfg, health.ProxyPortOpen, nonIPC)
+		directLeaks := rb.DirectLeaks
+		hasWebRTCLeak := rb.HasWebRTCLeak
+		hasDirectLeak := rb.HasDirectLeak
 		if hasDirectLeak {
 			anyAppHasLeak = true
-			hasTunOnly = false
 		}
+		hasTunOnly := rb.HasTunOnly
+		hasPartialTun := rb.HasPartialTun
+		explicitCount := rb.ExplicitCount
+		tunCount := rb.TunCount
+		explicitProcs := rb.ExplicitProcs
+		tunProcs := rb.TunProcs
+		leakProcs := rb.LeakProcs
 
 		resolvedHost, resolvedPort := appCfg.ResolvedProxy(health.DetectedProxyHost, health.DetectedProxyPort)
 		appPortOpen := health.ProxyPortOpen || health.ShadowrocketTunnelUp
@@ -756,11 +751,17 @@ func (e *MonitorEngine) RefreshSample() {
 			PIDs:                 pids,
 			Connections:          nonIPC,
 			LocalIPCConnections:  ipc,
-			PrimaryRoute:         primaryRoute,
-			HasDirectLeak:        hasDirectLeak,
-			HasWebRTCLeak:        hasWebRTCLeak,
-			HasTunnelOnlyWarning: hasTunOnly,
-			IsFrozen:             stillFrozen,
+			PrimaryRoute:            primaryRoute,
+			HasDirectLeak:           hasDirectLeak,
+			HasWebRTCLeak:           hasWebRTCLeak,
+			HasTunnelOnlyWarning:    hasTunOnly,
+			HasPartialTunnelWarning: hasPartialTun,
+			ExplicitProxyCount:      explicitCount,
+			TunConnectionsCount:     tunCount,
+			ExplicitProxyProcesses:  explicitProcs,
+			TunProcesses:            tunProcs,
+			DirectLeakProcesses:     leakProcs,
+			IsFrozen:                stillFrozen,
 			AppExitProbe:         appProbe,
 			GeoViolationMessage:  geoViolation,
 			ExitIPDriftMessage:   exitIPDrift,

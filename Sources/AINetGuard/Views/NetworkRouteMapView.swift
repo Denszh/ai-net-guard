@@ -86,6 +86,7 @@ struct NetworkRouteMapView: View {
         if snap.hasDirectLeak { return ("直连泄漏!", palette.danger) }
         if snap.exitIPDriftMessage != nil { return ("IP 漂移!", palette.danger) }
         if snap.geoViolationMessage != nil { return ("围栏违规!", palette.danger) }
+        if snap.hasPartialTunnelWarning { return ("部分 TUN", palette.warning) }
         if snap.hasTunnelOnlyWarning { return ("仅 TUN", palette.warning) }
         if let route = snap.primaryRoute { return (route.shortLabel, palette.color(for: route)) }
         if snap.isRunning { return ("待机", palette.textSecondary) }

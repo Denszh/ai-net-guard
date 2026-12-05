@@ -334,6 +334,7 @@ func (s *Server) Status() models.GuardProxyStatus {
 		LastBlockHost:         s.lastBlockHost,
 		LastBlockAt:           lastBlockPtr,
 		LastError:             s.lastError,
+		ProxyLoopDetected:     isLoopbackHost(s.cfg.UpstreamHost) && s.cfg.ListenPort > 0 && s.cfg.UpstreamPort == s.cfg.ListenPort,
 	}
 }
 
@@ -414,6 +415,15 @@ func (s *Server) handleClient(client net.Conn) {
 	_ = client.SetReadDeadline(time.Now().Add(15 * time.Second))
 
 	br := bufio.NewReader(client)
+	first, err := br.Peek(1)
+	if err != nil {
+		return
+	}
+	if first[0] == 0x05 {
+		s.handleSocks5Client(client, br)
+		return
+	}
+
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
@@ -514,6 +524,154 @@ func (s *Server) handleClient(client net.Conn) {
 		return
 	}
 	splice(client, br, upConn, nil)
+}
+
+func (s *Server) handleSocks5Client(client net.Conn, br *bufio.Reader) {
+	hdr := make([]byte, 2)
+	if _, err := io.ReadFull(br, hdr); err != nil || hdr[0] != 0x05 {
+		return
+	}
+	nMethods := int(hdr[1])
+	if nMethods <= 0 {
+		return
+	}
+	methods := make([]byte, nMethods)
+	if _, err := io.ReadFull(br, methods); err != nil {
+		return
+	}
+	hasNoAuth := false
+	for _, m := range methods {
+		if m == 0x00 {
+			hasNoAuth = true
+			break
+		}
+	}
+	if !hasNoAuth {
+		_, _ = client.Write([]byte{0x05, 0xFF})
+		return
+	}
+	if _, err := client.Write([]byte{0x05, 0x00}); err != nil {
+		return
+	}
+
+	reqHdr := make([]byte, 4)
+	if _, err := io.ReadFull(br, reqHdr); err != nil || reqHdr[0] != 0x05 {
+		return
+	}
+	_ = client.SetReadDeadline(time.Time{})
+	if reqHdr[1] != 0x01 {
+		_, _ = client.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	var host string
+	switch reqHdr[3] {
+	case 0x01:
+		ip4 := make([]byte, 4)
+		if _, err := io.ReadFull(br, ip4); err != nil {
+			return
+		}
+		host = net.IP(ip4).String()
+	case 0x03:
+		lenBuf := make([]byte, 1)
+		if _, err := io.ReadFull(br, lenBuf); err != nil {
+			return
+		}
+		dLen := int(lenBuf[0])
+		if dLen <= 0 {
+			_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		dom := make([]byte, dLen)
+		if _, err := io.ReadFull(br, dom); err != nil {
+			return
+		}
+		host = string(dom)
+	case 0x04:
+		ip6 := make([]byte, 16)
+		if _, err := io.ReadFull(br, ip6); err != nil {
+			return
+		}
+		host = net.IP(ip6).String()
+	default:
+		_, _ = client.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	portBuf := make([]byte, 2)
+	if _, err := io.ReadFull(br, portBuf); err != nil {
+		return
+	}
+	port := int(portBuf[0])<<8 | int(portBuf[1])
+	if port <= 0 {
+		_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
+	protected := IsProtectedHost(targetHostPort)
+
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+
+	if isLoopbackHost(cfg.UpstreamHost) && cfg.UpstreamPort == cfg.ListenPort && cfg.ListenPort > 0 {
+		_, _ = client.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	if protected {
+		if reason := s.checkProtectedPreFlight(targetHostPort); reason != "" {
+			_, _ = client.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		atomic.AddUint64(&s.allowedCount, 1)
+	}
+
+	if cfg.UpstreamHost == "" || cfg.UpstreamPort <= 0 {
+		_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	upAddr := net.JoinHostPort(cfg.UpstreamHost, strconv.Itoa(cfg.UpstreamPort))
+	upConn, err := net.DialTimeout("tcp", upAddr, 6*time.Second)
+	if err != nil {
+		if protected {
+			s.recordBlock(extractHostname(targetHostPort), "上游代理不可达: "+err.Error(), false)
+		}
+		_, _ = client.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer upConn.Close()
+
+	if _, err := fmt.Fprintf(upConn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", targetHostPort, targetHostPort); err != nil {
+		_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	_ = upConn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	upReader := bufio.NewReader(upConn)
+	upResp, err := http.ReadResponse(upReader, &http.Request{Method: http.MethodConnect})
+	_ = upConn.SetReadDeadline(time.Time{})
+	if err != nil {
+		_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	_ = upResp.Body.Close()
+	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+		_, _ = client.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	if _, err := client.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+
+	var tid uint64
+	if protected {
+		tid = s.registerTunnel(client, upConn, extractHostname(targetHostPort))
+		defer s.unregisterTunnel(tid)
+	}
+	splice(client, br, upConn, upReader)
 }
 
 func (s *Server) checkProtectedPreFlight(targetHostPort string) string {

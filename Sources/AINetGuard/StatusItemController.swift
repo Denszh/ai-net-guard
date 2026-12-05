@@ -39,6 +39,7 @@ final class StatusItemController: NSObject {
         StatusItemController.shared = self
         popover.behavior = .transient
 
+#if HAS_MACOS27_SDK
         if #available(macOS 27.0, *) {
             let root = AnyView(GlassPanelRootWrapper(engine: engine))
             let host = NSHostingController(rootView: root)
@@ -52,18 +53,11 @@ final class StatusItemController: NSObject {
             self.glassPanel = presenter
             statusItem.expandedInterfaceDelegate = self
         } else {
-            let root = AnyView(PopoverRootView().environmentObject(engine))
-            let host = NSHostingController(rootView: root)
-            host.sizingOptions = []
-            self.host = host
-
-            popover.contentSize = NSSize(width: GlassPanelStyle.width, height: GlassPanelStyle.height)
-            popover.contentViewController = host
-            if let button = statusItem.button {
-                button.target = self
-                button.action = #selector(toggleLegacyPopover(_:))
-            }
+            setupLegacyPopover()
         }
+#else
+        setupLegacyPopover()
+#endif
 
         syncAppearance(engine.settings.themeMode)
         updateStatusItemVisuals()
@@ -90,6 +84,20 @@ final class StatusItemController: NSObject {
                 self?.updateStatusItemVisuals()
             }
             .store(in: &cancellables)
+    }
+
+    private func setupLegacyPopover() {
+        let root = AnyView(PopoverRootView().environmentObject(engine))
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
+        self.host = host
+
+        popover.contentSize = NSSize(width: GlassPanelStyle.width, height: GlassPanelStyle.height)
+        popover.contentViewController = host
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(toggleLegacyPopover(_:))
+        }
     }
 
     func closePopover(preservingActivation: Bool = false) {
@@ -175,6 +183,7 @@ final class StatusItemController: NSObject {
     }
 }
 
+#if HAS_MACOS27_SDK
 @available(macOS 27.0, *)
 extension StatusItemController: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
     func statusItem(_ item: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
@@ -201,3 +210,4 @@ extension StatusItemController: @preconcurrency NSStatusItemExpandedInterfaceDel
         glassPanel?.sessionDidEnd(for: item)
     }
 }
+#endif

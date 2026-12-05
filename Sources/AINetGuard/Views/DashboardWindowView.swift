@@ -467,6 +467,9 @@ struct DashboardWindowView: View {
                                     },
                                     onQuickRoute: {
                                         quickRouteTarget = QuickRouteTarget(id: snapshot.id)
+                                    },
+                                    onDisableStrictProxy: {
+                                        engine.setAppRequireExplicitProxy(appId: snapshot.id, enabled: false)
                                     }
                                 )
                             }

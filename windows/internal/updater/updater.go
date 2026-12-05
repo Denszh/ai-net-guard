@@ -447,6 +447,10 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.13": {
+		{Category: "新功能", Text: "区分展示「部分 TUN」与「仅 TUN」状态，清楚列出已验证显式代理与仍走 TUN 的进程，并提供一键「允许 TUN 兜底」。", Version: "1.3.13"},
+		{Category: "新功能", Text: "安全闸门代理升级为 HTTP CONNECT 与 SOCKS5 混合监听入口，支持端口回环冲突检测与 TUN 共存提示。", Version: "1.3.13"},
+	},
 	"1.3.12": {
 		{Category: "新功能", Text: "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。", Version: "1.3.12"},
 		{Category: "改进", Text: "新增 Crown (`crown-cli`) 代理识别，设置中新增「关于」、白话更新清单与脱敏问题反馈入口，安全闸门卡片支持折叠。", Version: "1.3.12"},

@@ -68,6 +68,18 @@ enum ConfigStore {
             probeURL: "https://chatgpt.com/cdn-cgi/trace"
         ),
         MonitoredAppConfig(
+            id: "codex",
+            name: "Codex",
+            bundlePath: "/Applications/Codex.app",
+            processPatterns: ["/Applications/Codex.app", "SkyComputerUseService", "com.openai.sky.CUAService", "codex"],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            protectWithKillSwitch: false,
+            iconSymbol: "terminal",
+            probeURL: "https://chatgpt.com/cdn-cgi/trace"
+        ),
+        MonitoredAppConfig(
             id: "cursor",
             name: "Cursor",
             bundlePath: "/Applications/Cursor.app",

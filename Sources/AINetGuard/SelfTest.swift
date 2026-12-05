@@ -862,6 +862,9 @@ enum SelfTest {
         if !runRouteAndGuardTests() {
             ok = false
         }
+        if !runProcessAndPartialTunTests() {
+            ok = false
+        }
 
         return ok
     }
@@ -1270,6 +1273,77 @@ enum SelfTest {
             && (strictProbesAfter - strictProbesBefore) >= 3
 
         let st = server.status()
+
+        // 7. SOCKS5 mixed-protocol allow + echo + IP-drift 0-byte block + loop detection
+        func connectSocks5Gate(domain: String) -> (fd: CloseableFD, rep: UInt8)? {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
+            let wrapper = CloseableFD(fd)
+            var a = sockaddr_in()
+            a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            a.sin_family = sa_family_t(AF_INET)
+            a.sin_port = in_port_t(UInt16(gatePort).bigEndian)
+            a.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let res = withUnsafePointer(to: &a) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sPtr in
+                    Darwin.connect(fd, sPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard res == 0 else { return nil }
+            let greet = Data([0x05, 0x01, 0x00])
+            _ = greet.withUnsafeBytes { p in Darwin.send(fd, p.baseAddress, greet.count, 0) }
+            var gBuf = [UInt8](repeating: 0, count: 2)
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard Darwin.poll(&pfd, 1, 2000) > 0,
+                  Darwin.recv(fd, &gBuf, 2, 0) == 2,
+                  gBuf[0] == 0x05, gBuf[1] == 0x00 else {
+                return nil
+            }
+            let domBytes = Array(domain.utf8)
+            var req = Data([0x05, 0x01, 0x00, 0x03, UInt8(domBytes.count)])
+            req.append(contentsOf: domBytes)
+            req.append(contentsOf: [0x01, 0xBB]) // port 443
+            _ = req.withUnsafeBytes { p in Darwin.send(fd, p.baseAddress, req.count, 0) }
+            var repBuf = [UInt8](repeating: 0, count: 10)
+            guard Darwin.poll(&pfd, 1, 2500) > 0,
+                  Darwin.recv(fd, &repBuf, 10, 0) == 10 else {
+                return nil
+            }
+            return (wrapper, repBuf[1])
+        }
+
+        state.setProbeIP("203.0.113.42")
+        server.invalidateCache(reason: "socks5-test")
+        var socksAllowEchoOk = false
+        if let sk1 = connectSocks5Gate(domain: "api.anthropic.com"), sk1.rep == 0x00 {
+            let msg = Data("socks5-ok".utf8)
+            _ = msg.withUnsafeBytes { p in Darwin.send(sk1.fd.rawFD, p.baseAddress, msg.count, 0) }
+            var eBuf = [UInt8](repeating: 0, count: 32)
+            var pfd = pollfd(fd: sk1.fd.rawFD, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&pfd, 1, 1500) > 0 {
+                let en = Darwin.recv(sk1.fd.rawFD, &eBuf, eBuf.count, 0)
+                if en == msg.count && String(decoding: eBuf[..<en], as: UTF8.self) == "socks5-ok" {
+                    socksAllowEchoOk = true
+                }
+            }
+            sk1.fd.closeIfOpen()
+        }
+        state.setProbeIP("203.0.113.88")
+        let socksConnectsBefore = state.snapshot().connects
+        var socksDriftBlockedOk = false
+        if let sk2 = connectSocks5Gate(domain: "claude.ai") {
+            socksDriftBlockedOk = (sk2.rep == 0x02) && (state.snapshot().connects == socksConnectsBefore)
+            sk2.fd.closeIfOpen()
+        }
+
+        server.updateConfig(GuardProxyConfig(
+            listenPort: gatePort,
+            upstreamHost: "127.0.0.1",
+            upstreamPort: gatePort,
+            upstreamOpen: true
+        ))
+        let loopFlagOk = server.status().proxyLoopDetected
+
         let ok = drill.passed
             && connectsAfterDrill == 0
             && allowAndEchoOk
@@ -1281,10 +1355,81 @@ enum SelfTest {
             && pureTunAuditOk
             && crownNoWrongApp
             && strictNoCacheOk
+            && socksAllowEchoOk
+            && socksDriftBlockedOk
+            && loopFlagOk
             && firedBlocks >= 1
             && st.blockedCount >= 1
             && st.killedTunnelsCount >= 1
-        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk) crownNoWrongApp=\(crownNoWrongApp) strictNoCache=\(strictNoCacheOk)")
+        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk) crownNoWrongApp=\(crownNoWrongApp) strictNoCache=\(strictNoCacheOk) socks5=\(socksAllowEchoOk && socksDriftBlockedOk) loopFlag=\(loopFlagOk)")
+        return ok
+    }
+
+    static func runProcessAndPartialTunTests() -> Bool {
+        let commOut = """
+          100     1 /Applications/Codex.app/Contents/MacOS/Codex
+          101   100 /Applications/Codex.app/Contents/Frameworks/Codex Helper (Renderer).app/Contents/MacOS/Codex Helper (Renderer)
+          102     1 /Applications/Codex.app/Contents/Helpers/SkyComputerUseService.app/Contents/MacOS/SkyComputerUseService
+          103   100 /opt/homebrew/bin/node
+        """
+        let argsOut = """
+          100 /Applications/Codex.app/Contents/MacOS/Codex --proxy-server=http://127.0.0.1:7890
+          101 /Applications/Codex.app/Contents/Frameworks/Codex Helper (Renderer).app/Contents/MacOS/Codex Helper (Renderer) --type=renderer
+          102 /Applications/Codex.app/Contents/Helpers/SkyComputerUseService.app/Contents/MacOS/SkyComputerUseService
+          103 /opt/homebrew/bin/node /usr/local/lib/node_modules/@openai/codex/bin/codex.js
+        """
+        let entries = SystemCollectors.parseProcessTable(commOut: commOut, argsOut: argsOut)
+        let namesOk = entries[101]?.executableDisplayName == "Codex Helper (Renderer)"
+            && entries[102]?.executableDisplayName == "SkyComputerUseService"
+            && entries[103]?.executableDisplayName == "node"
+
+        let codexCfg = ConfigStore.knownAICatalog.first(where: { $0.id == "codex" })
+        let codexCatalogOk = (codexCfg != nil)
+            && (codexCfg?.processPatterns.contains("SkyComputerUseService") ?? false)
+            && MonitoredAppConfig.inferAppId(from: "Codex") == "codex"
+
+        let explicitConn = ConnectionRecord(id: "c1", pid: 101, processName: "Codex Helper (Renderer)", proto: "TCP", localIP: "127.0.0.1", localPort: 50001, remoteIP: "127.0.0.1", remotePort: 7890, state: "ESTABLISHED", routeKind: .proxyLock)
+        let nodeConn = ConnectionRecord(id: "c2", pid: 103, processName: "node", proto: "TCP", localIP: "127.0.0.1", localPort: 50002, remoteIP: "127.0.0.1", remotePort: 7890, state: "ESTABLISHED", routeKind: .proxyLock)
+        let helperTunConn = ConnectionRecord(id: "c3", pid: 102, processName: "SkyComputerUseService", proto: "TCP", localIP: "198.18.0.1", localPort: 50003, remoteIP: "198.18.0.42", remotePort: 443, state: "ESTABLISHED", routeKind: .shadowrocketTUN)
+        let leakConn = ConnectionRecord(id: "c4", pid: 102, processName: "SkyComputerUseService", proto: "TCP", localIP: "192.168.1.5", localPort: 50004, remoteIP: "1.2.3.4", remotePort: 443, state: "ESTABLISHED", routeKind: .directLeak)
+
+        let mixedWarn = AppNetworkSnapshot.computeTunnelWarnings(requireExplicitProxy: true, proxyPortOpen: true, hasDirectLeak: false, connections: [explicitConn, nodeConn, helperTunConn])
+        let pureTunWarn = AppNetworkSnapshot.computeTunnelWarnings(requireExplicitProxy: true, proxyPortOpen: true, hasDirectLeak: false, connections: [helperTunConn])
+        let allExplicitWarn = AppNetworkSnapshot.computeTunnelWarnings(requireExplicitProxy: true, proxyPortOpen: true, hasDirectLeak: false, connections: [explicitConn, nodeConn])
+        let leakWarn = AppNetworkSnapshot.computeTunnelWarnings(requireExplicitProxy: true, proxyPortOpen: true, hasDirectLeak: true, connections: [explicitConn, helperTunConn, leakConn])
+
+        let warningsOk = (!mixedWarn.tunOnly && mixedWarn.partialTun)
+            && (pureTunWarn.tunOnly && !pureTunWarn.partialTun)
+            && (!allExplicitWarn.tunOnly && !allExplicitWarn.partialTun)
+            && (!leakWarn.tunOnly && !leakWarn.partialTun)
+
+        let snap = AppNetworkSnapshot(
+            config: MonitoredAppConfig(id: "codex", name: "Codex", bundlePath: "/Applications/Codex.app", processPatterns: ["Codex", "SkyComputerUseService"], enabled: true, isPriority: false, requireExplicitProxy: true, iconSymbol: "terminal"),
+            isRunning: true,
+            pids: [100, 101, 102, 103],
+            connections: [explicitConn, nodeConn, helperTunConn],
+            localIPCConnections: [],
+            totalBytesIn: 0,
+            totalBytesOut: 0,
+            speedInBps: 0,
+            speedOutBps: 0,
+            history: [],
+            primaryRoute: .proxyLock,
+            hasDirectLeak: false,
+            hasTunnelOnlyWarning: mixedWarn.tunOnly,
+            hasPartialTunnelWarning: mixedWarn.partialTun,
+            isFrozen: false,
+            appExitProbe: nil,
+            geoViolationMessage: nil,
+            exitIPDriftMessage: nil
+        )
+        let procsOk = snap.explicitProxyProcesses == ["Codex Helper (Renderer)", "node"]
+            && snap.tunProcesses == ["SkyComputerUseService"]
+            && snap.representativeConnections(limit: 2).contains(where: { $0.processName == "SkyComputerUseService" })
+            && snap.representativeConnections(limit: 2).contains(where: { $0.routeKind == .proxyLock })
+
+        let ok = namesOk && codexCatalogOk && warningsOk && procsOk
+        print("\(ok ? "PASS" : "FAIL") [process-partial-tun]: names=\(namesOk) codex=\(codexCatalogOk) warnings=\(warningsOk) procs=\(procsOk)")
         return ok
     }
 

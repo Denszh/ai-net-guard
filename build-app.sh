@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-VERSION="1.3.12"
+VERSION="1.3.13"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
 DIST_DIR="$PROJECT_DIR/dist"
@@ -91,7 +91,14 @@ build_for_arch() {
   fi
   local STAGE_APP="$SCRATCH_PATH/release/${APP_NAME}.app"
 
-  swift build -c release --disable-sandbox --arch "$TARGET_ARCH" --scratch-path "$SCRATCH_PATH" --cache-path /tmp/ainetguard-spm-cache
+  local EXTRA_SWIFT_FLAGS=()
+  local SDK_PATH
+  SDK_PATH="$(xcrun --show-sdk-path 2>/dev/null || true)"
+  if [ -n "$SDK_PATH" ] && grep -q "NSStatusItemExpandedInterfaceDelegate" "$SDK_PATH/System/Library/Frameworks/AppKit.framework/Headers/NSStatusItem.h" 2>/dev/null; then
+    EXTRA_SWIFT_FLAGS+=(-Xswiftc -DHAS_MACOS27_SDK)
+  fi
+
+  swift build -c release --disable-sandbox --arch "$TARGET_ARCH" --scratch-path "$SCRATCH_PATH" --cache-path /tmp/ainetguard-spm-cache ${EXTRA_SWIFT_FLAGS[@]+"${EXTRA_SWIFT_FLAGS[@]}"}
 
   local BIN_PATH="$SCRATCH_PATH/release/${APP_NAME}"
   if [ ! -x "$BIN_PATH" ]; then

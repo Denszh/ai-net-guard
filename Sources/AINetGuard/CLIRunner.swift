@@ -15,7 +15,7 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.12"
+    static let version = "1.3.13"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
@@ -230,7 +230,14 @@ enum CLIRunner {
                 .sorted { $0.routeKind.priorityRank > $1.routeKind.priorityRank }
             let ipc = allRecords.filter { $0.routeKind == .localIPC }
             let hasDirectLeak = nonIPC.contains { $0.routeKind == .directLeak }
-            let hasTunWarning = cfg.requireExplicitProxy && nonIPC.contains { $0.routeKind == .shadowrocketTUN }
+            let tunWarnings = AppNetworkSnapshot.computeTunnelWarnings(
+                requireExplicitProxy: cfg.requireExplicitProxy,
+                proxyPortOpen: health.proxyPortOpen,
+                hasDirectLeak: hasDirectLeak,
+                connections: nonIPC
+            )
+            let hasTunWarning = tunWarnings.tunOnly
+            let hasPartialTunWarning = tunWarnings.partialTun
 
             let trimmedURL = cfg.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawProbeURL = trimmedURL.isEmpty ? "https://1.1.1.1/cdn-cgi/trace" : trimmedURL
@@ -272,6 +279,7 @@ enum CLIRunner {
                 primaryRoute: nonIPC.first?.routeKind ?? (ipc.isEmpty ? nil : .localIPC),
                 hasDirectLeak: hasDirectLeak,
                 hasTunnelOnlyWarning: hasTunWarning,
+                hasPartialTunnelWarning: hasPartialTunWarning,
                 isFrozen: false,
                 appExitProbe: appProbe,
                 geoViolationMessage: geoViolation,
@@ -365,6 +373,10 @@ enum CLIRunner {
             let routeCell: String
             if let drift = snap.exitIPDriftMessage, !drift.isEmpty {
                 routeCell = style.boldRed("✖ IP漂移!")
+            } else if snap.hasPartialTunnelWarning {
+                routeCell = style.amber("⚠ 部分TUN")
+            } else if snap.hasTunnelOnlyWarning {
+                routeCell = style.amber("⚠ 仅TUN")
             } else {
                 routeCell = style.routeBadge(snap.primaryRoute)
             }
@@ -391,8 +403,14 @@ enum CLIRunner {
         }
 
         let table = TerminalUI.renderTable(columns: columns, rows: rows, style: style)
+        var extraLines: [String] = []
+        for snap in payload.snapshots where snap.hasPartialTunnelWarning {
+            let verifiedStr = snap.explicitProxyProcesses.isEmpty ? "无" : snap.explicitProxyProcesses.joined(separator: ", ")
+            let tunStr = snap.tunProcesses.isEmpty ? "未知进程" : snap.tunProcesses.joined(separator: ", ")
+            extraLines.append("  " + style.amber("ℹ \(snap.config.name) 部分走 TUN:") + " 已验证显式代理 [\(verifiedStr)] · 仍走 TUN [\(tunStr)]（原生辅助组件若仍走 TUN，属正常系统栈行为，未直连）")
+        }
         let hint = "  " + style.dim("提示: 运行 \(style.brand("ai-netguard")) 打开交互看板 · \(style.brand("ai-netguard audit")) 安全评分 · \(style.brand("ai-netguard status --json")) JSON 输出")
-        return [summaryCard, "", table, hint].joined(separator: "\n")
+        return ([summaryCard, "", table] + extraLines + [hint]).joined(separator: "\n")
     }
 
     static func formatRiskPolicy(_ cfg: MonitoredAppConfig, style: TerminalStyle) -> String {
@@ -416,7 +434,7 @@ enum CLIRunner {
         if payload.snapshots.contains(where: { $0.hasDirectLeak || $0.exitIPDriftMessage != nil }) {
             return .leak
         }
-        if !payload.health.proxyPortOpen || payload.snapshots.contains(where: { $0.geoViolationMessage != nil }) {
+        if !payload.health.proxyPortOpen || payload.snapshots.contains(where: { $0.geoViolationMessage != nil || $0.hasTunnelOnlyWarning || $0.hasPartialTunnelWarning }) {
             return .warning
         }
         return .safe
@@ -458,6 +476,14 @@ enum CLIRunner {
                     "pidCount": snap.pids.count,
                     "primaryRoute": snap.primaryRoute?.rawValue ?? "none",
                     "hasDirectLeak": snap.hasDirectLeak,
+                    "hasTunnelOnlyWarning": snap.hasTunnelOnlyWarning,
+                    "hasPartialTunnelWarning": snap.hasPartialTunnelWarning,
+                    "requireExplicitProxy": snap.config.requireExplicitProxy,
+                    "explicitProxyCount": snap.explicitProxyConnections.count,
+                    "tunConnectionsCount": snap.tunConnections.count,
+                    "explicitProxyProcesses": snap.explicitProxyProcesses,
+                    "tunProcesses": snap.tunProcesses,
+                    "directLeakProcesses": snap.directLeakProcesses,
                     "freezeOnExitIPChange": snap.config.freezeOnExitIPChange,
                     "exitIPDrift": snap.exitIPDriftMessage ?? "",
                     "geoViolation": snap.geoViolationMessage ?? "",

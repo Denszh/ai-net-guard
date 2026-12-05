@@ -518,32 +518,58 @@ enum SystemCollectors {
         let pid: Int32
         let ppid: Int32
         let args: String
+        let executableDisplayName: String
         let executableBasename: String
     }
 
-    static func collectProcessMap(apps: [MonitoredAppConfig]) -> (pidToAppId: [Int32: String], pidToName: [Int32: String]) {
-        let enabledApps = apps.filter { $0.enabled }
-        let psOut = runTool("/bin/ps", args: ["-axo", "pid=,ppid=,args="])
+    static func parseProcessTable(commOut: String, argsOut: String) -> [Int32: ProcessInfoEntry] {
+        var argsByPid: [Int32: String] = [:]
+        for rawLine in argsOut.split(separator: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
+            argsByPid[pid] = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        }
 
         var entries: [Int32: ProcessInfoEntry] = [:]
-        for rawLine in psOut.split(separator: "\n") {
+        for rawLine in commOut.split(separator: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
             let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count == 3,
                   let pid = Int32(parts[0]),
                   let ppid = Int32(parts[1]) else { continue }
-            let args = String(parts[2])
-            let execToken = args.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? args
-            let basename = URL(fileURLWithPath: execToken).lastPathComponent.lowercased()
-            entries[pid] = ProcessInfoEntry(pid: pid, ppid: ppid, args: args, executableBasename: basename)
+            let commPath = String(parts[2]).trimmingCharacters(in: .whitespaces)
+            let args = argsByPid[pid] ?? commPath
+            let displayName = URL(fileURLWithPath: commPath).lastPathComponent
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackExec = args.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? args
+            let finalDisplay = displayName.isEmpty
+                ? URL(fileURLWithPath: fallbackExec).lastPathComponent
+                : displayName
+            entries[pid] = ProcessInfoEntry(
+                pid: pid,
+                ppid: ppid,
+                args: args,
+                executableDisplayName: finalDisplay,
+                executableBasename: finalDisplay.lowercased()
+            )
         }
+        return entries
+    }
+
+    static func collectProcessMap(apps: [MonitoredAppConfig]) -> (pidToAppId: [Int32: String], pidToName: [Int32: String]) {
+        let enabledApps = apps.filter { $0.enabled }
+        let commOut = runTool("/bin/ps", args: ["-axo", "pid=,ppid=,comm="])
+        let argsOut = runTool("/bin/ps", args: ["-axo", "pid=,args="])
+        let entries = parseProcessTable(commOut: commOut, argsOut: argsOut)
 
         var pidToAppId: [Int32: String] = [:]
         var pidToName: [Int32: String] = [:]
 
         for (pid, entry) in entries {
-            pidToName[pid] = entry.executableBasename.isEmpty ? "pid-\(pid)" : entry.executableBasename
+            pidToName[pid] = entry.executableDisplayName.isEmpty ? "pid-\(pid)" : entry.executableDisplayName
             if let matchedApp = matchDirectApp(entry: entry, apps: enabledApps) {
                 pidToAppId[pid] = matchedApp.id
             }

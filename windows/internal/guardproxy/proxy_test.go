@@ -335,3 +335,80 @@ func TestGuardProxyStrictNoCacheCatchesImmediateIPRotationAndProbeFailure(t *tes
 		t.Fatalf("expected 3 live probes (0 cache hits), got %d", probeCalls.Load())
 	}
 }
+
+func TestGuardProxySocks5MixedAllowAndDriftBlock(t *testing.T) {
+	upHost, upPort, upConnects, cleanup := startMockUpstream(t)
+	defer cleanup()
+
+	var currentIP atomic.Value
+	currentIP.Store("203.0.113.42")
+
+	srv := New(func(_ context.Context, _ string, _ int) models.ExitProbeResult {
+		return models.ExitProbeResult{IP: currentIP.Load().(string), Country: "JP", CheckedAt: time.Now()}
+	}, nil)
+	if err := srv.Start(0); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Stop()
+
+	srv.UpdateConfig(Config{
+		UpstreamHost:      upHost,
+		UpstreamPort:      upPort,
+		UpstreamOpen:      true,
+		ExpectedCountries: "JP",
+		ExpectedExitIP:    "203.0.113.42",
+		BaselineExitIP:    "203.0.113.42",
+		EnforceIPDrift:    true,
+		StrictNoCache:     true,
+	})
+	addr := srv.Status().ListenAddr
+
+	socksDial := func(domain string) (byte, net.Conn) {
+		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial gate: %v", err)
+		}
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+			t.Fatalf("greeting: %v", err)
+		}
+		greetResp := make([]byte, 2)
+		if _, err := io.ReadFull(c, greetResp); err != nil || greetResp[0] != 0x05 || greetResp[1] != 0x00 {
+			t.Fatalf("bad socks5 greeting resp: %v %x", err, greetResp)
+		}
+		req := []byte{0x05, 0x01, 0x00, 0x03, byte(len(domain))}
+		req = append(req, []byte(domain)...)
+		req = append(req, 0x01, 0xBB) // 443
+		if _, err := c.Write(req); err != nil {
+			t.Fatalf("write req: %v", err)
+		}
+		rep := make([]byte, 10)
+		if _, err := io.ReadFull(c, rep); err != nil {
+			t.Fatalf("read rep: %v", err)
+		}
+		return rep[1], c
+	}
+
+	rep1, c1 := socksDial("api.anthropic.com")
+	if rep1 != 0x00 {
+		t.Fatalf("expected socks5 success 0x00, got 0x%02x", rep1)
+	}
+	_, _ = c1.Write([]byte("ping-socks5"))
+	echo := make([]byte, 11)
+	if _, err := io.ReadFull(c1, echo); err != nil || string(echo) != "ping-socks5" {
+		t.Fatalf("socks5 echo mismatch: %q %v", string(echo), err)
+	}
+	_ = c1.Close()
+
+	// Rotate IP -> SOCKS5 must block with 0x02 and 0 upstream bytes
+	currentIP.Store("203.0.113.99")
+	upBefore := upConnects.Load()
+	rep2, c2 := socksDial("claude.ai")
+	_ = c2.Close()
+	if rep2 != 0x02 {
+		t.Fatalf("expected socks5 block 0x02 on IP drift, got 0x%02x", rep2)
+	}
+	if upConnects.Load() != upBefore {
+		t.Fatalf("socks5 drifted request leaked upstream")
+	}
+}

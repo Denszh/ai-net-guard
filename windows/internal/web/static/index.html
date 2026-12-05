@@ -562,8 +562,8 @@
         <p>应用强制走本地代理端口（如 <code>127.0.0.1:7897</code>）。只要代理关闭，应用请求会立即停连，<strong>绝不回退普通宽带直连</strong>。</p>
       </div>
       <div class="glossary-item">
-        <h4>🟡 仅 TUN（黄色预警）</h4>
-        <p>表示当前只通过虚拟网卡转发，未锁定代理端口；在切换 Wi-Fi 或休眠唤醒瞬间可能有短暂直连风险。</p>
+        <h4>🟡 部分 TUN / 仅 TUN（黄色预警）</h4>
+        <p>「部分 TUN」表示主进程已走本地代理端口，但仍有原生辅助组件经虚拟网卡转发；「仅 TUN」表示整组应用仅走虚拟网卡转发，未发生公网直连。</p>
       </div>
       <div class="glossary-item">
         <h4>🔍 严检</h4>
@@ -936,14 +936,22 @@ function renderAppsList(snaps) {
   };
   el.innerHTML = snaps.map(s => {
     const rk = s.primaryRoute || (s.isRunning ? 'idle' : 'stopped');
+    const isPartialTun = !!s.hasPartialTunnelWarning;
     const isTunOnly = !!s.hasTunnelOnlyWarning;
-    const rkLabel = isTunOnly
-      ? '仅 TUN'
-      : (({proxyLock:'代理锁死',shadowrocketTUN:'VPN TUN',directLeak:'直连泄漏!',tailscale:'Mesh',aTrust:'内网',localIPC:'本地IPC',idle:'空闲',stopped:'未运行'})[rk] || rk);
-    const badgeClass = isTunOnly ? 'b-hasTunnelOnly' : `b-${rk}`;
-    const badgeTip = isTunOnly
-      ? '已开启「严检」，但应用当前只走了虚拟网卡 TUN、未显式连入代理端口，TUN 闪断时存在回退风险'
-      : (routeTooltips[rk] || '');
+    const rkLabel = isPartialTun
+      ? '部分 TUN'
+      : (isTunOnly
+          ? '仅 TUN'
+          : (({proxyLock:'代理锁死',shadowrocketTUN:'VPN TUN',directLeak:'直连泄漏!',tailscale:'Mesh',aTrust:'内网',localIPC:'本地IPC',idle:'空闲',stopped:'未运行'})[rk] || rk));
+    const badgeClass = (isPartialTun || isTunOnly) ? 'b-hasTunnelOnly' : `b-${rk}`;
+    const expProcs = (s.explicitProxyProcesses || []).join(', ');
+    const tunProcs = (s.tunProcesses || []).join(', ');
+    const leakProcs = (s.directLeakProcesses || []).join(', ');
+    const badgeTip = isPartialTun
+      ? `部分连接已验证显式代理（${expProcs || '主进程'}），另有组件（${tunProcs || '辅助进程'}）仍走 TUN 虚拟网卡，未发生公网直连`
+      : (isTunOnly
+          ? `整组应用仅走虚拟网卡 TUN（${tunProcs || '运行中'}），尚无连接通过本地代理端口验证`
+          : (routeTooltips[rk] || ''));
     const exitStr = s.appExitProbe && s.appExitProbe.ip ? `${s.appExitProbe.country || '?'} ${s.appExitProbe.ip}` : '';
     const frozenBtn = s.isFrozen ? `<button class="emerald" onclick="resumeApp('${s.config.id}')">解冻</button>` : '';
     const launchBtn = s.config.bundlePath
@@ -957,12 +965,29 @@ function renderAppsList(snaps) {
     if (s.config.customProxyPort > 0) routeTags.push(`:${s.config.customProxyPort}`);
     const routeTagStr = routeTags.length ? `<span class="sub" style="margin-left:8px">· ${esc(routeTags.join(' · '))}</span>` : '';
     const routeBtn = `<button style="font-size:11.5px;padding:4px 9px" onclick="openRouteModal('${s.config.id}')" title="热切换代理节点、放开地区锁或一键改走默认代理">换节点 / 改道</button>`;
+    const coverageDetails = [];
+    if (s.isRunning && (s.connections || []).length > 0) {
+      if ((s.explicitProxyCount || 0) > 0) {
+        coverageDetails.push(`<span style="color:#34d399">已验证显式代理 ${s.explicitProxyCount} 条 (${esc(expProcs || '-')})</span>`);
+      }
+      if ((s.tunConnectionsCount || 0) > 0) {
+        coverageDetails.push(`<span style="color:${s.config.requireExplicitProxy ? '#fcd34d' : '#7dd3fc'}">仍走 TUN ${s.tunConnectionsCount} 条 (${esc(tunProcs || '-')})</span>`);
+      }
+      if (leakProcs) {
+        coverageDetails.push(`<span style="color:#fda4af">直连泄漏 (${esc(leakProcs)})</span>`);
+      }
+    }
+    const tunFallbackBtn = (isPartialTun || isTunOnly)
+      ? `<button style="font-size:11px;padding:3px 8px" onclick="allowAppTunFallback('${s.config.id}')" title="部分原生辅助组件不读取代理环境变量，允许保留 TUN 兜底并取消此项严检预警">允许 TUN 兜底</button>`
+      : '';
     return `<div class="app-row ${selectedAppId === s.config.id ? 'active-hl' : ''}" onclick="toggleSelectApp('${s.config.id}')">
       <div>
         <strong>${esc(s.config.name)}</strong>
         <span class="sub" style="margin-left:8px">${s.isRunning ? `${s.pids.length} 进程 · ${s.connections.length} 连接` : '未运行'}</span>
         ${routeTagStr}
         ${exitStr ? `<span class="sub" style="margin-left:8px">· 出口 ${esc(exitStr)}</span>` : ''}
+        ${coverageDetails.length ? `<div style="font-size:11.5px;margin-top:3px;opacity:.92">${coverageDetails.join(' · ')}</div>` : ''}
+        ${(isPartialTun || isTunOnly) ? `<div class="sub" style="font-size:11px;margin-top:2px">原生组件若不使用代理参数/环境变量会继续走 TUN，未发现公网直连，无需关闭 TUN。</div>` : ''}
         ${s.geoViolationMessage ? `<div style="color:#fda4af;font-size:12px">⚠ ${esc(s.geoViolationMessage)}</div>` : ''}
         ${s.exitIPDriftMessage ? `<div style="color:#fda4af;font-size:12px">🔒 ${esc(s.exitIPDriftMessage)}</div>` : ''}
       </div>
@@ -970,6 +995,7 @@ function renderAppsList(snaps) {
         <span class="badge ${badgeClass}" title="${esc(badgeTip)}">${rkLabel}</span>
         ${s.config.requireExplicitProxy ? '<span class="badge" title="严检：强制要求走显式代理端口，端口离线或仅走TUN都会预警/断网">严检</span>' : ''}
         ${s.config.freezeOnExitIPChange ? '<span class="badge" title="锁IP：同国家内更换出口 IP（如住宅切机房）也会触发断网保护">锁IP</span>' : ''}
+        ${tunFallbackBtn}
         ${frozenBtn}
         ${routeBtn}
         ${launchBtn}
@@ -1120,7 +1146,14 @@ function renderGuardGate(state) {
 
   const verInfo = gp.lastVerifiedIP ? `${gp.lastVerifiedCountry || '?'} ${gp.lastVerifiedIP}` : '待首次核验';
   const blockInfo = gp.lastBlockReason ? ` · 最近拦截：${gp.lastBlockHost || ''}` : '';
-  metrics.textContent = `放行 ${gp.allowedCount || 0} · 拦截 ${gp.blockedCount || 0} · 断开旧连接 ${gp.killedTunnelsCount || 0} · 活跃 ${gp.activeTunnelsCount || 0} · 核验：${verInfo}${blockInfo}`;
+  const loopNote = gp.proxyLoopDetected ? ' · ⚠️ 端口回环冲突' : '';
+  const tunNote = (gp.running && h.shadowrocketTunnelUp) ? ' · 已与 TUN 共存' : '';
+  metrics.textContent = `HTTP/SOCKS5 混合 · 放行 ${gp.allowedCount || 0} · 拦截 ${gp.blockedCount || 0} · 断开旧连接 ${gp.killedTunnelsCount || 0} · 活跃 ${gp.activeTunnelsCount || 0} · 核验：${verInfo}${blockInfo}${tunNote}${loopNote}`;
+}
+
+async function allowAppTunFallback(appId) {
+  const r = await api('/api/app/route-action', 'POST', { appId, action: 'allowTunFallback' });
+  toast(r && r.ok ? (r.message || '已允许保留 TUN 兜底') : ('操作失败: ' + ((r && r.error) || '未知错误')));
 }
 
 async function toggleGuardStrictNoCache(checked) {
