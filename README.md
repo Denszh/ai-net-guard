@@ -5,11 +5,11 @@
 **The macOS & Windows kill switch that stops AI apps from leaking direct traffic**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.11-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.13-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
 </p>
 
@@ -20,12 +20,12 @@
 
 </div>
 
-AI NetGuard is a native **macOS & Windows** network guard that watches the real egress of your AI apps and stops accidental direct connections before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
+AI NetGuard is a native **macOS & Windows** network guard that watches the real egress of your AI apps and blocks accidental direct connections or IP drift before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
 
-- **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass (`SIGSTOP` / `SIGCONT` freeze, `lsof` + `utun` + `NWPathMonitor`).
-- **Windows 10/11**: Native Go + WebView2 desktop app (`AI-NetGuard.exe`) with System Tray, NSIS Setup Installer, `NtSuspendProcess` / `NtResumeProcess` freeze, `GetExtendedTcpTable` / `GetExtendedUdpTable` socket attribution, and Wintun/TUN detection.
+- **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass UI, Developer ID signed and Apple notarized (direct open, auto panel pop-up, single-instance guard).
+- **Windows 10/11**: Native Go + WebView2 desktop app (`AI-NetGuard.exe`) with System Tray, NSIS Setup Installer, portable x64/ARM64 builds, and full process/tunnel protection.
 
-Ordinary proxy clients handle routing, not account protection. When a proxy client restarts, a node drops, an Electron helper ignores local ports, or your Mac wakes from sleep a few seconds before your proxy reconnects, apps like Claude, Antigravity, Cursor, ChatGPT, and CLI tools silently fall back to your real ISP IP. AI NetGuard watches every process route live and freezes or stops leaking apps the instant traffic steps out of line.
+Ordinary proxy clients handle routing, not account protection. When a proxy client restarts, a node drops, an upstream IP rotates silently, an Electron helper ignores local ports, or your computer wakes from sleep a few seconds before your VPN reconnects, apps like Claude, Antigravity, Cursor, ChatGPT, and CLI tools silently fall back to your real ISP IP. AI NetGuard watches every process route live, verifies exit IP before forwarding through its local Guard Proxy, and freezes or blocks leaking apps the instant traffic steps out of line.
 
 ## Demo
 
@@ -33,12 +33,12 @@ https://github.com/user-attachments/assets/7f7f3adf-a135-4947-90ec-c2c5f5f0e6d0
 
 - `00:00` **The Drop Risk** — How desktop helpers fall back to direct ISP traffic during proxy restarts or node switches.
 - `00:08` **Live Per-App Exit** — Seeing every guarded AI process, exit IP, ISP purity, and 1-RTT latency in one glance.
-- `00:14` **Instant Freeze & Auto-Resume** — Suspending leaking processes with `SIGSTOP` and seamlessly thawing with `SIGCONT` once your proxy recovers.
+- `00:14` **Instant Freeze & Auto-Resume** — Suspending leaking apps safely and resuming automatically once your proxy recovers.
 - `00:20` **Health Audit & Rules** — 100-point safety audit, one-click proxy rules, and native CLI + MCP 2025 agent setup.
 
 ## Quick Start
 
-AI NetGuard runs natively on **macOS 14.0+** (full Liquid Glass material on macOS 26/27+) and **Windows 10/11 (x64 & ARM64)**.
+AI NetGuard runs natively on **macOS 14.0+** and **Windows 10/11 (x64 & ARM64)**.
 
 ### 1. Install
 
@@ -46,20 +46,14 @@ Pick whichever fits your workflow.
 
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.11)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.11)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20(v1.3.11)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Installer" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.11/AINetGuard-v1.3.11-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 Portable" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.13)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.13)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20(v1.3.13)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Installer" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.13/AINetGuard-v1.3.13-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 Portable" /></a>
 
-- **macOS**: Unzip and drag `AINetGuard.app` into `/Applications`. Because open-source builds are ad-hoc signed without paid Apple notarization, clear the macOS quarantine attribute once in Terminal before first launch:
-
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/AINetGuard.app
-  open /Applications/AINetGuard.app
-  ```
-
-- **Windows**: Run **`AINetGuard-v1.3.11-windows-amd64-setup.exe`** (automatically installs Desktop shortcut, WebView2 runtime if needed, and adds `ai-netguard` CLI to PATH), or download the portable `.zip` and double-click `AI-NetGuard.exe` (opens the native desktop window and minimizes to tray on close). CLI binary is in `cli\ai-netguard.exe`:
+- **macOS**: Signed with Apple Developer ID and notarized. Unzip, drag `AINetGuard.app` into `/Applications`, and double-click to launch directly (automatically opens the control panel and prevents duplicate instances).
+- **Windows**: Run **`AINetGuard-v1.3.13-windows-amd64-setup.exe`** (automatically installs Desktop shortcut, WebView2 runtime if needed, and adds `ai-netguard` CLI to PATH), or download the portable `.zip` and double-click `AI-NetGuard.exe` (opens the native desktop window and minimizes to tray on close). CLI binary is in `cli\ai-netguard.exe`:
 
   ```powershell
   .\cli\ai-netguard.exe install-cli
@@ -105,44 +99,55 @@ ai-netguard setup claude --dry-run    # Check exit ISP purity and lock plan
 ai-netguard audit                     # Run the 7-item 100-point security audit
 ```
 
-Everything—process inspection, route classification, socket logs, and configuration backups—stays 100% locally on your Mac with zero telemetry or analytics servers.
+Everything—process inspection, route classification, socket logs, and configuration backups—stays 100% locally on your machine with zero telemetry or analytics servers.
 
 ## Supported Proxy Clients
 
-AI NetGuard automatically detects active system proxies (`scutil --proxy`), common local proxy ports (`1087`, `7897`, `7890`, `6152`, `1080`), and active `utun` interfaces, and exports AI-safe domain-lock + QUIC-block rules for 7 major clients:
+AI NetGuard automatically detects active system proxies, common local proxy ports, and virtual TUN interfaces, and exports AI-safe domain-lock + QUIC-block rules for major clients across macOS and Windows:
 
 <div align="center">
 
-| <img src="docs/icons/shadowrocket.png" width="44" height="44" alt="Shadowrocket" /> | <img src="docs/icons/clash.png" width="44" height="44" alt="Clash / Mihomo" /> | <img src="docs/icons/surge.png" width="44" height="44" alt="Surge" /> | <img src="docs/icons/stash.png" width="44" height="44" alt="Stash" /> | <img src="docs/icons/quantumultx.png" width="44" height="44" alt="Quantumult X" /> | <img src="docs/icons/loon.png" width="44" height="44" alt="Loon" /> | <img src="docs/icons/singbox.png" width="44" height="44" alt="Sing-box" /> |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Shadowrocket** | **Clash / Mihomo** | **Surge** | **Stash** | **Quantumult X** | **Loon** | **Sing-box** |
+#### macOS
+
+| <img src="docs/icons/clash-verge.png" width="44" height="44" alt="Clash Verge" /> | <img src="docs/icons/flclash.png" width="44" height="44" alt="FlClash" /> | <img src="docs/icons/shadowrocket.png" width="44" height="44" alt="Shadowrocket" /> | <img src="docs/icons/surge.png" width="44" height="44" alt="Surge" /> | <img src="docs/icons/stash.png" width="44" height="44" alt="Stash" /> | <img src="docs/icons/quantumultx.png" width="44" height="44" alt="Quantumult X" /> | <img src="docs/icons/loon.png" width="44" height="44" alt="Loon" /> | <img src="docs/icons/singbox.png" width="44" height="44" alt="Sing-box" /> |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Clash Verge** | **FlClash** | **Shadowrocket** | **Surge** | **Stash** | **Quantumult X** | **Loon** | **Sing-box** |
+
+#### Windows
+
+| <img src="docs/icons/clash-verge.png" width="44" height="44" alt="Clash Verge" /> | <img src="docs/icons/flclash.png" width="44" height="44" alt="FlClash" /> | <img src="docs/icons/mihomo-party.png" width="44" height="44" alt="Mihomo Party" /> | <img src="docs/icons/v2rayn.png" width="44" height="44" alt="v2rayN" /> | <img src="docs/icons/hiddify.png" width="44" height="44" alt="Hiddify" /> | <img src="docs/icons/singbox.png" width="44" height="44" alt="Sing-box" /> |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Clash Verge** | **FlClash** | **Mihomo Party** | **v2rayN** | **Hiddify** | **Sing-box** |
 
 </div>
+
+> Pure-TUN VPNs and additional clients such as **Surflare**, **WireGuard**, **Crown (`crown-cli`)**, **NekoBox**, and **Surfboard** are also automatically recognized via system proxy, local ports, or virtual tunnel interfaces.
 
 ## Highlights of AI NetGuard
 
 | Feature | What it does |
 |---|---|
-| **3-hop live route topology & true 1-RTT latency** | Draws every guarded AI app through your local proxy node to its resolved exit region and IP with smooth animated paths. Click any app to highlight its full path, and view 1-RTT HTTP latency that strips cold TLS handshake overhead so numbers stay consistent with your proxy client. |
-| **Gentle Freeze (`SIGSTOP`) & Auto Quit Kill Switch** | Choose **Gentle Freeze** to suspend leaking processes while preserving active chats and prompts—then auto-thaw via `SIGCONT` the moment your proxy returns—or **Auto Quit** (`SIGTERM`) to terminate immediately with zero background retries. |
-| **Temporary Pause Timer & Sleep/Wake Escort** | Pause interception for 5, 15, or 30 minutes with an auto-resume countdown when switching nodes or running large downloads. On Mac wake or Wi-Fi changes, `NWPathMonitor` buffers transition seconds until the proxy settles. |
-| **100-point Health Audit & WebRTC/STUN Guard** | Audits 7 checks including proxy reachability, zero direct sockets, pure-Swift RFC 5389 STUN WebRTC probes, UDP/QUIC leak guards, exit baseline fencing, Claude CLI lock (`~/.claude/settings.json`), and macOS firewall. Each failed check ships actionable one-click fixes. |
-| **Native Menu Bar, Full Dashboard & Auto-Updater** | Runs silently in the menu bar with monochrome globe presets, pops open into a resizable full Dashboard window for traffic trends and session logs, and includes a built-in SHA-256 verified GitHub Releases self-updater. |
-| **Built-in TUI, CLI & MCP 2025 Server** | Same native binary provides an interactive zero-flicker terminal TUI, scriptable CLI with automatic config backups (`fix undo`), and 9 structured MCP tools so Claude Code, Cursor, or Antigravity can audit and configure rules directly. |
+| **Local Guard Proxy (HTTP + SOCKS5) & 0-Cache Real-Time Check (`127.0.0.1:18999`)** | Mixed HTTP & SOCKS5 local listener that verifies the real exit IP before forwarding AI traffic, cuts off active tunnels immediately on IP drift, supports optional per-connection 0-cache verification against silent upstream IP rotation, and launches Claude Desktop through the guard gate in one click. |
+| **Gentle Freeze & Auto Quit Kill Switch** | Choose **Gentle Freeze** to suspend leaking apps while preserving active chats—then automatically resume the moment your proxy returns—or **Auto Quit** to exit immediately with zero background retries. |
+| **3-Hop Live Route Topology & True 1-RTT Latency** | Draws every guarded AI app through your local proxy or TUN adapter to its resolved exit region and IP with live status paths. Click any app to highlight its full path, and measure true 1-RTT HTTP latency that strips cold TLS handshake overhead. |
+| **Pure-TUN Native Support & Sleep/Wake Escort** | Works out of the box with pure-TUN VPNs (no local proxy port required), includes a 5/15/30-minute temporary pause timer with auto-resume, and shields transition windows when waking from sleep or switching Wi-Fi. |
+| **100-Point Health Audit, Node Switch & Isolated Rules** | Audits 7 defenses including proxy/TUN reachability, zero direct leaks, WebRTC/STUN UDP probes, exit baseline fencing, Claude CLI proxy lock, and system firewall. Supports in-app node switching for Clash/Mihomo and single-app independent Shadowrocket modules. |
+| **Menu Bar, Full Dashboard, Auto-Updater & CLI / TUI / MCP 2025** | Runs quietly in the menu bar or system tray, expands into a full Dashboard window, includes SHA-256 verified updates, an About panel with changelog & sanitized GitHub Issue feedback, plus TUI, CLI, and 12 MCP 2025 tools. |
 
 ## AI NetGuard vs existing setups
 
-Most users start with a proxy client or shell env vars. The real question is what catches the 2-second gap when a proxy drops, a helper ignores ports, or an exit IP drifts inside the same country.
+Most users start with a proxy client or shell env vars. The real question is what catches a 2-second proxy drop, an app ignoring local ports, or a silent exit IP rotation inside the same country.
 
 | Capability | AI NetGuard | Proxy client alone | System VPN only | Manual `HTTP_PROXY` env |
 |---|:---:|:---:|:---:|:---:|
-| Per-app process & child daemon route verification | Yes | — | — | — |
-| Instant `SIGSTOP` freeze on direct fallback + auto-thaw | Yes | — | — | — |
+| Pre-connect exit IP verification + 0-cache drift cutoff | Yes | — | — | — |
+| Per-app process & child process route verification | Yes | — | — | — |
+| Instant freeze on direct fallback + auto-resume | Yes | — | — | — |
 | Same-country exit IP drift & datacenter fence alerts | Yes | — | — | — |
-| Pure-Swift WebRTC / STUN UDP leak probe | Yes | — | Partial | — |
-| Sleep/wake & Wi-Fi transition guard | Yes | — | Partial | — |
+| WebRTC / STUN UDP leak probe | Yes | — | Partial | — |
+| Pure-TUN & sleep/wake transition guard | Yes | — | Partial | — |
 | Temporary 5 / 15 / 30 min pause countdown | Yes | — | — | — |
-| Per-app proxy port override & 7-client rule generator | Yes | — | — | — |
+| In-app node switch & single-app isolated rule export | Yes | — | — | — |
 | Native CLI + TUI + MCP 2025 automation | Yes | — | — | — |
 | Zero third-party deps & local-only state | Yes | Varies | — | Yes |
 
@@ -162,9 +167,9 @@ ai-netguard update [--check] [--yes]                     # Check & apply SHA-256
 ai-netguard mcp install --client claude                  # Register MCP 2025 Server (claude | cursor | antigravity)
 ```
 
-Exposed MCP 2025 tools: `setup_claude_guard`, `get_network_status`, `run_health_audit`, `apply_fix`, `undo_last_fix`, `generate_proxy_rules`, `run_kill_switch_dry_run`, `get_config`, `get_traffic_stats`.
+Exposed MCP 2025 tools (12): `setup_claude_guard`, `get_network_status`, `run_health_audit`, `apply_fix`, `undo_last_fix`, `generate_proxy_rules`, `manage_app`, `verify_route`, `list_proxy_nodes`, `run_kill_switch_dry_run`, `get_config`, `get_traffic_stats`.
 
-Run the built-in self-test suite (43 unit tests) or live snapshot dump directly from the app binary:
+Run the built-in self-test suite or live snapshot dump directly from the app binary:
 
 ```bash
 /Applications/AINetGuard.app/Contents/MacOS/AINetGuard --self-test
