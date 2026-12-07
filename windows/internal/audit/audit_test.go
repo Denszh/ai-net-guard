@@ -2,6 +2,7 @@ package audit
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/config"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
@@ -114,4 +115,73 @@ func TestRunAuditActiveCliProxyNoWrongAppSuggestion(t *testing.T) {
 		}
 	}
 	t.Fatalf("vpn_tun item missing from audit report")
+}
+
+func TestRunAuditAdvisoryDoesNotReduceScore(t *testing.T) {
+	settings := config.DefaultSettings()
+	settings.ExpectedExitIP = "36.224.138.53"
+	settings.ExpectedExitCountry = "TW"
+
+	health := models.TunnelHealth{
+		DetectedProxyHost:    "127.0.0.1",
+		DetectedProxyPort:    7897,
+		DetectedProxySource:  "系统代理 · Clash Verge",
+		ProxyPortOpen:        true,
+		ShadowrocketTunnelUp: true,
+		ShadowrocketIface:    "Clash",
+		ClaudeSettingsBound:  true,
+	}
+	matched := true
+	twProbe := &models.ExitProbeResult{
+		TargetName:      "Claude",
+		IP:              "36.224.138.53",
+		Country:         "TW",
+		MatchesExpected: &matched,
+	}
+	webrtc := &models.WebRTCProbeResult{
+		Status: models.WebRTCSafeBlocked,
+		Detail: "公网 UDP STUN 已阻断，无 WebRTC 泄漏",
+	}
+	dnsLeaked := &models.DNSLeakProbeResult{
+		Status:    models.DNSLeakLeaked,
+		Detail:    "检测到国内 DNS 解析出口 120.222.32.86（China Mobile），可能暴露真实归属地",
+		CheckedAt: time.Now(),
+	}
+	twOffset := 8 * 3600
+	twQuality := &models.ExitIPQuality{
+		Country:               "TW",
+		Timezone:              "Asia/Taipei",
+		TimezoneOffsetSeconds: &twOffset,
+	}
+	nyOffset := -5 * 3600
+
+	report := RunAuditWithExtras(settings, health, nil, twProbe, webrtc, AuditExtras{
+		Firewall:      &platform.FirewallInfo{Enabled: true, Detail: "mock firewall enabled"},
+		DNSLeak:       dnsLeaked,
+		ExitQuality:   twQuality,
+		LocalTZName:   "EST",
+		LocalTZOffset: &nyOffset,
+	})
+
+	if report.Score != 100 {
+		t.Fatalf("expected advisory warnings not to reduce 100 score, got %d", report.Score)
+	}
+	foundDNS, foundTZ := false, false
+	for _, it := range report.Items {
+		switch it.ID {
+		case "dns_leak":
+			foundDNS = true
+			if !it.IsAdvisory || it.MaxPoints != 0 || it.Passed {
+				t.Fatalf("expected dns_leak advisory failure item, got %+v", it)
+			}
+		case "timezone_match":
+			foundTZ = true
+			if !it.IsAdvisory || it.MaxPoints != 0 || it.Passed {
+				t.Fatalf("expected timezone_match advisory failure item, got %+v", it)
+			}
+		}
+	}
+	if !foundDNS || !foundTZ {
+		t.Fatalf("missing dns_leak (%v) or timezone_match (%v)", foundDNS, foundTZ)
+	}
 }

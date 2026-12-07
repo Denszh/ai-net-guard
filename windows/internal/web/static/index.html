@@ -1210,15 +1210,21 @@ function renderAudit(rep) {
   if (!rep) return;
   const el = document.getElementById('auditItems');
   el.innerHTML = (rep.items || []).map(it => {
-    const color = it.passed ? (it.points === it.maxPoints ? 'var(--emerald)' : 'var(--amber)') : 'var(--red)';
+    const isAdv = !!it.isAdvisory;
+    const color = isAdv
+      ? (it.passed ? 'var(--emerald)' : 'var(--amber)')
+      : (it.passed ? (it.points === it.maxPoints ? 'var(--emerald)' : 'var(--amber)') : 'var(--red)');
+    const mark = isAdv ? (it.passed ? '✓' : '▲') : (it.passed ? '✓' : '✖');
+    const label = isAdv ? (it.passed ? '环境建议 · 正常' : '环境建议') : `${it.points}/${it.maxPoints}`;
+    const secBtn = it.secondaryAction ? `<button onclick="applyAuditFix('${it.secondaryAction}')">${esc(it.secondaryTitle || '查看')}</button>` : '';
     const fixBtn = it.fixAction ? `<button onclick="applyAuditFix('${it.fixAction}')">${esc(it.fixTitle || '修复')}</button>` : '';
     return `<div class="app-row">
       <div style="flex:1">
-        <div style="font-weight:600;color:${color}">${it.passed ? '✓' : '✖'} ${esc(it.title)} (${it.points}/${it.maxPoints})</div>
+        <div style="font-weight:600;color:${color}">${mark} ${esc(it.title)} (${label})</div>
         <div class="sub">${esc(it.detail)}</div>
         ${it.guidance ? `<div class="sub" style="color:#cbd5e1;margin-top:3px">${esc(it.guidance)}</div>` : ''}
       </div>
-      <div>${fixBtn}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${secBtn}${fixBtn}</div>
     </div>`;
   }).join('');
 }
@@ -1440,6 +1446,8 @@ async function applyAuditFix(act) {
     await api('/api/open-system', 'POST', { target: 'proxy' });
   } else if (act === 'openSystemNetworkSettings') {
     await api('/api/open-system', 'POST', { target: 'network' });
+  } else if (act === 'openSystemDateTimeSettings') {
+    await api('/api/open-system', 'POST', { target: 'dateTime' });
   } else if (act === 'openFirewallSettings') {
     await api('/api/open-system', 'POST', { target: 'firewall' });
   } else if (act === 'launchDetectedProxyApp') {

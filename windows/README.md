@@ -2,7 +2,7 @@
 
 面向 Windows 10/11 的 **AI 客户端出站网络观测、直连防漏与断网保护（Kill Switch）** 原生桌面应用。采用纯 Go + WebView2 + Win32 原生 API（零 CGO、支持 NSIS 安装包）构建，内置：
 
-- **原生桌面窗口 + 系统托盘常驻 + 在线自动更新**（`AI-NetGuard.exe` 带独立图标与深色标题栏，支持 GitHub Releases 自动检出、SHA-256 校验与一键静默升级重启；NSIS 安装包 `AINetGuard-v1.3.13-windows-amd64-setup.exe`）
+- **原生桌面窗口 + 系统托盘常驻 + 在线自动更新**（`AI-NetGuard.exe` 带独立图标与深色标题栏，支持 GitHub Releases 自动检出、SHA-256 校验与一键静默升级重启；NSIS 安装包 `AINetGuard-v1.3.14-windows-amd64-setup.exe`）
 - **本地安全闸门（HTTP + SOCKS5）与 0 缓存实时核验（`127.0.0.1:18999`）**：同端口支持 HTTP 与 SOCKS5 混合协议，转发前核验真实出口 IP，发现漂移立即阻断新连接并断开已有会话；支持关闭 3 秒结果缓存实现每次新建连接实时核验，并可一键经安全闸门重启 Claude 桌面版
 - **新手 3 步向导 & 已有住宅 IP 转 Clash 配置**（内置名词解释、可点击直达修复与 Clash 链式代理 YAML 生成）
 - **纯 TUN 模式原生兼容**：完整支持 Surflare、WireGuard 等纯虚拟网卡模式（无需开启本地端口），同时新增 Crown（`crown-cli`）代理识别
@@ -37,7 +37,7 @@ chmod +x build.sh
 - `AI-NetGuard.exe`：Windows 原生桌面主程序（带应用图标、WebView2 独立窗口 + 系统托盘）
 - `cli/ai-netguard.exe`：命令行 CLI / TUI / MCP 工具
 - `arm64/AI-NetGuard.exe`：Windows ARM64 桌面版
-- 安装包：`makensis installer/installer.nsi` 生成 `AINetGuard-v1.3.13-windows-amd64-setup.exe`
+- 安装包：`makensis installer/installer.nsi` 生成 `AINetGuard-v1.3.14-windows-amd64-setup.exe`
 
 ---
 

@@ -534,6 +534,76 @@ enum SelfTest {
             ok = false
         }
 
+        // DNS leak parsing tests
+        let cnDNSJson = #"{"dns":{"ip":"120.222.32.86","geo":"China - China Mobile"},"edns":{"ip":"223.73.227.0","geo":"China - China Mobile"}}"#
+        let twDNSJson = #"{"dns":{"ip":"2404:6800:4008:c02::129","geo":"Taiwan - Google LLC"}}"#
+        let parsedCN = SystemCollectors.parseDNSLeakJSON(cnDNSJson, exitCountry: "TW")
+        let parsedTW = SystemCollectors.parseDNSLeakJSON(twDNSJson, exitCountry: "TW")
+        let dnsParseOk = (parsedCN?.status == .leaked) && (parsedTW?.status == .safe)
+
+        // Timezone consistency tests (+8 Shanghai vs +8 Taipei matches; -5 New_York vs +8 Taipei mismatches)
+        let twQuality = SystemCollectors.classifyExitIPQuality(
+            ip: "36.224.138.53",
+            country: "TW",
+            city: "Banqiao",
+            org: "Chunghwa Telecom",
+            isp: "HiNet",
+            asn: "AS3462",
+            timezone: "Asia/Taipei",
+            timezoneOffsetSeconds: 8 * 3600
+        )
+        let shanghaiMatch = SystemCollectors.evaluateTimezoneMatch(
+            localTimeZone: TimeZone(identifier: "Asia/Shanghai")!,
+            exitQuality: twQuality,
+            exitCountry: "TW"
+        )
+        let nyMismatch = SystemCollectors.evaluateTimezoneMatch(
+            localTimeZone: TimeZone(identifier: "America/New_York")!,
+            exitQuality: twQuality,
+            exitCountry: "TW"
+        )
+        let tzMatchOk = shanghaiMatch.matched && !nyMismatch.matched
+
+        // Audit scoring tests: advisory warnings do NOT reduce score below 100
+        var fullSettings = ConfigStore.defaultSettings()
+        fullSettings.expectedExitIP = "36.224.138.53"
+        fullSettings.expectedExitCountry = "TW"
+        var fullHealth = TunnelHealth()
+        fullHealth.proxyPortOpen = true
+        fullHealth.detectedProxyPort = 1082
+        fullHealth.detectedProxySource = "系统代理 · Shadowrocket"
+        fullHealth.detectedProxyAppName = "Shadowrocket"
+        fullHealth.shadowrocketTunnelUp = true
+        fullHealth.shadowrocketInterface = "utun6"
+        fullHealth.claudeSettingsBound = true
+        let twProbe = ExitProbeResult(targetName: "Claude", ip: "36.224.138.53", country: "TW", colo: "TPE", latencyMs: 40, error: nil, checkedAt: Date(), matchesExpected: true)
+        let safeWebRTC = WebRTCProbeResult(status: .safeBlocked, stunExposedIP: nil, stunServer: nil, activeLeakApps: [], detail: "blocked", checkedAt: Date())
+        let advAudit = HealthAuditEngine.runAudit(
+            settings: fullSettings,
+            tunnelHealth: fullHealth,
+            snapshots: [],
+            claudeProbe: twProbe,
+            webRTCProbe: safeWebRTC,
+            dnsLeakProbe: parsedCN,
+            exitIPQuality: twQuality,
+            localTimeZone: TimeZone(identifier: "America/New_York")!
+        )
+        let dnsItem = advAudit.items.first(where: { $0.id == "dns_leak" })
+        let tzItem = advAudit.items.first(where: { $0.id == "timezone_match" })
+        let coreWithoutFW = advAudit.items.filter { !$0.isAdvisory && $0.id != "macos_firewall" }.allSatisfy(\.passed)
+        let advAuditOk = coreWithoutFW
+            && (dnsItem?.isAdvisory == true && dnsItem?.maxPoints == 0 && dnsItem?.passed == false)
+            && (tzItem?.isAdvisory == true && tzItem?.maxPoints == 0 && tzItem?.passed == false)
+            && ((dnsItem?.guidance ?? "").contains("Shadowrocket"))
+            && (advAudit.score == 100 || advAudit.score == 90) // 100 if macOS firewall enabled on host, 90 if disabled
+
+        if dnsParseOk && tzMatchOk && advAuditOk {
+            print("PASS [dns+timezone-advisory]: dnsCN=leaked dnsTW=safe shanghai=ok ny=mismatch score=\(advAudit.score)")
+        } else {
+            print("FAIL [dns+timezone-advisory]: dnsParseOk=\(dnsParseOk) tzMatchOk=\(tzMatchOk) advAuditOk=\(advAuditOk) score=\(advAudit.score)")
+            ok = false
+        }
+
         return ok
     }
 

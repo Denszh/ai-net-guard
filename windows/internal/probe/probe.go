@@ -465,6 +465,20 @@ func ProbeExitIPQuality(proxyHost string, proxyPort int) *models.ExitIPQuality {
 					asn = v
 				}
 				q := ClassifyExitIPQuality(ip, country, city, org, isp, asn)
+				if tzObj, ok := obj["timezone"].(map[string]any); ok {
+					if tzID, ok := tzObj["id"].(string); ok && tzID != "" {
+						q.Timezone = tzID
+					}
+					if off, ok := tzObj["offset"].(float64); ok {
+						v := int(off)
+						q.TimezoneOffsetSeconds = &v
+					} else if q.Timezone != "" {
+						if loc, err := time.LoadLocation(q.Timezone); err == nil {
+							_, v := time.Now().In(loc).Zone()
+							q.TimezoneOffsetSeconds = &v
+						}
+					}
+				}
 				return &q
 			}
 		}
@@ -487,6 +501,13 @@ func ProbeExitIPQuality(proxyHost string, proxyPort int) *models.ExitIPQuality {
 					}
 				}
 				q := ClassifyExitIPQuality(ip, country, city, org, org, asn)
+				if tzID, ok := obj["timezone"].(string); ok && tzID != "" {
+					q.Timezone = tzID
+					if loc, err := time.LoadLocation(tzID); err == nil {
+						_, v := time.Now().In(loc).Zone()
+						q.TimezoneOffsetSeconds = &v
+					}
+				}
 				return &q
 			}
 		}
@@ -581,4 +602,253 @@ func querySTUNPublicIPv4(host string, port int, timeout time.Duration) string {
 		return ""
 	}
 	return classifier.ParseSTUNBindingResponse(buf[:n], tx)
+}
+
+func IsChinaMainlandDNS(geo string) bool {
+	lower := strings.ToLower(strings.TrimSpace(geo))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "taiwan") || strings.Contains(lower, "hong kong") || strings.Contains(lower, "macao") || strings.Contains(lower, "macau") {
+		return false
+	}
+	return strings.HasPrefix(lower, "china") ||
+		strings.Contains(lower, "china mobile") ||
+		strings.Contains(lower, "china telecom") ||
+		strings.Contains(lower, "china unicom") ||
+		strings.Contains(lower, "chinatelecom") ||
+		strings.Contains(lower, "chinanet") ||
+		strings.Contains(lower, "alibaba") ||
+		strings.Contains(lower, "tencent") ||
+		strings.Contains(lower, "cnnic")
+}
+
+func shortenDNSGeo(geo string) string {
+	s := strings.TrimSpace(geo)
+	if s == "" {
+		return ""
+	}
+	for _, rm := range []string{" communications corporation", " Communications Corporation", " Co., Ltd.", " co., ltd."} {
+		s = strings.ReplaceAll(s, rm, "")
+	}
+	return strings.TrimSpace(s)
+}
+
+func ParseDNSLeakJSON(raw []byte, exitCountry string, now time.Time) (*models.DNSLeakProbeResult, bool) {
+	var payload struct {
+		DNS struct {
+			IP  string `json:"ip"`
+			Geo string `json:"geo"`
+		} `json:"dns"`
+		Edns struct {
+			IP  string `json:"ip"`
+			Geo string `json:"geo"`
+		} `json:"edns"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, false
+	}
+	dnsIP := strings.TrimSpace(payload.DNS.IP)
+	dnsGeo := strings.TrimSpace(payload.DNS.Geo)
+	ednsIP := strings.TrimSpace(payload.Edns.IP)
+	ednsGeo := strings.TrimSpace(payload.Edns.Geo)
+	if dnsIP == "" {
+		return nil, false
+	}
+
+	cleanCountry := strings.ToUpper(strings.TrimSpace(exitCountry))
+	dnsIsCN := IsChinaMainlandDNS(dnsGeo)
+	ednsIsCN := IsChinaMainlandDNS(ednsGeo)
+	if cleanCountry != "CN" && (dnsIsCN || ednsIsCN) {
+		leakIP := dnsIP
+		rawGeo := dnsGeo
+		if !dnsIsCN && ednsIsCN {
+			if ednsIP != "" {
+				leakIP = ednsIP
+			}
+			if ednsGeo != "" {
+				rawGeo = ednsGeo
+			}
+		}
+		shortGeo := shortenDNSGeo(rawGeo)
+		geoSuffix := ""
+		if shortGeo != "" {
+			geoSuffix = "（" + shortGeo + "）"
+		}
+		return &models.DNSLeakProbeResult{
+			Status:      models.DNSLeakLeaked,
+			ResolverIP:  dnsIP,
+			ResolverGeo: dnsGeo,
+			EdnsIP:      ednsIP,
+			EdnsGeo:     ednsGeo,
+			Detail:      fmt.Sprintf("检测到国内 DNS 解析出口 %s%s，可能暴露真实归属地", leakIP, geoSuffix),
+			CheckedAt:   now,
+		}, true
+	}
+
+	shortGeo := shortenDNSGeo(dnsGeo)
+	geoSuffix := ""
+	if shortGeo != "" {
+		geoSuffix = "（" + shortGeo + "）"
+	}
+	return &models.DNSLeakProbeResult{
+		Status:      models.DNSLeakSafe,
+		ResolverIP:  dnsIP,
+		ResolverGeo: dnsGeo,
+		EdnsIP:      ednsIP,
+		EdnsGeo:     ednsGeo,
+		Detail:      fmt.Sprintf("DNS 解析出口正常：%s%s", dnsIP, geoSuffix),
+		CheckedAt:   now,
+	}, true
+}
+
+func randomDNSToken(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	buf := make([]byte, n)
+	_, _ = rand.Read(buf)
+	out := make([]byte, n)
+	for i, b := range buf {
+		out[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(out)
+}
+
+func ProbeDNSLeak(proxyHost string, proxyPort int, exitCountry string) models.DNSLeakProbeResult {
+	now := time.Now()
+
+	fetch := func(client *http.Client) (*models.DNSLeakProbeResult, bool) {
+		u := fmt.Sprintf("http://%s.edns.ip-api.com/json", randomDNSToken(32))
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			return nil, false
+		}
+		req.Header.Set("User-Agent", "AINetGuard/1.3")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, false
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		return ParseDNSLeakJSON(body, exitCountry, now)
+	}
+
+	directClient := &http.Client{
+		Timeout: 4500 * time.Millisecond,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+	if res, ok := fetch(directClient); ok {
+		return *res
+	}
+
+	if proxyHost != "" && proxyPort > 0 {
+		proxiedClient := newProxiedClient(proxyHost, proxyPort, 4500*time.Millisecond)
+		if res, ok := fetch(proxiedClient); ok {
+			return *res
+		}
+	}
+
+	return models.DNSLeakProbeResult{
+		Status:    models.DNSLeakUnknown,
+		Detail:    "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
+		CheckedAt: now,
+	}
+}
+
+func formatUTCOffset(seconds int) string {
+	sign := "+"
+	absSec := seconds
+	if absSec < 0 {
+		sign = "-"
+		absSec = -absSec
+	}
+	hours := absSec / 3600
+	mins := (absSec % 3600) / 60
+	if mins == 0 {
+		return fmt.Sprintf("UTC%s%d", sign, hours)
+	}
+	return fmt.Sprintf("UTC%s%d:%02d", sign, hours, mins)
+}
+
+func inferredTimezoneOffset(country string) (string, int, bool) {
+	c := strings.ToUpper(strings.TrimSpace(country))
+	switch c {
+	case "TW", "SG", "HK", "MO", "MY", "PH":
+		return c, 8 * 3600, true
+	case "JP", "KR":
+		return c, 9 * 3600, true
+	case "TH", "VN", "KH":
+		return c, 7 * 3600, true
+	case "GB", "IE", "PT":
+		return c, 0, true
+	case "DE", "FR", "NL", "IT", "ES", "CH", "SE", "NO":
+		return c, 3600, true
+	case "IN":
+		return c, 5*3600 + 1800, true
+	default:
+		return "", 0, false
+	}
+}
+
+func EvaluateTimezoneMatch(localName string, localOffsetSec int, exitQuality *models.ExitIPQuality, exitCountry string) (matched bool, detail string, guidance string) {
+	var exitLabel string
+	var exitOffset int
+	hasExitTZ := false
+
+	if exitQuality != nil && exitQuality.TimezoneOffsetSeconds != nil {
+		exitOffset = *exitQuality.TimezoneOffsetSeconds
+		hasExitTZ = true
+		if exitQuality.Timezone != "" {
+			exitLabel = exitQuality.Timezone
+		} else if exitQuality.Country != "" {
+			exitLabel = exitQuality.Country
+		} else if exitCountry != "" {
+			exitLabel = exitCountry
+		} else {
+			exitLabel = "出口地区"
+		}
+	} else if exitQuality != nil && exitQuality.Timezone != "" {
+		if loc, err := time.LoadLocation(exitQuality.Timezone); err == nil {
+			_, off := time.Now().In(loc).Zone()
+			exitOffset = off
+			exitLabel = exitQuality.Timezone
+			hasExitTZ = true
+		}
+	}
+	if !hasExitTZ {
+		c := exitCountry
+		if exitQuality != nil && exitQuality.Country != "" {
+			c = exitQuality.Country
+		}
+		if lbl, off, ok := inferredTimezoneOffset(c); ok {
+			exitLabel = lbl
+			exitOffset = off
+			hasExitTZ = true
+		}
+	}
+	if !hasExitTZ {
+		return true, "等待出口探测完成后比对时区", ""
+	}
+
+	diffSec := localOffsetSec - exitOffset
+	if diffSec < 0 {
+		diffSec = -diffSec
+	}
+	localUTC := formatUTCOffset(localOffsetSec)
+	exitUTC := formatUTCOffset(exitOffset)
+	if diffSec <= 3600 {
+		return true, fmt.Sprintf("本地时区 (%s) 与出口地区 (%s %s) 一致", localUTC, exitLabel, exitUTC), ""
+	}
+
+	diffHours := int(math.Round(float64(diffSec) / 3600.0))
+	if localName == "" {
+		localName = "系统时区"
+	}
+	return false,
+		fmt.Sprintf("本地时区 %s (%s) 与出口地区 %s (%s) 相差 %d 小时", localName, localUTC, exitLabel, exitUTC, diffHours),
+		"主要影响网页端环境一致性（不扣核心分）；可在系统「日期和时间」调整，或关闭浏览器里旧地区的时区插件。"
 }

@@ -12,7 +12,16 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
+	"github.com/Denszh/ai-net-guard/windows/internal/probe"
 )
+
+type AuditExtras struct {
+	Firewall      *platform.FirewallInfo
+	DNSLeak       *models.DNSLeakProbeResult
+	ExitQuality   *models.ExitIPQuality
+	LocalTZName   string
+	LocalTZOffset *int
+}
 
 func RunAudit(
 	settings models.AppSettings,
@@ -21,7 +30,7 @@ func RunAudit(
 	claudeProbe *models.ExitProbeResult,
 	webRTCProbe *models.WebRTCProbeResult,
 ) models.HealthAuditReport {
-	return RunAuditWithFirewall(settings, health, snapshots, claudeProbe, webRTCProbe, nil)
+	return RunAuditWithExtras(settings, health, snapshots, claudeProbe, webRTCProbe, AuditExtras{})
 }
 
 func RunAuditWithFirewall(
@@ -32,6 +41,20 @@ func RunAuditWithFirewall(
 	webRTCProbe *models.WebRTCProbeResult,
 	fwOverride *platform.FirewallInfo,
 ) models.HealthAuditReport {
+	return RunAuditWithExtras(settings, health, snapshots, claudeProbe, webRTCProbe, AuditExtras{
+		Firewall: fwOverride,
+	})
+}
+
+func RunAuditWithExtras(
+	settings models.AppSettings,
+	health models.TunnelHealth,
+	snapshots []models.AppNetworkSnapshot,
+	claudeProbe *models.ExitProbeResult,
+	webRTCProbe *models.WebRTCProbeResult,
+	extras AuditExtras,
+) models.HealthAuditReport {
+	fwOverride := extras.Firewall
 	var items []models.HealthCheckItem
 
 	// 1. Local proxy port or pure-TUN channel online (+15)
@@ -344,6 +367,82 @@ func RunAuditWithFirewall(
 		Passed:    fwPass,
 		FixTitle:  fwFix,
 		FixAction: fwAct,
+	})
+
+	// 8. Advisory: DNS leak detection (0 pts, non-blocking)
+	dnsLeaked := extras.DNSLeak != nil && extras.DNSLeak.Status == models.DNSLeakLeaked
+	dnsDetail := "等待测速或点击「刷新体检」检测 DNS 解析出口"
+	if extras.DNSLeak != nil && extras.DNSLeak.Detail != "" {
+		dnsDetail = extras.DNSLeak.Detail
+	}
+	var dnsGuidance, dnsFix, dnsSec string
+	var dnsAct, dnsSecAct models.HealthFixAction
+	if dnsLeaked {
+		dnsGuidance = "① 在代理软件 DNS 设置中移除国内与系统 DNS，开启 Fake-IP 或改用海外加密 DNS（如 https://1.1.1.1/dns-query） ② 浏览器关闭「使用当前服务商的安全 DNS」后重新检测。"
+		if detOK {
+			dnsFix = "打开 " + detName
+			dnsAct = models.FixLaunchProxyApp
+			dnsSec = "重新测速"
+			dnsSecAct = models.FixProbeExitNow
+		} else {
+			dnsFix = "重新测速"
+			dnsAct = models.FixProbeExitNow
+		}
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "dns_leak",
+		Title:           "DNS 防泄露",
+		Detail:          dnsDetail,
+		Guidance:        dnsGuidance,
+		Points:          0,
+		MaxPoints:       0,
+		Passed:          !dnsLeaked,
+		FixTitle:        dnsFix,
+		FixAction:       dnsAct,
+		SecondaryTitle:  dnsSec,
+		SecondaryAction: dnsSecAct,
+		IsAdvisory:      true,
+	})
+
+	// 9. Advisory: System timezone consistency with exit region (0 pts, non-blocking)
+	localTZName := extras.LocalTZName
+	var localTZOffset int
+	if extras.LocalTZOffset != nil {
+		localTZOffset = *extras.LocalTZOffset
+		if localTZName == "" {
+			localTZName = "UTC"
+		}
+	} else {
+		localTZName, localTZOffset = time.Now().Zone()
+	}
+	exitCountryHint := ""
+	if claudeProbe != nil && claudeProbe.Country != "" {
+		exitCountryHint = claudeProbe.Country
+	} else if extras.ExitQuality != nil && extras.ExitQuality.Country != "" {
+		exitCountryHint = extras.ExitQuality.Country
+	}
+	tzMatched, tzDetail, tzGuidance := probe.EvaluateTimezoneMatch(localTZName, localTZOffset, extras.ExitQuality, exitCountryHint)
+	var tzFix, tzSec string
+	var tzAct, tzSecAct models.HealthFixAction
+	if !tzMatched {
+		tzFix = "日期和时间"
+		tzAct = models.FixOpenSystemDateTime
+		tzSec = "重新测速"
+		tzSecAct = models.FixProbeExitNow
+	}
+	items = append(items, models.HealthCheckItem{
+		ID:              "timezone_match",
+		Title:           "时区一致性",
+		Detail:          tzDetail,
+		Guidance:        tzGuidance,
+		Points:          0,
+		MaxPoints:       0,
+		Passed:          tzMatched,
+		FixTitle:        tzFix,
+		FixAction:       tzAct,
+		SecondaryTitle:  tzSec,
+		SecondaryAction: tzSecAct,
+		IsAdvisory:      true,
 	})
 
 	total := 0

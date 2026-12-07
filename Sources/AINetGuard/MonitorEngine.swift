@@ -34,6 +34,8 @@ final class MonitorEngine: ObservableObject {
     @Published var isGuardEscorting: Bool = false
     @Published var networkGuardNotice: String? = nil
     @Published var webRTCProbe: WebRTCProbeResult? = nil
+    @Published var dnsLeakProbe: DNSLeakProbeResult? = nil
+    @Published var exitIPQuality: ExitIPQuality? = nil
     @Published var guardProxyStatus: GuardProxyStatus = .idle
     @Published var guardDrillResult: GuardProxyDrillResult? = nil
     @Published var claudeGateBindFeedback: String? = nil
@@ -684,13 +686,17 @@ final class MonitorEngine: ObservableObject {
         let snaps = snapshots
         let probe = claudeProbe
         let wp = webRTCProbe
+        let dp = dnsLeakProbe
+        let eq = exitIPQuality
         let report = await Task.detached(priority: .utility) {
             HealthAuditEngine.runAudit(
                 settings: s,
                 tunnelHealth: h,
                 snapshots: snaps,
                 claudeProbe: probe,
-                webRTCProbe: wp
+                webRTCProbe: wp,
+                dnsLeakProbe: dp,
+                exitIPQuality: eq
             )
         }.value
         healthReport = report
@@ -722,6 +728,12 @@ final class MonitorEngine: ObservableObject {
             if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension") {
                 NSWorkspace.shared.open(url)
             } else if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.network") {
+                NSWorkspace.shared.open(fallback)
+            }
+        case .openSystemDateTimeSettings:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Date-Time-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            } else if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.datetime") {
                 NSWorkspace.shared.open(fallback)
             }
         case .launchDetectedProxyApp:
@@ -1081,14 +1093,35 @@ final class MonitorEngine: ObservableObject {
         if let cip = cProbe?.ip, !cip.isEmpty { knownProxyIPs.insert(cip) }
         if let gip = gProbe?.ip, !gip.isEmpty { knownProxyIPs.insert(gip) }
         if !s.expectedExitIP.isEmpty { knownProxyIPs.insert(s.expectedExitIP) }
+        let finalKnownProxyIPs = knownProxyIPs
         let activeWebRTCLeakApps = snapshots.filter(\.hasWebRTCLeak).map(\.config.name)
-        let wpResult = await Task.detached(priority: .utility) {
-            SystemCollectors.probeWebRTCLeak(
-                knownProxyExitIPs: knownProxyIPs,
+        let probeHostForNet = isPureTun ? "" : activeHost
+        let probePortForNet = isPureTun ? 0 : activePort
+        let exitCountryHint = cProbe?.country ?? gProbe?.country
+        let currentExitIP = cProbe?.ip ?? gProbe?.ip
+        let needQualityRefresh = hasChannel && (exitIPQuality == nil || (currentExitIP != nil && exitIPQuality?.ip != currentExitIP))
+        let existingQuality = exitIPQuality
+
+        let (wpResult, dnsResult, qualityResult) = await Task.detached(priority: .utility) {
+            async let wpTask = SystemCollectors.probeWebRTCLeak(
+                knownProxyExitIPs: finalKnownProxyIPs,
                 activeWebRTCLeakApps: activeWebRTCLeakApps
             )
+            async let dnsTask: DNSLeakProbeResult? = hasChannel
+                ? SystemCollectors.probeDNSLeak(proxyHost: probeHostForNet, proxyPort: probePortForNet, exitCountry: exitCountryHint)
+                : nil
+            async let qualityTask: ExitIPQuality? = needQualityRefresh
+                ? SystemCollectors.probeExitIPQuality(proxyHost: probeHostForNet, proxyPort: probePortForNet)
+                : existingQuality
+            return await (wpTask, dnsTask, qualityTask)
         }.value
         webRTCProbe = wpResult
+        if let dnsResult {
+            dnsLeakProbe = dnsResult
+        }
+        if let qualityResult {
+            exitIPQuality = qualityResult
+        }
         if wpResult.status == .leaked {
             let wKey = "webrtc-\(wpResult.stunExposedIP ?? activeWebRTCLeakApps.joined(separator: ","))"
             if shouldEmitAlert(key: wKey, now: Date()) {

@@ -859,7 +859,9 @@ enum SystemCollectors {
         city: String,
         org: String,
         isp: String,
-        asn: String
+        asn: String,
+        timezone: String? = nil,
+        timezoneOffsetSeconds: Int? = nil
     ) -> ExitIPQuality {
         let upperCountry = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let unsupported = !upperCountry.isEmpty && claudeUnsupportedCountries.contains(upperCountry)
@@ -889,7 +891,9 @@ enum SystemCollectors {
             isHostingDatacenter: isDatacenter,
             isUnsupportedForClaude: unsupported,
             verdict: verdict,
-            riskHint: hint
+            riskHint: hint,
+            timezone: timezone,
+            timezoneOffsetSeconds: timezoneOffsetSeconds
         )
     }
 
@@ -904,7 +908,7 @@ enum SystemCollectors {
         ipwhoArgs.append("https://ipwho.is/")
         ipinfoArgs.append("https://ipinfo.io/json")
 
-        // Primary: ipwho.is (returns connection.isp / connection.org / connection.asn / country_code / city)
+        // Primary: ipwho.is (returns connection.isp / connection.org / connection.asn / country_code / city / timezone)
         let ipwhoOut = runTool(
             "/usr/bin/curl",
             args: ipwhoArgs,
@@ -924,7 +928,19 @@ enum SystemCollectors {
                 if let s = conn?["asn"] as? String { return s }
                 return ""
             }()
-            return classifyExitIPQuality(ip: ip, country: country, city: city, org: org, isp: isp, asn: asnVal)
+            let tzObj = obj["timezone"] as? [String: Any]
+            let tzId = (tzObj?["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let tzOffset = (tzObj?["offset"] as? Int) ?? tzId.flatMap { TimeZone(identifier: $0)?.secondsFromGMT() }
+            return classifyExitIPQuality(
+                ip: ip,
+                country: country,
+                city: city,
+                org: org,
+                isp: isp,
+                asn: asnVal,
+                timezone: tzId,
+                timezoneOffsetSeconds: tzOffset
+            )
         }
 
         // Fallback: ipinfo.io/json
@@ -943,10 +959,231 @@ enum SystemCollectors {
             if org.hasPrefix("AS"), let spaceIdx = org.firstIndex(of: " ") {
                 asn = String(org[..<spaceIdx])
             }
-            return classifyExitIPQuality(ip: ip, country: country, city: city, org: org, isp: org, asn: asn)
+            let tzId = (obj["timezone"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let tzOffset = tzId.flatMap { TimeZone(identifier: $0)?.secondsFromGMT() }
+            return classifyExitIPQuality(
+                ip: ip,
+                country: country,
+                city: city,
+                org: org,
+                isp: org,
+                asn: asn,
+                timezone: tzId,
+                timezoneOffsetSeconds: tzOffset
+            )
         }
 
         return nil
+    }
+
+    // MARK: - DNS Leak & Timezone Consistency Probes
+
+    static func isChinaMainlandDNS(geo: String) -> Bool {
+        let lower = geo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower.contains("taiwan") || lower.contains("hong kong") || lower.contains("macao") || lower.contains("macau") {
+            return false
+        }
+        return lower.hasPrefix("china")
+            || lower.contains("china mobile")
+            || lower.contains("china telecom")
+            || lower.contains("china unicom")
+            || lower.contains("chinatelecom")
+            || lower.contains("chinanet")
+            || lower.contains("alibaba")
+            || lower.contains("tencent")
+            || lower.contains("cnnic")
+    }
+
+    private static func shortenDNSGeo(_ geo: String) -> String {
+        let trimmed = geo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed
+            .replacingOccurrences(of: " communications corporation", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: " Co., Ltd.", with: "", options: .caseInsensitive)
+    }
+
+    static func parseDNSLeakJSON(_ raw: String, exitCountry: String?, checkedAt: Date = Date()) -> DNSLeakProbeResult? {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let dnsObj = obj["dns"] as? [String: Any]
+        let ednsObj = obj["edns"] as? [String: Any]
+        let dnsIP = (dnsObj?["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dnsGeo = (dnsObj?["geo"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ednsIP = (ednsObj?["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ednsGeo = (ednsObj?["geo"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let ip = dnsIP, !ip.isEmpty else {
+            return nil
+        }
+
+        let cleanExitCountry = exitCountry?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let dnsIsCN = dnsGeo.map(isChinaMainlandDNS) ?? false
+        let ednsIsCN = ednsGeo.map(isChinaMainlandDNS) ?? false
+
+        if cleanExitCountry != "CN" && (dnsIsCN || ednsIsCN) {
+            let leakIP = dnsIsCN ? ip : (ednsIP ?? ip)
+            let rawGeo = dnsIsCN ? (dnsGeo ?? "") : (ednsGeo ?? dnsGeo ?? "")
+            let shortGeo = shortenDNSGeo(rawGeo)
+            let geoSuffix = shortGeo.isEmpty ? "" : "（\(shortGeo)）"
+            return DNSLeakProbeResult(
+                status: .leaked,
+                resolverIP: dnsIP,
+                resolverGeo: dnsGeo,
+                ednsIP: ednsIP,
+                ednsGeo: ednsGeo,
+                detail: "检测到国内 DNS 解析出口 \(leakIP)\(geoSuffix)，可能暴露真实归属地",
+                checkedAt: checkedAt
+            )
+        }
+
+        let shortGeo = shortenDNSGeo(dnsGeo ?? "")
+        let geoSuffix = shortGeo.isEmpty ? "" : "（\(shortGeo)）"
+        return DNSLeakProbeResult(
+            status: .safe,
+            resolverIP: dnsIP,
+            resolverGeo: dnsGeo,
+            ednsIP: ednsIP,
+            ednsGeo: ednsGeo,
+            detail: "DNS 解析出口正常：\(ip)\(geoSuffix)",
+            checkedAt: checkedAt
+        )
+    }
+
+    private static func randomDNSToken(length: Int = 32) -> String {
+        let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return String((0..<length).map { _ in chars[Int.random(in: 0..<chars.count)] })
+    }
+
+    static func probeDNSLeak(proxyHost: String, proxyPort: Int, exitCountry: String?) -> DNSLeakProbeResult {
+        let now = Date()
+        let tok1 = randomDNSToken()
+        let directOut = runTool(
+            "/usr/bin/curl",
+            args: ["-sS", "--max-time", "4.5", "--noproxy", "*", "http://\(tok1).edns.ip-api.com/json"],
+            timeout: 6.0
+        )
+        if let res = parseDNSLeakJSON(directOut, exitCountry: exitCountry, checkedAt: now) {
+            return res
+        }
+
+        if !proxyHost.isEmpty && proxyPort > 0 {
+            let tok2 = randomDNSToken()
+            let proxyOut = runTool(
+                "/usr/bin/curl",
+                args: ["-sS", "--max-time", "4.5", "-x", "http://\(proxyHost):\(proxyPort)", "http://\(tok2).edns.ip-api.com/json"],
+                timeout: 6.0
+            )
+            if let res = parseDNSLeakJSON(proxyOut, exitCountry: exitCountry, checkedAt: now) {
+                return res
+            }
+        }
+
+        let scutilOut = runTool("/usr/sbin/scutil", args: ["--dns"], timeout: 2.0)
+        let knownCNPublicDNS: Set<String> = [
+            "223.5.5.5", "223.6.6.6", "119.29.29.29", "119.28.28.28",
+            "114.114.114.114", "114.114.115.115", "180.76.76.76"
+        ]
+        for line in scutilOut.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("nameserver[") else { continue }
+            if let colonIdx = trimmed.firstIndex(of: ":") {
+                let dnsIP = trimmed[trimmed.index(after: colonIdx)...].trimmingCharacters(in: .whitespaces)
+                if knownCNPublicDNS.contains(dnsIP) {
+                    return DNSLeakProbeResult(
+                        status: .leaked,
+                        resolverIP: dnsIP,
+                        resolverGeo: "China Public DNS",
+                        ednsIP: nil,
+                        ednsGeo: nil,
+                        detail: "系统 DNS 包含国内服务器 (\(dnsIP))，建议改为海外加密 DNS",
+                        checkedAt: now
+                    )
+                }
+            }
+        }
+
+        return DNSLeakProbeResult(
+            status: .unknown,
+            resolverIP: nil,
+            resolverGeo: nil,
+            ednsIP: nil,
+            ednsGeo: nil,
+            detail: "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
+            checkedAt: now
+        )
+    }
+
+    private static func formatUTCOffset(_ seconds: Int) -> String {
+        let sign = seconds >= 0 ? "+" : "-"
+        let absSec = abs(seconds)
+        let hours = absSec / 3600
+        let mins = (absSec % 3600) / 60
+        if mins == 0 {
+            return "UTC\(sign)\(hours)"
+        }
+        return String(format: "UTC%@%d:%02d", sign, hours, mins)
+    }
+
+    private static func inferredTimezoneOffset(forCountry code: String) -> (label: String, offsetSeconds: Int)? {
+        switch code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "TW", "SG", "HK", "MO", "MY", "PH":
+            return (code.uppercased(), 8 * 3600)
+        case "JP", "KR":
+            return (code.uppercased(), 9 * 3600)
+        case "TH", "VN", "KH":
+            return (code.uppercased(), 7 * 3600)
+        case "GB", "IE", "PT":
+            return (code.uppercased(), 0)
+        case "DE", "FR", "NL", "IT", "ES", "CH", "SE", "NO":
+            return (code.uppercased(), 3600)
+        case "IN":
+            return ("IN", 5 * 3600 + 1800)
+        default:
+            return nil
+        }
+    }
+
+    static func evaluateTimezoneMatch(
+        localTimeZone: TimeZone = .current,
+        exitQuality: ExitIPQuality?,
+        exitCountry: String?
+    ) -> (matched: Bool, detail: String, guidance: String?) {
+        let localOffset = localTimeZone.secondsFromGMT()
+        let exitLabel: String
+        let exitOffset: Int
+
+        if let qOffset = exitQuality?.timezoneOffsetSeconds {
+            exitOffset = qOffset
+            exitLabel = (exitQuality?.timezone?.isEmpty == false)
+                ? exitQuality!.timezone!
+                : (exitQuality?.country.isEmpty == false ? exitQuality!.country : (exitCountry ?? "出口地区"))
+        } else if let tzId = exitQuality?.timezone, !tzId.isEmpty, let tz = TimeZone(identifier: tzId) {
+            exitOffset = tz.secondsFromGMT()
+            exitLabel = tzId
+        } else if let country = (exitQuality?.country.isEmpty == false ? exitQuality?.country : exitCountry),
+                  let inferred = inferredTimezoneOffset(forCountry: country) {
+            exitOffset = inferred.offsetSeconds
+            exitLabel = inferred.label
+        } else {
+            return (true, "等待出口探测完成后比对时区", nil)
+        }
+
+        let diffSeconds = abs(localOffset - exitOffset)
+        let localUTC = formatUTCOffset(localOffset)
+        let exitUTC = formatUTCOffset(exitOffset)
+        if diffSeconds <= 3600 {
+            return (true, "本地时区 (\(localUTC)) 与出口地区 (\(exitLabel) \(exitUTC)) 一致", nil)
+        }
+
+        let diffHours = Int((Double(diffSeconds) / 3600.0).rounded())
+        return (
+            false,
+            "本地时区 \(localTimeZone.identifier) (\(localUTC)) 与出口地区 \(exitLabel) (\(exitUTC)) 相差 \(diffHours) 小时",
+            "主要影响网页端环境一致性（不扣核心分）；可在系统「日期与时间」调整，或关闭浏览器里旧地区的时区插件。"
+        )
     }
 
     // MARK: - Kill Switch & Safe Launch

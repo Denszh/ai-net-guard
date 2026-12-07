@@ -1,6 +1,11 @@
 package probe
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/models"
+)
 
 func TestClassifyExitIPQuality(t *testing.T) {
 	q1 := ClassifyExitIPQuality("203.0.113.1", "JP", "Tokyo", "NTT Communications", "OCN", "AS4713")
@@ -26,5 +31,38 @@ func TestComputeEffectiveLatencyMs(t *testing.T) {
 	got := ComputeEffectiveLatencyMs(&pre, &start, &tot)
 	if got == nil || *got != 150 {
 		t.Fatalf("expected 150ms 1-RTT, got %v", got)
+	}
+}
+
+func TestParseDNSLeakJSON(t *testing.T) {
+	cnRaw := []byte(`{"dns":{"ip":"120.222.32.86","geo":"China - China Mobile"},"edns":{"ip":"223.73.227.0","geo":"China - China Mobile"}}`)
+	resCN, ok := ParseDNSLeakJSON(cnRaw, "TW", time.Now())
+	if !ok || resCN.Status != models.DNSLeakLeaked {
+		t.Fatalf("expected DNSLeakLeaked for China Mobile DNS, got ok=%v res=%+v", ok, resCN)
+	}
+
+	twRaw := []byte(`{"dns":{"ip":"2404:6800:4008:c02::129","geo":"Taiwan - Google LLC"}}`)
+	resTW, ok := ParseDNSLeakJSON(twRaw, "TW", time.Now())
+	if !ok || resTW.Status != models.DNSLeakSafe {
+		t.Fatalf("expected DNSLeakSafe for Taiwan DNS, got ok=%v res=%+v", ok, resTW)
+	}
+}
+
+func TestEvaluateTimezoneMatch(t *testing.T) {
+	twOffset := 8 * 3600
+	twQuality := &models.ExitIPQuality{
+		Country:               "TW",
+		Timezone:              "Asia/Taipei",
+		TimezoneOffsetSeconds: &twOffset,
+	}
+
+	ok, detail, _ := EvaluateTimezoneMatch("CST", 8*3600, twQuality, "TW")
+	if !ok {
+		t.Fatalf("expected UTC+8 local vs Asia/Taipei UTC+8 to match, got detail=%q", detail)
+	}
+
+	okNY, detailNY, guidanceNY := EvaluateTimezoneMatch("EST", -5*3600, twQuality, "TW")
+	if okNY || guidanceNY == "" {
+		t.Fatalf("expected UTC-5 vs UTC+8 mismatch with guidance, got ok=%v detail=%q", okNY, detailNY)
 	}
 }

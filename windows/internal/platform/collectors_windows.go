@@ -1206,6 +1206,10 @@ func OpenSystemNetworkSettings() {
 	_ = exec.Command("cmd", "/C", "start", "", "ms-settings:network").Start()
 }
 
+func OpenSystemDateTimeSettings() {
+	_ = exec.Command("cmd", "/C", "start", "", "ms-settings:dateandtime").Start()
+}
+
 func OpenFirewallSettings() {
 	_ = exec.Command("cmd", "/C", "start", "", "windowsdefender://network").Start()
 }

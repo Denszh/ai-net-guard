@@ -660,6 +660,22 @@ struct WebRTCProbeResult: Equatable {
     let checkedAt: Date
 }
 
+enum DNSLeakProbeStatus: String, Codable, Equatable {
+    case safe
+    case leaked
+    case unknown
+}
+
+struct DNSLeakProbeResult: Equatable {
+    let status: DNSLeakProbeStatus
+    let resolverIP: String?
+    let resolverGeo: String?
+    let ednsIP: String?
+    let ednsGeo: String?
+    let detail: String
+    let checkedAt: Date
+}
+
 struct NetworkSessionRecord: Identifiable, Hashable {
     let id: String
     let appId: String
@@ -981,6 +997,36 @@ struct ExitIPQuality: Equatable {
     let isUnsupportedForClaude: Bool
     let verdict: String
     let riskHint: String?
+    let timezone: String?
+    let timezoneOffsetSeconds: Int?
+
+    init(
+        ip: String,
+        country: String,
+        city: String,
+        org: String,
+        isp: String,
+        asn: String,
+        isHostingDatacenter: Bool,
+        isUnsupportedForClaude: Bool,
+        verdict: String,
+        riskHint: String?,
+        timezone: String? = nil,
+        timezoneOffsetSeconds: Int? = nil
+    ) {
+        self.ip = ip
+        self.country = country
+        self.city = city
+        self.org = org
+        self.isp = isp
+        self.asn = asn
+        self.isHostingDatacenter = isHostingDatacenter
+        self.isUnsupportedForClaude = isUnsupportedForClaude
+        self.verdict = verdict
+        self.riskHint = riskHint
+        self.timezone = timezone
+        self.timezoneOffsetSeconds = timezoneOffsetSeconds
+    }
 }
 
 struct LeakAlert: Identifiable, Codable, Equatable {
@@ -1047,6 +1093,7 @@ enum HealthFixAction: String, Equatable {
     case openKillSwitchSettings
     case openSystemProxySettings
     case openSystemNetworkSettings
+    case openSystemDateTimeSettings
     case launchDetectedProxyApp
     case jumpToLeakSessions
     case jumpToRules
@@ -1064,6 +1111,35 @@ struct HealthCheckItem: Identifiable, Equatable {
     let fixAction: HealthFixAction?
     let secondaryTitle: String?
     let secondaryAction: HealthFixAction?
+    let isAdvisory: Bool
+
+    init(
+        id: String,
+        title: String,
+        detail: String,
+        guidance: String?,
+        points: Int,
+        maxPoints: Int,
+        passed: Bool,
+        fixTitle: String?,
+        fixAction: HealthFixAction?,
+        secondaryTitle: String?,
+        secondaryAction: HealthFixAction?,
+        isAdvisory: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.guidance = guidance
+        self.points = points
+        self.maxPoints = maxPoints
+        self.passed = passed
+        self.fixTitle = fixTitle
+        self.fixAction = fixAction
+        self.secondaryTitle = secondaryTitle
+        self.secondaryAction = secondaryAction
+        self.isAdvisory = isAdvisory
+    }
 }
 
 struct HealthAuditReport: Equatable {

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.3.13-win"
+const AppVersion = "1.3.14-win"
 
 type RouteKind string
 
@@ -340,6 +340,8 @@ type ExitIPQuality struct {
 	IsUnsupportedForClaude bool   `json:"isUnsupportedForClaude"`
 	Verdict                string `json:"verdict"`
 	RiskHint               string `json:"riskHint,omitempty"`
+	Timezone               string `json:"timezone,omitempty"`
+	TimezoneOffsetSeconds  *int   `json:"timezoneOffsetSeconds,omitempty"`
 }
 
 type WebRTCLeakState string
@@ -358,6 +360,24 @@ type WebRTCProbeResult struct {
 	ActiveLeakApps []string        `json:"activeLeakApps"`
 	Detail         string          `json:"detail"`
 	CheckedAt      time.Time       `json:"checkedAt"`
+}
+
+type DNSLeakProbeStatus string
+
+const (
+	DNSLeakSafe    DNSLeakProbeStatus = "safe"
+	DNSLeakLeaked  DNSLeakProbeStatus = "leaked"
+	DNSLeakUnknown DNSLeakProbeStatus = "unknown"
+)
+
+type DNSLeakProbeResult struct {
+	Status      DNSLeakProbeStatus `json:"status"`
+	ResolverIP  string             `json:"resolverIP,omitempty"`
+	ResolverGeo string             `json:"resolverGeo,omitempty"`
+	EdnsIP      string             `json:"ednsIP,omitempty"`
+	EdnsGeo     string             `json:"ednsGeo,omitempty"`
+	Detail      string             `json:"detail"`
+	CheckedAt   time.Time          `json:"checkedAt"`
 }
 
 type AppRouteBreakdown struct {
@@ -542,6 +562,7 @@ const (
 	FixOpenKillSwitch       HealthFixAction = "openKillSwitchSettings"
 	FixOpenSystemProxy      HealthFixAction = "openSystemProxySettings"
 	FixOpenSystemNetwork    HealthFixAction = "openSystemNetworkSettings"
+	FixOpenSystemDateTime   HealthFixAction = "openSystemDateTimeSettings"
 	FixLaunchProxyApp       HealthFixAction = "launchDetectedProxyApp"
 	FixJumpToLeakSessions   HealthFixAction = "jumpToLeakSessions"
 	FixJumpToRules          HealthFixAction = "jumpToRules"
@@ -559,6 +580,7 @@ type HealthCheckItem struct {
 	FixAction       HealthFixAction `json:"fixAction,omitempty"`
 	SecondaryTitle  string          `json:"secondaryTitle,omitempty"`
 	SecondaryAction HealthFixAction `json:"secondaryAction,omitempty"`
+	IsAdvisory      bool            `json:"isAdvisory,omitempty"`
 }
 
 type HealthAuditReport struct {

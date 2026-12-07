@@ -211,6 +211,14 @@ enum AgentPromptBuilder {
                 suggestedCmds.append("\(cmd) fix claude-cli  # 死绑 ~/.claude/settings.json 本地代理")
             case "macos_firewall":
                 suggestedCmds.append("open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\"  # 开启系统防火墙")
+            case "dns_leak":
+                if let proxyApp = RuleGenerator.preferredProxyApp(for: health) {
+                    suggestedCmds.append("open \"\(proxyApp.path)\"  # 改用海外加密 DNS（DoH）并关闭系统 DNS 回退")
+                } else {
+                    suggestedCmds.append("# 在代理客户端将 DNS 改为海外加密 DNS（如 https://1.1.1.1/dns-query）并关闭系统 DNS 回退")
+                }
+            case "timezone_match":
+                suggestedCmds.append("open \"x-apple.systempreferences:com.apple.Date-Time-Settings.extension\"  # 调整系统时区与出口一致")
             default:
                 break
             }
@@ -239,6 +247,12 @@ enum AgentPromptBuilder {
             case "exit_baseline": return "\(cmd) fix lock-exit"
             case "cli_bound": return "\(cmd) fix claude-cli"
             case "macos_firewall": return "open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\""
+            case "dns_leak":
+                if let proxyApp = RuleGenerator.preferredProxyApp(for: health) {
+                    return "open \"\(proxyApp.path)\"  # 改用海外 DoH DNS 并关闭系统 DNS 回退"
+                }
+                return "\(cmd) audit"
+            case "timezone_match": return "open \"x-apple.systempreferences:com.apple.Date-Time-Settings.extension\""
             default: return "\(cmd) audit"
             }
         }()

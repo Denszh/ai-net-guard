@@ -449,6 +449,11 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.14": [
+            (.feature, "安全体检新增「DNS 防泄露」环境建议，检测国内 DNS 解析出口并提供一键整改指引（不扣核心评分）。"),
+            (.feature, "安全体检新增「时区一致性」环境建议，按 UTC 偏移比对本地与出口地区时区并提供快捷设置入口。"),
+            (.improvement, "点击「重新体检」时自动同步刷新出口节点、DNS 与时区状态。")
+        ],
         "1.3.13": [
             (.feature, "区分展示「部分 TUN」与「仅 TUN」状态，展开应用即可查看已验证显式代理与仍走 TUN 的真实进程名，并为原生辅助组件提供兼容说明与一键「允许 TUN 兜底」。"),
             (.feature, "安全闸门代理升级为 HTTP CONNECT 与 SOCKS5 混合监听入口，同时支持端口回环冲突检测与 TUN 共存提示。"),

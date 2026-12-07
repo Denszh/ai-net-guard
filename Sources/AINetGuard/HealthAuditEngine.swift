@@ -7,7 +7,10 @@ enum HealthAuditEngine {
         tunnelHealth: TunnelHealth,
         snapshots: [AppNetworkSnapshot],
         claudeProbe: ExitProbeResult?,
-        webRTCProbe: WebRTCProbeResult? = nil
+        webRTCProbe: WebRTCProbeResult? = nil,
+        dnsLeakProbe: DNSLeakProbeResult? = nil,
+        exitIPQuality: ExitIPQuality? = nil,
+        localTimeZone: TimeZone = .current
     ) -> HealthAuditReport {
         var items: [HealthCheckItem] = []
 
@@ -209,6 +212,55 @@ enum HealthAuditEngine {
             fixAction: fwEnabled ? nil : .openFirewallSettings,
             secondaryTitle: nil,
             secondaryAction: nil
+        ))
+
+        // 7. Advisory: DNS leak detection (0 pts, non-blocking)
+        let dnsLeaked = (dnsLeakProbe?.status == .leaked)
+        let isShadowrocketActive = (detectedProxyApp?.name == "Shadowrocket")
+            || tunnelHealth.detectedProxySource.lowercased().contains("shadowrocket")
+        let dnsGuidance: String? = !dnsLeaked ? nil : (
+            isShadowrocketActive
+                ? "① 在 Shadowrocket「设置 → DNS」删掉 system 与国内 DNS，只填海外加密 DNS（如 https://1.1.1.1/dns-query） ② 关闭「回退到系统 DNS」并重开开关 ③ 浏览器关闭「使用当前服务商的安全 DNS」。"
+                : "① 在代理软件 DNS 设置中移除国内与系统 DNS，改用海外加密 DNS（DoH）或开启 Fake-IP ② 浏览器关闭「使用当前服务商的安全 DNS」后重新检测。"
+        )
+        let dnsFixTitle: String? = !dnsLeaked ? nil : (detectedProxyApp.map { "打开 \($0.name)" } ?? "重新测速")
+        let dnsFixAction: HealthFixAction? = !dnsLeaked ? nil : (detectedProxyApp != nil ? .launchDetectedProxyApp : .probeExitNow)
+        let dnsSecTitle: String? = (!dnsLeaked || detectedProxyApp == nil) ? nil : "重新测速"
+        let dnsSecAction: HealthFixAction? = (!dnsLeaked || detectedProxyApp == nil) ? nil : .probeExitNow
+        items.append(HealthCheckItem(
+            id: "dns_leak",
+            title: "DNS 防泄露",
+            detail: dnsLeakProbe?.detail ?? "等待测速或点击「重新体检」检测 DNS 解析出口",
+            guidance: dnsGuidance,
+            points: 0,
+            maxPoints: 0,
+            passed: !dnsLeaked,
+            fixTitle: dnsFixTitle,
+            fixAction: dnsFixAction,
+            secondaryTitle: dnsSecTitle,
+            secondaryAction: dnsSecAction,
+            isAdvisory: true
+        ))
+
+        // 8. Advisory: System timezone consistency with exit region (0 pts, non-blocking)
+        let tzCheck = SystemCollectors.evaluateTimezoneMatch(
+            localTimeZone: localTimeZone,
+            exitQuality: exitIPQuality,
+            exitCountry: claudeProbe?.country ?? exitIPQuality?.country
+        )
+        items.append(HealthCheckItem(
+            id: "timezone_match",
+            title: "时区一致性",
+            detail: tzCheck.detail,
+            guidance: tzCheck.guidance,
+            points: 0,
+            maxPoints: 0,
+            passed: tzCheck.matched,
+            fixTitle: tzCheck.matched ? nil : "日期与时间",
+            fixAction: tzCheck.matched ? nil : .openSystemDateTimeSettings,
+            secondaryTitle: tzCheck.matched ? nil : "重新测速",
+            secondaryAction: tzCheck.matched ? nil : .probeExitNow,
+            isAdvisory: true
         ))
 
         let total = min(100, max(0, items.reduce(0) { $0 + $1.points }))

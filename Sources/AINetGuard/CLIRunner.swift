@@ -15,7 +15,7 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.13"
+    static let version = "1.3.14"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
@@ -187,14 +187,21 @@ enum CLIRunner {
         }
 
         var claudeProbe: ExitProbeResult? = cachedProbe
+        var webRTCProbe: WebRTCProbeResult? = nil
+        var dnsLeakProbe: DNSLeakProbeResult? = nil
+        var exitIPQuality: ExitIPQuality? = nil
         var probesByKey: [String: ExitProbeResult] = [:]
-        if probeExit && health.proxyPortOpen {
+        let isPureTun = !health.proxyPortOpen && health.shadowrocketTunnelUp
+        let hasChannel = health.proxyPortOpen || health.shadowrocketTunnelUp
+        if probeExit && hasChannel {
+            let pHost = isPureTun ? "" : health.detectedProxyHost
+            let pPort = isPureTun ? 0 : health.detectedProxyPort
             let claudeURL = "https://claude.ai/cdn-cgi/trace"
             let cProbe = SystemCollectors.probeExitIP(
                 targetName: "Claude",
                 url: claudeURL,
-                proxyHost: health.detectedProxyHost,
-                proxyPort: health.detectedProxyPort,
+                proxyHost: pHost,
+                proxyPort: pPort,
                 expectedIP: settings.expectedExitIP,
                 expectedCountry: settings.expectedExitCountry
             )
@@ -220,6 +227,12 @@ enum CLIRunner {
                     )
                 }
             }
+
+            var knownIPs = Set(probesByKey.values.compactMap(\.ip).filter { !$0.isEmpty })
+            if !settings.expectedExitIP.isEmpty { knownIPs.insert(settings.expectedExitIP) }
+            webRTCProbe = SystemCollectors.probeWebRTCLeak(knownProxyExitIPs: knownIPs)
+            dnsLeakProbe = SystemCollectors.probeDNSLeak(proxyHost: pHost, proxyPort: pPort, exitCountry: cProbe.country)
+            exitIPQuality = SystemCollectors.probeExitIPQuality(proxyHost: pHost, proxyPort: pPort)
         }
 
         var snapshots: [AppNetworkSnapshot] = []
@@ -291,7 +304,10 @@ enum CLIRunner {
             settings: settings,
             tunnelHealth: health,
             snapshots: snapshots,
-            claudeProbe: claudeProbe
+            claudeProbe: claudeProbe,
+            webRTCProbe: webRTCProbe,
+            dnsLeakProbe: dnsLeakProbe,
+            exitIPQuality: exitIPQuality
         )
         return CLIAuditPayload(
             settings: settings,
@@ -549,7 +565,7 @@ enum CLIRunner {
         let report = payload.report
         let grade = TerminalUI.gradeFor(score: report.score)
         if asJSON {
-            return (auditJSON(payload: payload), report.items.allSatisfy(\.passed))
+            return (auditJSON(payload: payload), report.items.filter { !$0.isAdvisory }.allSatisfy(\.passed))
         }
 
         let bar = TerminalUI.renderProgressBar(score: report.score, maxScore: 100, width: 22, style: style)
@@ -606,7 +622,10 @@ enum CLIRunner {
         if !passedItems.isEmpty {
             sections.append("")
             sections.append("  " + style.boldGreen("▸ 已通过 (\(passedItems.count))"))
-            let joined = passedItems.map { style.green("✓") + " \($0.title) " + style.dim("(\($0.points)/\($0.maxPoints))") }
+            let joined = passedItems.map { item in
+                let badge = item.isAdvisory ? "(环境建议)" : "(\(item.points)/\(item.maxPoints))"
+                return style.green("✓") + " \(item.title) " + style.dim(badge)
+            }
             var currentLine = "    "
             for entry in joined {
                 if TerminalUI.displayWidth(currentLine) + TerminalUI.displayWidth(entry) + 3 > style.cardWidth {
@@ -628,13 +647,14 @@ enum CLIRunner {
             sections.append("  " + style.dim("提示: 运行 \(style.brand("ai-netguard")) 打开交互看板，或 \(style.brand("ai-netguard fix undo --list")) 查看配置变更历史"))
         }
 
-        return (sections.joined(separator: "\n"), report.items.allSatisfy(\.passed))
+        return (sections.joined(separator: "\n"), report.items.filter { !$0.isAdvisory }.allSatisfy(\.passed))
     }
 
     private static func formatAuditFinding(index: Int, item: HealthCheckItem, style: TerminalStyle) -> [String] {
-        let mark = !item.passed ? style.red("✖") : style.amber("▲")
+        let mark = !item.passed ? (item.isAdvisory ? style.amber("▲") : style.red("✖")) : style.amber("▲")
         var lines: [String] = []
-        lines.append("    \(style.bold("\(index).")) \(mark) \(style.bold(item.title))  \(style.dim("[\(item.points)/\(item.maxPoints) pts]"))")
+        let ptsLabel = item.isAdvisory ? "[环境建议]" : "[\(item.points)/\(item.maxPoints) pts]"
+        lines.append("    \(style.bold("\(index).")) \(mark) \(style.bold(item.title))  \(style.dim(ptsLabel))")
         lines.append("       \(item.detail)")
         if let g = item.guidance, !g.isEmpty {
             for wrapped in TerminalUI.wrapLines(g, maxWidth: max(48, style.cardWidth - 10)) {

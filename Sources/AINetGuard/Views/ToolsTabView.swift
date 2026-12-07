@@ -99,6 +99,7 @@ struct ToolsTabView: View {
                             auditFeedback = nil
                             Task {
                                 await engine.refreshSample()
+                                await engine.runExitProbes()
                                 await engine.runHealthAudit()
                             }
                         }
@@ -128,12 +129,16 @@ struct ToolsTabView: View {
 
                 if let items = report?.items {
                     ForEach(items) { item in
-                        let needsAttention = !item.passed || item.points < item.maxPoints
-                        let itemColor: Color = !item.passed ? palette.danger : (needsAttention ? palette.warning : palette.safe)
+                        let needsAttention = item.isAdvisory ? !item.passed : (!item.passed || item.points < item.maxPoints)
+                        let itemColor: Color = item.isAdvisory
+                            ? (item.passed ? palette.safe : palette.warning)
+                            : (!item.passed ? palette.danger : (needsAttention ? palette.warning : palette.safe))
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: !item.passed ? "xmark.octagon.fill" : (needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
+                                Image(systemName: item.isAdvisory
+                                    ? (item.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    : (!item.passed ? "xmark.octagon.fill" : (needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")))
                                     .font(.system(size: 13))
                                     .foregroundStyle(itemColor)
                                     .padding(.top, 1)
@@ -143,7 +148,7 @@ struct ToolsTabView: View {
                                         Text(item.title)
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(palette.textPrimary)
-                                        Text("\(item.points)/\(item.maxPoints)")
+                                        Text(item.isAdvisory ? (item.passed ? "环境建议 · 正常" : "环境建议") : "\(item.points)/\(item.maxPoints)")
                                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(itemColor)
                                     }
@@ -206,7 +211,7 @@ struct ToolsTabView: View {
                                                 performAuditAction(fixAction)
                                             }
                                             .buttonStyle(.borderedProminent)
-                                            .tint(!item.passed ? palette.danger : palette.tunnel)
+                                            .tint(item.isAdvisory ? palette.warning : (!item.passed ? palette.danger : palette.tunnel))
                                             .controlSize(.mini)
                                         }
                                     }
@@ -253,6 +258,9 @@ struct ToolsTabView: View {
             engine.applyHealthFix(action)
         case .openSystemNetworkSettings:
             auditFeedback = "正在打开「系统设置 → 网络」"
+            engine.applyHealthFix(action)
+        case .openSystemDateTimeSettings:
+            auditFeedback = "正在打开「系统设置 → 日期与时间」"
             engine.applyHealthFix(action)
         case .launchDetectedProxyApp:
             if let app = RuleGenerator.preferredProxyApp(for: engine.tunnelHealth) {

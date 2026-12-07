@@ -447,6 +447,11 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.14": {
+		{Category: "新功能", Text: "安全体检新增「DNS 防泄露」环境建议，检测国内 DNS 解析出口并提供一键整改指引（不扣核心评分）。", Version: "1.3.14"},
+		{Category: "新功能", Text: "安全体检新增「时区一致性」环境建议，按 UTC 偏移比对本地与出口地区时区并提供快捷设置入口。", Version: "1.3.14"},
+		{Category: "改进", Text: "点击「刷新体检」时自动同步刷新出口节点、DNS 与时区状态。", Version: "1.3.14"},
+	},
 	"1.3.13": {
 		{Category: "新功能", Text: "区分展示「部分 TUN」与「仅 TUN」状态，清楚列出已验证显式代理与仍走 TUN 的进程，并提供一键「允许 TUN 兜底」。", Version: "1.3.13"},
 		{Category: "新功能", Text: "安全闸门代理升级为 HTTP CONNECT 与 SOCKS5 混合监听入口，支持端口回环冲突检测与 TUN 共存提示。", Version: "1.3.13"},

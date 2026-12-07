@@ -111,7 +111,8 @@ func OpenAppWindowOrBrowser(url string) {
 	OpenBrowser(url)
 }
 
-func OpenSystemProxySettings()   {}
-func OpenSystemNetworkSettings() {}
+func OpenSystemProxySettings()    {}
+func OpenSystemNetworkSettings()  {}
+func OpenSystemDateTimeSettings() {}
 func OpenFirewallSettings()      {}
 func LaunchPath(_ string) error   { return nil }

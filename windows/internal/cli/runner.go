@@ -301,6 +301,8 @@ func CollectAuditPayload(probeExit bool, cachedProbe *models.ExitProbeResult) Au
 	}
 
 	var webrtcProbe *models.WebRTCProbeResult
+	var dnsProbe *models.DNSLeakProbeResult
+	var exitQuality *models.ExitIPQuality
 	if probeExit {
 		knownIPs := map[string]bool{}
 		if claudeProbe != nil && claudeProbe.IP != "" {
@@ -313,9 +315,25 @@ func CollectAuditPayload(probeExit bool, cachedProbe *models.ExitProbeResult) Au
 		}
 		wp := probe.ProbeWebRTCLeak(knownIPs, activeWebRTCApps)
 		webrtcProbe = &wp
+		if health.ProxyPortOpen || health.ShadowrocketTunnelUp {
+			pHost, pPort := health.DetectedProxyHost, health.DetectedProxyPort
+			if !health.ProxyPortOpen {
+				pHost, pPort = "", 0
+			}
+			cHint := ""
+			if claudeProbe != nil {
+				cHint = claudeProbe.Country
+			}
+			dp := probe.ProbeDNSLeak(pHost, pPort, cHint)
+			dnsProbe = &dp
+			exitQuality = probe.ProbeExitIPQuality(pHost, pPort)
+		}
 	}
 
-	rep := audit.RunAudit(settings, health, snapshots, claudeProbe, webrtcProbe)
+	rep := audit.RunAuditWithExtras(settings, health, snapshots, claudeProbe, webrtcProbe, audit.AuditExtras{
+		DNSLeak:     dnsProbe,
+		ExitQuality: exitQuality,
+	})
 	return AuditPayload{
 		Settings:    settings,
 		Health:      health,
@@ -494,14 +512,15 @@ func AuditMap(p AuditPayload) map[string]any {
 	items := make([]map[string]any, 0, len(p.Report.Items))
 	for _, it := range p.Report.Items {
 		items = append(items, map[string]any{
-			"id":        it.ID,
-			"title":     it.Title,
-			"detail":    it.Detail,
-			"guidance":  it.Guidance,
-			"points":    it.Points,
-			"maxPoints": it.MaxPoints,
-			"passed":    it.Passed,
-			"fixCmd":    SuggestedFixCommand(it),
+			"id":         it.ID,
+			"title":      it.Title,
+			"detail":     it.Detail,
+			"guidance":   it.Guidance,
+			"points":     it.Points,
+			"maxPoints":  it.MaxPoints,
+			"passed":     it.Passed,
+			"isAdvisory": it.IsAdvisory,
+			"fixCmd":     SuggestedFixCommand(it),
 		})
 	}
 	return map[string]any{
@@ -522,7 +541,7 @@ func AuditOutput(asJSON, probeExit bool, style TerminalStyle) (string, bool) {
 	if asJSON {
 		allPass := true
 		for _, it := range p.Report.Items {
-			if !it.Passed {
+			if !it.IsAdvisory && !it.Passed {
 				allPass = false
 				break
 			}
@@ -540,16 +559,28 @@ func AuditOutput(asJSON, probeExit bool, style TerminalStyle) (string, bool) {
 	var lines []string
 	allPassed := true
 	for _, it := range p.Report.Items {
-		if !it.Passed {
+		if !it.IsAdvisory && !it.Passed {
 			allPassed = false
 		}
 		mark := style.Green("✓")
 		if !it.Passed {
-			mark = style.Red("✖")
+			if it.IsAdvisory {
+				mark = style.Amber("▲")
+			} else {
+				mark = style.Red("✖")
+			}
 		} else if it.Points < it.MaxPoints {
 			mark = style.Amber("▲")
 		}
-		lines = append(lines, fmt.Sprintf("%s %s (%d/%d) — %s", mark, style.Bold(it.Title), it.Points, it.MaxPoints, it.Detail))
+		badge := fmt.Sprintf("(%d/%d)", it.Points, it.MaxPoints)
+		if it.IsAdvisory {
+			if it.Passed {
+				badge = "(环境建议 · 正常)"
+			} else {
+				badge = "(环境建议)"
+			}
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s — %s", mark, style.Bold(it.Title), badge, it.Detail))
 		if (!it.Passed || it.Points < it.MaxPoints) && it.Guidance != "" {
 			lines = append(lines, "   "+style.Dim(it.Guidance))
 		}

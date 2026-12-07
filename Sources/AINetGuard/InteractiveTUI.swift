@@ -646,6 +646,12 @@ enum InteractiveTUI {
             p.arguments = ["x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"]
             try? p.run()
             return "已打开 macOS 防火墙设置页面，请在系统设置中开启防火墙"
+        case .openSystemDateTimeSettings:
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["x-apple.systempreferences:com.apple.Date-Time-Settings.extension"]
+            try? p.run()
+            return "已打开「系统设置 → 日期与时间」，请核对时区与出口地区是否一致"
         case .launchDetectedProxyApp:
             if let app = RuleGenerator.preferredProxyApp(for: health) {
                 let p = Process()

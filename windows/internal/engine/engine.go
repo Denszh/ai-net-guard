@@ -38,6 +38,8 @@ type EngineState struct {
 	DryRunReport              *models.DryRunReport            `json:"dryRunReport,omitempty"`
 	AISessionSummary          models.AISessionSummary         `json:"aiSessionSummary"`
 	WebRTCProbe               *models.WebRTCProbeResult       `json:"webRTCProbe,omitempty"`
+	DNSLeakProbe              *models.DNSLeakProbeResult      `json:"dnsLeakProbe,omitempty"`
+	ExitIPQuality             *models.ExitIPQuality           `json:"exitIPQuality,omitempty"`
 	LastUpdated               time.Time                       `json:"lastUpdated"`
 	IsProbing                 bool                            `json:"isProbing"`
 	KillSwitchPausedUntil     *time.Time                      `json:"killSwitchPausedUntil,omitempty"`
@@ -68,6 +70,8 @@ type MonitorEngine struct {
 	dryRunReport      *models.DryRunReport
 	aiSessionSummary  models.AISessionSummary
 	webRTCProbe       *models.WebRTCProbeResult
+	dnsLeakProbe      *models.DNSLeakProbeResult
+	exitIPQuality     *models.ExitIPQuality
 	lastUpdated       time.Time
 	isProbing         bool
 	pausedUntil       *time.Time
@@ -286,6 +290,8 @@ func (e *MonitorEngine) State() EngineState {
 		DryRunReport:             e.dryRunReport,
 		AISessionSummary:         e.aiSessionSummary,
 		WebRTCProbe:              e.webRTCProbe,
+		DNSLeakProbe:             e.dnsLeakProbe,
+		ExitIPQuality:            e.exitIPQuality,
 		LastUpdated:              e.lastUpdated,
 		IsProbing:                e.isProbing,
 		KillSwitchPausedUntil:    pausedPtr,
@@ -927,7 +933,52 @@ func (e *MonitorEngine) RunExitProbes() {
 			knownIPs[r.IP] = true
 		}
 	}
-	wRes := probe.ProbeWebRTCLeak(knownIPs, activeWebRTCApps)
+	e.mu.RLock()
+	existingQuality := e.exitIPQuality
+	e.mu.RUnlock()
+
+	var wRes models.WebRTCProbeResult
+	var dnsRes *models.DNSLeakProbeResult
+	var qualityRes *models.ExitIPQuality
+
+	hasChannel := health.ProxyPortOpen || health.ShadowrocketTunnelUp
+	pHost, pPort := health.DetectedProxyHost, health.DetectedProxyPort
+	if !health.ProxyPortOpen {
+		pHost, pPort = "", 0
+	}
+	exitCountryHint := ""
+	curExitIP := ""
+	if cRes != nil {
+		exitCountryHint = cRes.Country
+		curExitIP = cRes.IP
+	} else if gRes != nil {
+		exitCountryHint = gRes.Country
+		curExitIP = gRes.IP
+	}
+	needQuality := hasChannel && (existingQuality == nil || (curExitIP != "" && existingQuality.IP != curExitIP))
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wRes = probe.ProbeWebRTCLeak(knownIPs, activeWebRTCApps)
+	}()
+	if hasChannel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d := probe.ProbeDNSLeak(pHost, pPort, exitCountryHint)
+			dnsRes = &d
+		}()
+	}
+	if needQuality {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			qualityRes = probe.ProbeExitIPQuality(pHost, pPort)
+		}()
+	}
+	wg.Wait()
 
 	e.mu.Lock()
 	if cRes != nil {
@@ -954,6 +1005,12 @@ func (e *MonitorEngine) RunExitProbes() {
 		}
 	}
 	e.webRTCProbe = &wRes
+	if dnsRes != nil {
+		e.dnsLeakProbe = dnsRes
+	}
+	if qualityRes != nil {
+		e.exitIPQuality = qualityRes
+	}
 	gp := e.guardProxy
 	baselineClaude := e.lastStableIPByApp["claude"]
 	e.mu.Unlock()
@@ -994,9 +1051,14 @@ func (e *MonitorEngine) RunHealthAudit() {
 	snaps := e.snapshots
 	cProbe := e.claudeProbe
 	wProbe := e.webRTCProbe
+	dProbe := e.dnsLeakProbe
+	qInfo := e.exitIPQuality
 	e.mu.RUnlock()
 
-	rep := audit.RunAudit(s, h, snaps, cProbe, wProbe)
+	rep := audit.RunAuditWithExtras(s, h, snaps, cProbe, wProbe, audit.AuditExtras{
+		DNSLeak:     dProbe,
+		ExitQuality: qInfo,
+	})
 	e.mu.Lock()
 	e.healthReport = &rep
 	e.mu.Unlock()

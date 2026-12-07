@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-VERSION="1.3.13"
+VERSION="1.3.14"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
 DIST_DIR="$PROJECT_DIR/dist"

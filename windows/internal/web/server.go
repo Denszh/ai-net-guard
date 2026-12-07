@@ -223,6 +223,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	s.engine.RunExitProbes()
 	s.engine.RunHealthAudit()
 	writeJSON(w, http.StatusOK, s.engine.State().HealthReport)
 }
@@ -500,6 +501,8 @@ func (s *Server) handleOpenSystem(w http.ResponseWriter, r *http.Request) {
 		platform.OpenSystemProxySettings()
 	case "network":
 		platform.OpenSystemNetworkSettings()
+	case "dateTime":
+		platform.OpenSystemDateTimeSettings()
 	case "firewall":
 		platform.OpenFirewallSettings()
 	case "github":
