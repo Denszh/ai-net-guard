@@ -74,11 +74,11 @@ final class GlassPanelPresenter {
 
     func close(preservingActivation: Bool = false) {
         if preservingActivation { previousApp = nil }
-        if let cancelSession {
-            cancelSession()
-        } else {
-            hide(restoringActivation: !preservingActivation)
-        }
+        let cancel = cancelSession
+        sessionOwner = nil
+        cancelSession = nil
+        cancel?()
+        hide(restoringActivation: !preservingActivation)
     }
 
     func sessionDidEnd(for owner: AnyObject) {
@@ -307,9 +307,6 @@ final class GlassPanelPresenter {
 
             let owner = ((win[kCGWindowOwnerName as String] as? String) ?? "").lowercased()
             if ignoredOwners.contains(owner) { continue }
-            if captureNames.contains(where: { owner.contains($0) }) {
-                return true
-            }
 
             let layer = (win[kCGWindowLayer as String] as? Int) ?? 0
             if layer >= 24,
