@@ -539,7 +539,14 @@ enum SelfTest {
         let twDNSJson = #"{"dns":{"ip":"2404:6800:4008:c02::129","geo":"Taiwan - Google LLC"}}"#
         let parsedCN = SystemCollectors.parseDNSLeakJSON(cnDNSJson, exitCountry: "TW")
         let parsedTW = SystemCollectors.parseDNSLeakJSON(twDNSJson, exitCountry: "TW")
-        let dnsParseOk = (parsedCN?.status == .leaked) && (parsedTW?.status == .safe)
+        let combinedSafe = SystemCollectors.combineDNSLeakProbes(proxyResult: parsedTW, directResult: parsedTW)
+        let combinedSplit = SystemCollectors.combineDNSLeakProbes(proxyResult: parsedTW, directResult: parsedCN)
+        let combinedLeaked = SystemCollectors.combineDNSLeakProbes(proxyResult: parsedCN, directResult: parsedCN)
+        let dnsParseOk = (parsedCN?.status == .leaked)
+            && (parsedTW?.status == .safe)
+            && (combinedSafe.status == .safe)
+            && (combinedSplit.status == .splitRouting)
+            && (combinedLeaked.status == .leaked)
 
         // Timezone consistency tests (+8 Shanghai vs +8 Taipei matches; -5 New_York vs +8 Taipei mismatches)
         let twQuality = SystemCollectors.classifyExitIPQuality(
@@ -584,21 +591,36 @@ enum SelfTest {
             snapshots: [],
             claudeProbe: twProbe,
             webRTCProbe: safeWebRTC,
-            dnsLeakProbe: parsedCN,
+            dnsLeakProbe: combinedLeaked,
             exitIPQuality: twQuality,
             localTimeZone: TimeZone(identifier: "America/New_York")!
         )
+        let splitAudit = HealthAuditEngine.runAudit(
+            settings: fullSettings,
+            tunnelHealth: fullHealth,
+            snapshots: [],
+            claudeProbe: twProbe,
+            webRTCProbe: safeWebRTC,
+            dnsLeakProbe: combinedSplit,
+            exitIPQuality: twQuality,
+            localTimeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
         let dnsItem = advAudit.items.first(where: { $0.id == "dns_leak" })
+        let splitDnsItem = splitAudit.items.first(where: { $0.id == "dns_leak" })
         let tzItem = advAudit.items.first(where: { $0.id == "timezone_match" })
         let coreWithoutFW = advAudit.items.filter { !$0.isAdvisory && $0.id != "macos_firewall" }.allSatisfy(\.passed)
+        let dnsGuidanceText = dnsItem?.guidance ?? ""
         let advAuditOk = coreWithoutFW
             && (dnsItem?.isAdvisory == true && dnsItem?.maxPoints == 0 && dnsItem?.passed == false)
+            && (splitDnsItem?.isAdvisory == true && splitDnsItem?.maxPoints == 0 && splitDnsItem?.passed == true)
             && (tzItem?.isAdvisory == true && tzItem?.maxPoints == 0 && tzItem?.passed == false)
-            && ((dnsItem?.guidance ?? "").contains("Shadowrocket"))
+            && dnsGuidanceText.contains("Shadowrocket")
+            && dnsGuidanceText.contains("no-resolve")
+            && dnsGuidanceText.contains("内网")
             && (advAudit.score == 100 || advAudit.score == 90) // 100 if macOS firewall enabled on host, 90 if disabled
 
         if dnsParseOk && tzMatchOk && advAuditOk {
-            print("PASS [dns+timezone-advisory]: dnsCN=leaked dnsTW=safe shanghai=ok ny=mismatch score=\(advAudit.score)")
+            print("PASS [dns+timezone-advisory]: dnsCN=leaked dnsTW=safe split=pass shanghai=ok ny=mismatch score=\(advAudit.score)")
         } else {
             print("FAIL [dns+timezone-advisory]: dnsParseOk=\(dnsParseOk) tzMatchOk=\(tzMatchOk) advAuditOk=\(advAuditOk) score=\(advAudit.score)")
             ok = false
@@ -749,6 +771,89 @@ enum SelfTest {
             print("PASS [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
         } else {
             print("FAIL [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
+            ok = false
+        }
+
+        // AppSettings backward compatibility: autoDownloadUpdates & onboarding fields
+        let legacySettingsJSON = Data(#"{"autoDetectProxy":true,"proxyHost":"127.0.0.1","proxyPort":7897}"#.utf8)
+        let decodedSettings = try? JSONDecoder().decode(AppSettings.self, from: legacySettingsJSON)
+        if decodedSettings?.autoDownloadUpdates == true,
+           decodedSettings?.onboardingCompleted == false,
+           decodedSettings?.onboardingExitIPChoice == .unset,
+           decodedSettings?.preferredProxyNodeName == "",
+           decodedSettings?.isExistingConfiguredUser == false {
+            print("PASS [settings-autoDownload+onboarding-default]: defaults exact")
+        } else {
+            print("FAIL [settings-autoDownload+onboarding-default]")
+            ok = false
+        }
+
+        // Non-Claude audit normalization: disabling Claude omits cli_bound and normalizes max score to 100
+        var nonClaudeSettings = ConfigStore.defaultSettings()
+        nonClaudeSettings.expectedExitIP = "36.224.138.53"
+        nonClaudeSettings.expectedExitCountry = "TW"
+        for idx in nonClaudeSettings.monitoredApps.indices where nonClaudeSettings.monitoredApps[idx].id == "claude" {
+            nonClaudeSettings.monitoredApps[idx].enabled = false
+        }
+        var ncHealth = TunnelHealth()
+        ncHealth.proxyPortOpen = true
+        ncHealth.detectedProxyPort = 7897
+        ncHealth.shadowrocketTunnelUp = true
+        ncHealth.claudeSettingsBound = false
+        let ncProbe = ExitProbeResult(targetName: "OpenAI", ip: "36.224.138.53", country: "TW", colo: "TPE", latencyMs: 35, error: nil, checkedAt: Date(), matchesExpected: true)
+        let ncAudit = HealthAuditEngine.runAudit(
+            settings: nonClaudeSettings,
+            tunnelHealth: ncHealth,
+            snapshots: [],
+            claudeProbe: ncProbe
+        )
+        let ncCoreSum = ncAudit.items.filter { !$0.isAdvisory }.reduce(0) { $0 + $1.maxPoints }
+        let ncNoCliItem = !ncAudit.items.contains(where: { $0.id == "cli_bound" })
+        if !nonClaudeSettings.hasClaudeEnabled && ncNoCliItem && ncCoreSum == 100 {
+            print("PASS [non-claude-audit-normalization]: 6 core items sum=\(ncCoreSum) score=\(ncAudit.score)")
+        } else {
+            print("FAIL [non-claude-audit-normalization]: hasClaude=\(nonClaudeSettings.hasClaudeEnabled) noCli=\(ncNoCliItem) sum=\(ncCoreSum)")
+            ok = false
+        }
+
+        // StarPromptPolicy gating
+        let now = Date()
+        let recent = now.addingTimeInterval(-3600)
+        let oldFirst = now.addingTimeInterval(-72 * 3600)
+        let starFirstLaunchHidden = !StarPromptPolicy.shouldShow(
+            launchCount: 1, firstLaunchAt: recent, now: now, healthScore: 95,
+            hasLeak: false, isStarred: false, isDismissedForever: false, snoozedUntil: nil
+        )
+        let starLeakHidden = !StarPromptPolicy.shouldShow(
+            launchCount: 5, firstLaunchAt: oldFirst, now: now, healthScore: 95,
+            hasLeak: true, isStarred: false, isDismissedForever: false, snoozedUntil: nil
+        )
+        let starEligible = StarPromptPolicy.shouldShow(
+            launchCount: 3, firstLaunchAt: recent, now: now, healthScore: 85,
+            hasLeak: false, isStarred: false, isDismissedForever: false, snoozedUntil: nil
+        )
+        let starSnoozedHidden = !StarPromptPolicy.shouldShow(
+            launchCount: 5, firstLaunchAt: oldFirst, now: now, healthScore: 95,
+            hasLeak: false, isStarred: false, isDismissedForever: false, snoozedUntil: now.addingTimeInterval(3600)
+        )
+        let starDismissedHidden = !StarPromptPolicy.shouldShow(
+            launchCount: 5, firstLaunchAt: oldFirst, now: now, healthScore: 95,
+            hasLeak: false, isStarred: false, isDismissedForever: true, snoozedUntil: nil
+        )
+        let starStarredHidden = !StarPromptPolicy.shouldShow(
+            launchCount: 5, firstLaunchAt: oldFirst, now: now, healthScore: 95,
+            hasLeak: false, isStarred: true, isDismissedForever: false, snoozedUntil: nil
+        )
+        let ghStarOk = GitHubCLIStarrer.isStarAccepted(stdout: "HTTP/2.0 204 No Content\r\n")
+            && GitHubCLIStarrer.isStarAccepted(stdout: "HTTP/1.1 204 No Content\n")
+            && !GitHubCLIStarrer.isStarAccepted(stdout: "HTTP/2.0 401 Unauthorized\n")
+            && !GitHubCLIStarrer.isStarAccepted(stdout: "")
+            && !GitHubCLIStarrer.isStarAccepted(stdout: "HTTP/2.0 200 OK\n")
+
+        if starFirstLaunchHidden && starLeakHidden && starEligible && starSnoozedHidden && starDismissedHidden && starStarredHidden && ghStarOk {
+            print("PASS [star-prompt-policy]: all gating conditions + gh-cli 204 verified")
+        } else {
+            print("FAIL [star-prompt-policy]")
             ok = false
         }
 

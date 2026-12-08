@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="AINetGuard"
-VERSION="1.3.14"
+VERSION="1.3.15"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/${APP_NAME}.app"
 DIST_DIR="$PROJECT_DIR/dist"
@@ -110,6 +110,15 @@ build_for_arch() {
   mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
   cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
   chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+
+  if [ -d "$PROJECT_DIR/docs/icons" ]; then
+    mkdir -p "$STAGE_APP/Contents/Resources/ClientIcons"
+    for icon_file in shadowrocket.png clash-verge.png clash.png surge.png quantumultx.png loon.png surfboard.png singbox.png; do
+      if [ -f "$PROJECT_DIR/docs/icons/$icon_file" ]; then
+        cp "$PROJECT_DIR/docs/icons/$icon_file" "$STAGE_APP/Contents/Resources/ClientIcons/$icon_file"
+      fi
+    done
+  fi
 
   local ICON_SRC="$PROJECT_DIR/assets/AppIcon.png"
   swift - "$STAGE_APP/Contents/Resources/AppIcon.icns" "$ICON_SRC" <<'SWIFT'
@@ -241,7 +250,7 @@ SWIFT
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

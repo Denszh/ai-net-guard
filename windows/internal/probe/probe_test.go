@@ -48,6 +48,29 @@ func TestParseDNSLeakJSON(t *testing.T) {
 	}
 }
 
+func TestCombineDNSLeakProbes(t *testing.T) {
+	now := time.Now()
+	cnRaw := []byte(`{"dns":{"ip":"120.222.32.86","geo":"China - China Mobile"},"edns":{"ip":"223.73.227.0","geo":"China - China Mobile"}}`)
+	twRaw := []byte(`{"dns":{"ip":"2404:6800:4008:c02::129","geo":"Taiwan - Google LLC"}}`)
+	resCN, _ := ParseDNSLeakJSON(cnRaw, "TW", now)
+	resTW, _ := ParseDNSLeakJSON(twRaw, "TW", now)
+
+	split := CombineDNSLeakProbes(resTW, resCN, now)
+	if split.Status != models.DNSLeakSplitRouting {
+		t.Fatalf("expected DNSLeakSplitRouting when proxy is safe and direct is CN, got %+v", split)
+	}
+
+	safe := CombineDNSLeakProbes(resTW, resTW, now)
+	if safe.Status != models.DNSLeakSafe {
+		t.Fatalf("expected DNSLeakSafe when both are safe, got %+v", safe)
+	}
+
+	leaked := CombineDNSLeakProbes(resCN, resCN, now)
+	if leaked.Status != models.DNSLeakLeaked {
+		t.Fatalf("expected DNSLeakLeaked when proxy is leaked, got %+v", leaked)
+	}
+}
+
 func TestEvaluateTimezoneMatch(t *testing.T) {
 	twOffset := 8 * 3600
 	twQuality := &models.ExitIPQuality{

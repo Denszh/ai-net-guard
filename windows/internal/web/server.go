@@ -82,6 +82,7 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/guard-proxy/bind-claude", s.handleGuardProxyBindClaude)
 	mux.HandleFunc("/api/guard-proxy/drill", s.handleGuardProxyDrill)
 	mux.HandleFunc("/api/mcp-info", s.handleMCPInfo)
+	mux.HandleFunc("/api/star", s.handleStarRepo)
 	mux.HandleFunc("/api/show-window", s.handleShowWindow)
 	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
@@ -178,6 +179,19 @@ func (s *Server) handleShowWindow(w http.ResponseWriter, r *http.Request) {
 		fn()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleStarRepo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if platform.StarGitHubRepo("Denszh", "ai-net-guard") {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "method": "gh-cli"})
+		return
+	}
+	platform.OpenBrowser("https://github.com/Denszh/ai-net-guard")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "method": "browser"})
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {

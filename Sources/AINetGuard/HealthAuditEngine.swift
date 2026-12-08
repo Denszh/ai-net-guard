@@ -13,27 +13,29 @@ enum HealthAuditEngine {
         localTimeZone: TimeZone = .current
     ) -> HealthAuditReport {
         var items: [HealthCheckItem] = []
+        let usesClaude = settings.hasClaudeEnabled
 
-        // 1. Local proxy port or pure-TUN channel online (+15)
+        // 1. Local proxy port or pure-TUN channel online (+15 or +20 without Claude CLI)
+        let proxyMax = usesClaude ? 15 : 20
         let isPureTun = !tunnelHealth.proxyPortOpen && tunnelHealth.shadowrocketTunnelUp
         let proxyPass = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
-        let proxyTitle = isPureTun ? "代理端口 / 纯 TUN 隧道" : "本地代理端口监听"
+        let proxyTitle = isPureTun ? "代理通道已在线" : "本地代理端口"
         let proxyDetail: String
         if tunnelHealth.proxyPortOpen {
-            proxyDetail = "\(tunnelHealth.detectedProxySource) (\(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)) 在线"
+            proxyDetail = "\(tunnelHealth.detectedProxySource) (\(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)) 已就绪"
         } else if isPureTun {
             let iface = tunnelHealth.shadowrocketInterface ?? "utun"
-            proxyDetail = "纯 TUN 虚拟隧道模式（\(iface) 已接管全网流量，无需本地代理端口）"
+            proxyDetail = "纯虚拟网卡接管中（\(iface)）"
         } else {
-            proxyDetail = "未检测到活跃本地代理端口 \(tunnelHealth.detectedProxyPort)"
+            proxyDetail = "未检测到代理端口 \(tunnelHealth.detectedProxyPort)"
         }
         items.append(HealthCheckItem(
             id: "proxy_port",
             title: proxyTitle,
             detail: proxyDetail,
-            guidance: proxyPass ? nil : "① 启动代理或 VPN 客户端（Shadowrocket / Clash / Surflare 等），开启系统代理端口或 TUN 虚拟网卡 ② 点击「前往代理设置」核对。",
-            points: proxyPass ? 15 : 0,
-            maxPoints: 15,
+            guidance: proxyPass ? nil : "① 启动代理客户端（如 Shadowrocket / Clash / Surflare） ② 确认系统代理或虚拟网卡已开启。",
+            points: proxyPass ? proxyMax : 0,
+            maxPoints: proxyMax,
             passed: proxyPass,
             fixTitle: proxyPass ? nil : "前往代理设置",
             fixAction: proxyPass ? nil : .openProxySettings,
@@ -46,11 +48,11 @@ enum HealthAuditEngine {
         let detectedProxyApp = RuleGenerator.preferredProxyApp(for: tunnelHealth)
         items.append(HealthCheckItem(
             id: "vpn_tun",
-            title: "VPN / TUN 虚拟网卡接管",
+            title: "全局防漏隧道 (TUN)",
             detail: tunPass
-                ? "已挂载 \(tunnelHealth.shadowrocketInterface ?? "utun") 接管默认路由"
-                : "未检测到 VPN 默认路由隧道（请确认代理软件 TUN 模式开启）",
-            guidance: tunPass ? nil : "① 在代理客户端开启「TUN / 增强模式」接管未走系统代理的进程 ② 开启后点击「重新体检」。",
+                ? "虚拟网卡 \(tunnelHealth.shadowrocketInterface ?? "utun") 已接管"
+                : "未开 TUN 模式，部分终端或后台进程可能直连",
+            guidance: tunPass ? nil : "① 在代理客户端开启「TUN / 增强模式」 ② 切回此页自动复检。",
             points: tunPass ? 15 : 0,
             maxPoints: 15,
             passed: tunPass,
@@ -60,18 +62,19 @@ enum HealthAuditEngine {
             secondaryAction: (!tunPass && detectedProxyApp != nil) ? .openSystemNetworkSettings : nil
         ))
 
-        // 3. Zero direct leaks (+20)
+        // 3. Zero direct leaks (+20 or +25 without Claude CLI)
+        let leakMax = usesClaude ? 20 : 25
         let leakApps = snapshots.filter { $0.hasDirectLeak }
         let noLeaks = leakApps.isEmpty
         items.append(HealthCheckItem(
             id: "no_leaks",
             title: "零公网直连泄漏",
             detail: noLeaks
-                ? "当前所有被监控 AI 应用均未发现公网直连"
-                : "发现直连泄漏：\(leakApps.map { $0.config.name }.joined(separator: "、"))",
-            guidance: noLeaks ? nil : "① 点击「查看泄漏」定位具体直连进程 ② 开启断网保护自动冻结泄漏，或生成防漏规则导入代理软件。",
-            points: noLeaks ? 20 : 0,
-            maxPoints: 20,
+                ? "所有被监控 AI 应用均未直连"
+                : "发现直连：\(leakApps.map { $0.config.name }.joined(separator: "、"))",
+            guidance: noLeaks ? nil : "① 开启断网保护防偷跑 ② 导出分流规则导入代理客户端。",
+            points: noLeaks ? leakMax : 0,
+            maxPoints: leakMax,
             passed: noLeaks,
             fixTitle: noLeaks ? nil : (!settings.killSwitchEnabled ? "开启断网保护" : "查看泄漏"),
             fixAction: noLeaks ? nil : (!settings.killSwitchEnabled ? .enableKillSwitch : .jumpToLeakSessions),
@@ -85,18 +88,18 @@ enum HealthAuditEngine {
         let webRTCPass = !webRTCLeaked
         let webRTCDetail: String = {
             if !activeWebRTCLeakApps.isEmpty {
-                return "发现直连 WebRTC/UDP 套接字：\(activeWebRTCLeakApps.joined(separator: "、"))"
+                return "发现 WebRTC/UDP 直连：\(activeWebRTCLeakApps.joined(separator: "、"))"
             }
             if let wp = webRTCProbe {
                 return wp.detail
             }
-            return "未检测到 WebRTC/STUN UDP 直连泄漏"
+            return "未检测到 WebRTC/UDP 泄漏"
         }()
         items.append(HealthCheckItem(
             id: "webrtc_leak",
             title: "WebRTC / UDP 防泄漏",
             detail: webRTCDetail,
-            guidance: webRTCPass ? nil : "① 在代理软件开启 TUN + UDP 转发或禁用 QUIC/STUN 直连 ② 浏览器可关闭 WebRTC 本地/非代理 UDP 候选。",
+            guidance: webRTCPass ? nil : "① 在代理客户端开启 TUN + UDP 转发或禁用 QUIC ② 浏览器关闭非代理 UDP。",
             points: webRTCPass ? 10 : 0,
             maxPoints: 10,
             passed: webRTCPass,
@@ -106,7 +109,9 @@ enum HealthAuditEngine {
             secondaryAction: webRTCPass ? nil : .jumpToRules
         ))
 
-        // 4. Exit IP baseline / geo-fence compliance (+15)
+        // 5. Exit IP baseline / geo-fence compliance (+15 or +20 without Claude CLI)
+        let exitMax = usesClaude ? 15 : 20
+        let exitUnlockedPts = usesClaude ? 10 : 14
         let hasBaseline = !settings.expectedExitIP.isEmpty || !settings.expectedExitCountry.isEmpty
         let geoViolations = snapshots.compactMap { $0.geoViolationMessage }
         let exitPoints: Int
@@ -121,29 +126,29 @@ enum HealthAuditEngine {
         if !geoViolations.isEmpty {
             exitPoints = 0
             exitPass = false
-            exitDetail = geoViolations.first ?? "地理围栏违规"
-            exitGuidance = "① 在代理软件切回合规地区节点后点「重新测速」 ② 或点「调整围栏」修改该应用的国家/IP 限制。"
+            exitDetail = geoViolations.first ?? "出口地区不符合设置"
+            exitGuidance = "① 在代理软件切回目标地区节点 ② 或在设置调整地区限制。"
             exitFixTitle = "调整围栏"
             exitFixAction = .openAppsSettings
             exitSecondaryTitle = "重新测速"
             exitSecondaryAction = .probeExitNow
         } else if hasBaseline {
             let matchOk = claudeProbe?.matchesExpected ?? false
-            exitPoints = matchOk ? 15 : 0
+            exitPoints = matchOk ? exitMax : 0
             exitPass = matchOk
             exitDetail = matchOk
                 ? "出口稳定锁定 \(claudeProbe?.ip ?? settings.expectedExitIP) (\(claudeProbe?.country ?? settings.expectedExitCountry))"
-                : "出口偏离预期（当前 \(claudeProbe?.ip ?? "-") / \(claudeProbe?.country ?? "-")）"
-            exitGuidance = matchOk ? nil : "① 核查代理节点是否发生切换 ② 若新节点可信点「更新基准」，否则切回原节点后重测。"
+                : "出口已变更为 \(claudeProbe?.ip ?? "-") (\(claudeProbe?.country ?? "-"))"
+            exitGuidance = matchOk ? nil : "① 若属意外切节点请切回原节点 ② 若确认换新节点请点「更新基准」。"
             exitFixTitle = matchOk ? nil : (claudeProbe?.ip != nil ? "更新基准" : "出口设置")
             exitFixAction = matchOk ? nil : (claudeProbe?.ip != nil ? .lockExitIP : .openProxySettings)
             exitSecondaryTitle = matchOk ? nil : (claudeProbe?.ip != nil ? "出口设置" : "重新测速")
             exitSecondaryAction = matchOk ? nil : (claudeProbe?.ip != nil ? .openProxySettings : .probeExitNow)
         } else {
-            exitPoints = 10
+            exitPoints = exitUnlockedPts
             exitPass = true
-            exitDetail = "尚未锁定基准 IP（建议锁定当前纯净出口以防节点漂移）"
-            exitGuidance = "锁定当前纯净出口 IP/国家后，节点意外漂移或回国将立即标红提醒。"
+            exitDetail = "未锁定出口基准（用稳定节点时建议锁定防漂移）"
+            exitGuidance = "锁定当前出口 IP 后，节点意外切换将第一时间提醒。"
             exitFixTitle = claudeProbe?.ip != nil ? "锁定当前 IP" : "立即测速"
             exitFixAction = claudeProbe?.ip != nil ? .lockExitIP : .probeExitNow
             exitSecondaryTitle = "手动设置"
@@ -151,11 +156,11 @@ enum HealthAuditEngine {
         }
         items.append(HealthCheckItem(
             id: "exit_baseline",
-            title: "出口基准与地理围栏",
+            title: "稳定出口锁定",
             detail: exitDetail,
             guidance: exitGuidance,
             points: exitPoints,
-            maxPoints: 15,
+            maxPoints: exitMax,
             passed: exitPass,
             fixTitle: exitFixTitle,
             fixAction: exitFixAction,
@@ -163,35 +168,37 @@ enum HealthAuditEngine {
             secondaryAction: exitSecondaryAction
         ))
 
-        // 5. Claude Code CLI bound to local proxy (+15)
-        let cliBound = tunnelHealth.claudeSettingsBound
-        let cliPass = cliBound || isPureTun
-        let cliDetail: String
-        if !cliPass {
-            cliDetail = "~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连"
-        } else if tunnelHealth.claudeBoundToGuardProxy {
-            let gPort = settings.guardProxyPort > 0 ? settings.guardProxyPort : 18999
-            cliDetail = "~/.claude/settings.json 已死绑安全闸门 127.0.0.1:\(gPort) → \(tunnelHealth.detectedProxyHost):\(tunnelHealth.detectedProxyPort)（事前 0 漏网）"
-        } else if !cliBound && isPureTun {
-            cliDetail = "纯 TUN 模式下终端 CLI 经虚拟网卡接管，无需手动绑定端口（如需事前 0 漏网闸门，需使用提供本地代理端口的客户端）"
-        } else {
-            cliDetail = "~/.claude/settings.json 已死绑 127.0.0.1:\(tunnelHealth.detectedProxyPort)"
+        // 6. Claude Code CLI bound to local proxy (+15, only when Claude is enabled)
+        if usesClaude {
+            let cliBound = tunnelHealth.claudeSettingsBound
+            let cliPass = cliBound || isPureTun
+            let cliDetail: String
+            if !cliPass {
+                cliDetail = "Claude 终端未绑定代理，VPN 断开时可能直连"
+            } else if tunnelHealth.claudeBoundToGuardProxy {
+                let gPort = settings.guardProxyPort > 0 ? settings.guardProxyPort : 18999
+                cliDetail = "Claude 终端已接入安全闸门 (:\(gPort))"
+            } else if !cliBound && isPureTun {
+                cliDetail = "纯 TUN 模式下由虚拟网卡接管"
+            } else {
+                cliDetail = "Claude 终端已绑定 127.0.0.1:\(tunnelHealth.detectedProxyPort)"
+            }
+            items.append(HealthCheckItem(
+                id: "cli_bound",
+                title: "Claude 终端防直连",
+                detail: cliDetail,
+                guidance: cliPass ? nil : "一键写入 ~/.claude/settings.json（自动跳过内网），断网时绝不裸连。",
+                points: cliPass ? 15 : 0,
+                maxPoints: 15,
+                passed: cliPass,
+                fixTitle: cliPass ? nil : "一键绑定",
+                fixAction: cliPass ? nil : .bindClaudeCLI,
+                secondaryTitle: cliPass ? nil : "断网设置",
+                secondaryAction: cliPass ? nil : .openKillSwitchSettings
+            ))
         }
-        items.append(HealthCheckItem(
-            id: "cli_bound",
-            title: "Claude CLI 代理死绑防漏",
-            detail: cliDetail,
-            guidance: cliPass ? nil : "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止 VPN 断开时终端 CLI 裸连。",
-            points: cliPass ? 15 : 0,
-            maxPoints: 15,
-            passed: cliPass,
-            fixTitle: cliPass ? nil : "一键死绑 CLI",
-            fixAction: cliPass ? nil : .bindClaudeCLI,
-            secondaryTitle: cliPass ? nil : "断网设置",
-            secondaryAction: cliPass ? nil : .openKillSwitchSettings
-        ))
 
-        // 6. macOS Application Firewall (+10)
+        // 7. macOS Application Firewall (+10)
         let fwOut = SystemCollectors.runTool(
             "/usr/libexec/ApplicationFirewall/socketfilterfw",
             args: ["--getglobalstate"],
@@ -200,15 +207,15 @@ enum HealthAuditEngine {
         let fwEnabled = fwOut.contains("State = 1") || fwOut.contains("State = 2") || fwOut.lowercased().contains("enabled")
         items.append(HealthCheckItem(
             id: "macos_firewall",
-            title: "macOS 系统防火墙保护",
+            title: "macOS 系统防火墙",
             detail: fwEnabled
-                ? "系统防火墙已开启，局域网无法扫描蹭用本地代理端口"
-                : "系统防火墙未开启，同局域网设备可能访问你的代理共享端口",
-            guidance: fwEnabled ? nil : "在打开的「系统设置 → 网络 → 防火墙」中开启开关，阻止同局域网设备扫描本地代理端口。",
+                ? "系统防火墙已开启"
+                : "防火墙未开启，局域网设备可能探测本地端口",
+            guidance: fwEnabled ? nil : "在「系统设置 → 网络 → 防火墙」中打开开关。",
             points: fwEnabled ? 10 : 0,
             maxPoints: 10,
             passed: fwEnabled,
-            fixTitle: fwEnabled ? nil : "前往防火墙设置",
+            fixTitle: fwEnabled ? nil : "打开防火墙设置",
             fixAction: fwEnabled ? nil : .openFirewallSettings,
             secondaryTitle: nil,
             secondaryAction: nil
@@ -220,13 +227,13 @@ enum HealthAuditEngine {
             || tunnelHealth.detectedProxySource.lowercased().contains("shadowrocket")
         let dnsGuidance: String? = !dnsLeaked ? nil : (
             isShadowrocketActive
-                ? "① 在 Shadowrocket「设置 → DNS」删掉 system 与国内 DNS，只填海外加密 DNS（如 https://1.1.1.1/dns-query） ② 关闭「回退到系统 DNS」并重开开关 ③ 浏览器关闭「使用当前服务商的安全 DNS」。"
-                : "① 在代理软件 DNS 设置中移除国内与系统 DNS，改用海外加密 DNS（DoH）或开启 Fake-IP ② 浏览器关闭「使用当前服务商的安全 DNS」后重新检测。"
+                ? "日常开发/需用内网与国内网站（推荐）：保留 system DNS 以免内网、Wi-Fi 认证页失效和国内 CDN 变慢；确保 AI 域名命中 DOMAIN-SUFFIX 代理且 IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在 Shadowrocket「设置 → DNS」改用海外加密 DNS 并关闭系统回退；如需兼顾内网，可在 [Host] 为内网域名单独指定 server:system（如 *.corp.example.com = server:system）。"
+                : "日常开发/需用内网与国内网站（推荐）：无需全局删除系统 DNS，以免内网、Wi-Fi 认证页失效和国内网站变慢；确保 AI 域名走代理规则、IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在代理客户端开启 Fake-IP 或改用海外加密 DNS（DoH），并为公司内网/局域网域名保留本地 DNS 分流（nameserver-policy / [Host]）。"
         )
-        let dnsFixTitle: String? = !dnsLeaked ? nil : (detectedProxyApp.map { "打开 \($0.name)" } ?? "重新测速")
-        let dnsFixAction: HealthFixAction? = !dnsLeaked ? nil : (detectedProxyApp != nil ? .launchDetectedProxyApp : .probeExitNow)
-        let dnsSecTitle: String? = (!dnsLeaked || detectedProxyApp == nil) ? nil : "重新测速"
-        let dnsSecAction: HealthFixAction? = (!dnsLeaked || detectedProxyApp == nil) ? nil : .probeExitNow
+        let dnsFixTitle: String? = !dnsLeaked ? nil : "生成防漏规则"
+        let dnsFixAction: HealthFixAction? = !dnsLeaked ? nil : .jumpToRules
+        let dnsSecTitle: String? = !dnsLeaked ? nil : (detectedProxyApp.map { "打开 \($0.name)" } ?? "重新测速")
+        let dnsSecAction: HealthFixAction? = !dnsLeaked ? nil : (detectedProxyApp != nil ? .launchDetectedProxyApp : .probeExitNow)
         items.append(HealthCheckItem(
             id: "dns_leak",
             title: "DNS 防泄露",

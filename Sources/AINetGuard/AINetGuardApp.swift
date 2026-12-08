@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let engine = MonitorEngine(startLoops: true)
         self.engine = engine
         self.statusController = StatusItemController(engine: engine)
+        StarPromptStore.shared.recordLaunchIfNeeded()
+        UpdateManager.shared.cleanupObsoleteStagedUpdates()
         UpdateManager.shared.startBackgroundChecks(engine: engine)
 
         reopenObserver = DistributedNotificationCenter.default().addObserver(
@@ -45,8 +47,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         let launchHidden = args.contains("--minimized") || args.contains("--background")
         if !launchHidden {
+            let needsOnboarding = !engine.settings.isExistingConfiguredUser
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.statusController?.showPanel()
+                if needsOnboarding {
+                    OnboardingWindowController.shared.show(engine: engine, initialStep: .scan)
+                } else {
+                    self?.statusController?.showPanel()
+                }
             }
         }
     }
@@ -63,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine?.shutdownGuardProxy()
         engine?.resumeAllFrozenApps()
         engine?.flushStats()
+        UpdateManager.shared.applyStagedUpdateOnQuitIfNeeded()
     }
 }
 

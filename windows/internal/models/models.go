@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.3.14-win"
+const AppVersion = "1.3.15-win"
 
 type RouteKind string
 
@@ -197,6 +197,15 @@ type AppSettings struct {
 	MonitoredApps              []MonitoredAppConfig `json:"monitoredApps"`
 }
 
+func (s AppSettings) HasClaudeEnabled() bool {
+	for _, a := range s.MonitoredApps {
+		if a.Enabled && strings.EqualFold(a.ID, "claude") {
+			return true
+		}
+	}
+	return false
+}
+
 type GuardProxyStatus struct {
 	Running               bool       `json:"running"`
 	ListenAddr            string     `json:"listenAddr,omitempty"`
@@ -365,19 +374,25 @@ type WebRTCProbeResult struct {
 type DNSLeakProbeStatus string
 
 const (
-	DNSLeakSafe    DNSLeakProbeStatus = "safe"
-	DNSLeakLeaked  DNSLeakProbeStatus = "leaked"
-	DNSLeakUnknown DNSLeakProbeStatus = "unknown"
+	DNSLeakSafe         DNSLeakProbeStatus = "safe"
+	DNSLeakSplitRouting DNSLeakProbeStatus = "splitRouting"
+	DNSLeakLeaked       DNSLeakProbeStatus = "leaked"
+	DNSLeakUnknown      DNSLeakProbeStatus = "unknown"
 )
 
 type DNSLeakProbeResult struct {
-	Status      DNSLeakProbeStatus `json:"status"`
-	ResolverIP  string             `json:"resolverIP,omitempty"`
-	ResolverGeo string             `json:"resolverGeo,omitempty"`
-	EdnsIP      string             `json:"ednsIP,omitempty"`
-	EdnsGeo     string             `json:"ednsGeo,omitempty"`
-	Detail      string             `json:"detail"`
-	CheckedAt   time.Time          `json:"checkedAt"`
+	Status            DNSLeakProbeStatus `json:"status"`
+	ResolverIP        string             `json:"resolverIP,omitempty"`
+	ResolverGeo       string             `json:"resolverGeo,omitempty"`
+	EdnsIP            string             `json:"ednsIP,omitempty"`
+	EdnsGeo           string             `json:"ednsGeo,omitempty"`
+	ProxyResolverIP   string             `json:"proxyResolverIP,omitempty"`
+	ProxyResolverGeo  string             `json:"proxyResolverGeo,omitempty"`
+	DirectResolverIP  string             `json:"directResolverIP,omitempty"`
+	DirectResolverGeo string             `json:"directResolverGeo,omitempty"`
+	ProbeScope        string             `json:"probeScope,omitempty"`
+	Detail            string             `json:"detail"`
+	CheckedAt         time.Time          `json:"checkedAt"`
 }
 
 type AppRouteBreakdown struct {

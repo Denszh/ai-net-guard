@@ -3,10 +3,13 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 )
@@ -105,6 +108,17 @@ func OpenBrowser(url string) {
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("open", url).Start()
 	}
+}
+
+func StarGitHubRepo(owner, repo string) bool {
+	ghPath, err := exec.LookPath("gh")
+	if err != nil || strings.TrimSpace(ghPath) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ghPath, "api", "-X", "PUT", fmt.Sprintf("/user/starred/%s/%s", owner, repo))
+	return cmd.Run() == nil
 }
 
 func OpenAppWindowOrBrowser(url string) {

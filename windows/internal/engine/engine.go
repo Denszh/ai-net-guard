@@ -84,6 +84,7 @@ type MonitorEngine struct {
 	lastAlertCooldown   map[string]time.Time
 	wasProxyOpen        bool
 	lastConfigModTime   time.Time
+	settingsGen         uint64
 	lastStableIPByApp   map[string]string
 	lastObservedGlobal  string
 	lastControllerNow   map[string]string
@@ -342,10 +343,49 @@ func (e *MonitorEngine) UpdateSettings(newSettings models.AppSettings) {
 	mod := config.ConfigModTime()
 
 	e.mu.Lock()
+	oldSettings := e.settings
 	e.settings = newSettings
 	e.lastConfigModTime = mod
+	e.settingsGen++
+
+	enabledIDs := make(map[string]bool, len(newSettings.MonitoredApps))
+	for _, app := range newSettings.MonitoredApps {
+		if app.Enabled {
+			enabledIDs[app.ID] = true
+		}
+	}
+	filtered := e.snapshots[:0]
+	for _, snap := range e.snapshots {
+		if enabledIDs[snap.Config.ID] {
+			filtered = append(filtered, snap)
+		}
+	}
+	e.snapshots = filtered
+	for id := range e.exitProbesByApp {
+		if !enabledIDs[id] {
+			delete(e.exitProbesByApp, id)
+		}
+	}
+	for id := range e.frozenApps {
+		if !enabledIDs[id] {
+			e.resumeFrozenAppLocked(id)
+		}
+	}
+	if (newSettings.ExpectedExitIP != oldSettings.ExpectedExitIP || newSettings.ExpectedExitCountry != oldSettings.ExpectedExitCountry) && e.claudeProbe != nil {
+		expIP := strings.TrimSpace(newSettings.ExpectedExitIP)
+		expCountry := strings.ToUpper(strings.TrimSpace(newSettings.ExpectedExitCountry))
+		if expIP == "" && expCountry == "" {
+			e.claudeProbe.MatchesExpected = nil
+		} else {
+			ipMatch := expIP == "" || e.claudeProbe.IP == expIP
+			countryMatch := expCountry == "" || strings.EqualFold(e.claudeProbe.Country, expCountry)
+			matched := ipMatch && countryMatch
+			e.claudeProbe.MatchesExpected = &matched
+		}
+	}
 	e.mu.Unlock()
 	_ = e.syncGuardProxy()
+	e.notifySubscribers()
 
 	go func() {
 		e.RefreshSample()
@@ -456,6 +496,7 @@ func (e *MonitorEngine) RefreshSample() {
 
 	e.mu.RLock()
 	currentSettings := e.settings
+	sampleGen := e.settingsGen
 	e.mu.RUnlock()
 
 	sampleTime := time.Now()
@@ -498,6 +539,10 @@ func (e *MonitorEngine) RefreshSample() {
 	}
 
 	e.mu.Lock()
+	if sampleGen != e.settingsGen {
+		e.mu.Unlock()
+		return
+	}
 	hasChannel := health.ProxyPortOpen || health.ShadowrocketTunnelUp
 	proxyTransitionedUp := !e.wasProxyOpen && hasChannel
 	e.wasProxyOpen = hasChannel

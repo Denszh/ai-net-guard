@@ -55,9 +55,14 @@ func RunAuditWithExtras(
 	extras AuditExtras,
 ) models.HealthAuditReport {
 	fwOverride := extras.Firewall
+	usesClaude := settings.HasClaudeEnabled()
 	var items []models.HealthCheckItem
 
-	// 1. Local proxy port or pure-TUN channel online (+15)
+	// 1. Local proxy port or pure-TUN channel online (+15 or +20 without Claude)
+	proxyMax := 15
+	if !usesClaude {
+		proxyMax = 20
+	}
 	isPureTun := !health.ProxyPortOpen && health.ShadowrocketTunnelUp
 	proxyPass := health.ProxyPortOpen || health.ShadowrocketTunnelUp
 	proxyTitle := "本地代理端口监听"
@@ -85,8 +90,8 @@ func RunAuditWithExtras(
 		Title:           proxyTitle,
 		Detail:          proxyDetail,
 		Guidance:        proxyGuidance,
-		Points:          boolPts(proxyPass, 15),
-		MaxPoints:       15,
+		Points:          boolPts(proxyPass, proxyMax),
+		MaxPoints:       proxyMax,
 		Passed:          proxyPass,
 		FixTitle:        proxyFix,
 		FixAction:       proxyAct,
@@ -132,7 +137,11 @@ func RunAuditWithExtras(
 		SecondaryAction: tunSecAct,
 	})
 
-	// 3. Zero direct leaks (+20)
+	// 3. Zero direct leaks (+20 or +25 without Claude)
+	leakMax := 20
+	if !usesClaude {
+		leakMax = 25
+	}
 	var leakNames []string
 	for _, s := range snapshots {
 		if s.HasDirectLeak {
@@ -163,8 +172,8 @@ func RunAuditWithExtras(
 		Title:           "零公网直连泄漏",
 		Detail:          leakDetail,
 		Guidance:        leakGuidance,
-		Points:          boolPts(noLeaks, 20),
-		MaxPoints:       20,
+		Points:          boolPts(noLeaks, leakMax),
+		MaxPoints:       leakMax,
 		Passed:          noLeaks,
 		FixTitle:        leakFix,
 		FixAction:       leakAct,
@@ -215,7 +224,13 @@ func RunAuditWithExtras(
 		SecondaryAction: wSecAct,
 	})
 
-	// 5. Exit IP baseline / geo-fence compliance (+15)
+	// 5. Exit IP baseline / geo-fence compliance (+15 or +20 without Claude)
+	exitMax := 15
+	exitUnsetPts := 10
+	if !usesClaude {
+		exitMax = 20
+		exitUnsetPts = 15
+	}
 	hasBaseline := settings.ExpectedExitIP != "" || settings.ExpectedExitCountry != ""
 	var geoViolation string
 	for _, s := range snapshots {
@@ -241,7 +256,7 @@ func RunAuditWithExtras(
 	} else if hasBaseline {
 		matchOk := claudeProbe != nil && claudeProbe.MatchesExpected != nil && *claudeProbe.MatchesExpected
 		exitPass = matchOk
-		exitPts = boolPts(matchOk, 15)
+		exitPts = boolPts(matchOk, exitMax)
 		if matchOk {
 			ip := claudeProbe.IP
 			if ip == "" {
@@ -277,7 +292,7 @@ func RunAuditWithExtras(
 			}
 		}
 	} else {
-		exitPts = 10
+		exitPts = exitUnsetPts
 		exitPass = true
 		exitDetail = "尚未锁定基准 IP（建议锁定当前纯净出口以防节点漂移）"
 		exitGuidance = "锁定当前纯净出口 IP/国家后，节点意外漂移或回国将立即标红提醒。"
@@ -297,7 +312,7 @@ func RunAuditWithExtras(
 		Detail:          exitDetail,
 		Guidance:        exitGuidance,
 		Points:          exitPts,
-		MaxPoints:       15,
+		MaxPoints:       exitMax,
 		Passed:          exitPass,
 		FixTitle:        exitFix,
 		FixAction:       exitAct,
@@ -305,42 +320,44 @@ func RunAuditWithExtras(
 		SecondaryAction: exitSecAct,
 	})
 
-	// 6. Claude Code CLI bound to local proxy (+15)
-	cliBound := health.ClaudeSettingsBound
-	cliPass := cliBound || isPureTun
-	cliDetail := fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑 %s:%d`, health.DetectedProxyHost, health.DetectedProxyPort)
-	if health.ClaudeBoundToGuardProxy {
-		gPort := settings.GuardProxyPort
-		if gPort <= 0 {
-			gPort = 18999
+	// 6. Claude Code CLI bound to local proxy (+15, only when Claude is enabled)
+	if usesClaude {
+		cliBound := health.ClaudeSettingsBound
+		cliPass := cliBound || isPureTun
+		cliDetail := fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑 %s:%d`, health.DetectedProxyHost, health.DetectedProxyPort)
+		if health.ClaudeBoundToGuardProxy {
+			gPort := settings.GuardProxyPort
+			if gPort <= 0 {
+				gPort = 18999
+			}
+			cliDetail = fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑安全闸门 127.0.0.1:%d → %s:%d（事前 0 漏网）`, gPort, health.DetectedProxyHost, health.DetectedProxyPort)
+		} else if !cliBound && isPureTun {
+			cliDetail = "纯 TUN 模式下终端 CLI 经虚拟网卡接管，无需手动绑定端口（如需事前 0 漏网闸门，需使用提供本地代理端口的客户端）"
 		}
-		cliDetail = fmt.Sprintf(`%%USERPROFILE%%\.claude\settings.json 已死绑安全闸门 127.0.0.1:%d → %s:%d（事前 0 漏网）`, gPort, health.DetectedProxyHost, health.DetectedProxyPort)
-	} else if !cliBound && isPureTun {
-		cliDetail = "纯 TUN 模式下终端 CLI 经虚拟网卡接管，无需手动绑定端口（如需事前 0 漏网闸门，需使用提供本地代理端口的客户端）"
+		var cliGuidance, cliFix, cliSec string
+		var cliAct, cliSecAct models.HealthFixAction
+		if !cliPass {
+			cliDetail = `~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连`
+			cliGuidance = "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止代理断开时终端 CLI 裸连。"
+			cliFix = "一键绑定 CLI"
+			cliAct = models.FixBindClaudeCLI
+			cliSec = "断网设置"
+			cliSecAct = models.FixOpenKillSwitch
+		}
+		items = append(items, models.HealthCheckItem{
+			ID:              "cli_bound",
+			Title:           "Claude CLI 代理防漏",
+			Detail:          cliDetail,
+			Guidance:        cliGuidance,
+			Points:          boolPts(cliPass, 15),
+			MaxPoints:       15,
+			Passed:          cliPass,
+			FixTitle:        cliFix,
+			FixAction:       cliAct,
+			SecondaryTitle:  cliSec,
+			SecondaryAction: cliSecAct,
+		})
 	}
-	var cliGuidance, cliFix, cliSec string
-	var cliAct, cliSecAct models.HealthFixAction
-	if !cliPass {
-		cliDetail = `~/.claude/settings.json 未死绑本地代理，VPN 关闭时终端 CLI 可能裸连`
-		cliGuidance = "一键写入 ~/.claude/settings.json（自动豁免内网 NO_PROXY），防止代理断开时终端 CLI 裸连。"
-		cliFix = "一键死绑 CLI"
-		cliAct = models.FixBindClaudeCLI
-		cliSec = "断网设置"
-		cliSecAct = models.FixOpenKillSwitch
-	}
-	items = append(items, models.HealthCheckItem{
-		ID:              "cli_bound",
-		Title:           "Claude CLI 代理死绑防漏",
-		Detail:          cliDetail,
-		Guidance:        cliGuidance,
-		Points:          boolPts(cliPass, 15),
-		MaxPoints:       15,
-		Passed:          cliPass,
-		FixTitle:        cliFix,
-		FixAction:       cliAct,
-		SecondaryTitle:  cliSec,
-		SecondaryAction: cliSecAct,
-	})
 
 	// 7. Windows Defender Firewall (+10)
 	var fw platform.FirewallInfo
@@ -378,15 +395,15 @@ func RunAuditWithExtras(
 	var dnsGuidance, dnsFix, dnsSec string
 	var dnsAct, dnsSecAct models.HealthFixAction
 	if dnsLeaked {
-		dnsGuidance = "① 在代理软件 DNS 设置中移除国内与系统 DNS，开启 Fake-IP 或改用海外加密 DNS（如 https://1.1.1.1/dns-query） ② 浏览器关闭「使用当前服务商的安全 DNS」后重新检测。"
+		dnsGuidance = "日常开发/需用内网与国内网站（推荐）：无需全局删除系统 DNS，以免内网、Wi-Fi 认证页失效和国内网站变慢；确保 AI 域名走代理规则、IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在代理客户端开启 Fake-IP 或改用海外加密 DNS（DoH），并为公司内网/局域网域名保留本地 DNS 分流（nameserver-policy / [Host]）。"
+		dnsFix = "生成防漏规则"
+		dnsAct = models.FixJumpToRules
 		if detOK {
-			dnsFix = "打开 " + detName
-			dnsAct = models.FixLaunchProxyApp
+			dnsSec = "打开 " + detName
+			dnsSecAct = models.FixLaunchProxyApp
+		} else {
 			dnsSec = "重新测速"
 			dnsSecAct = models.FixProbeExitNow
-		} else {
-			dnsFix = "重新测速"
-			dnsAct = models.FixProbeExitNow
 		}
 	}
 	items = append(items, models.HealthCheckItem{

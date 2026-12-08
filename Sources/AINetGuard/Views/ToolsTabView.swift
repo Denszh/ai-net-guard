@@ -35,6 +35,8 @@ struct ToolsTabView: View {
     @State private var sipUser: String = ""
     @State private var sipPass: String = ""
     @State private var sipDialer: String = "PROXY"
+    @State private var sipUseRelay: Bool = false
+    @State private var expandedGuidanceIds: Set<String> = []
 
     var body: some View {
         VStack(spacing: 8) {
@@ -63,6 +65,7 @@ struct ToolsTabView: View {
     private var auditView: some View {
         let report = engine.healthReport
         let score = report?.score ?? 0
+        let coreCount = report?.items.filter { !$0.isAdvisory }.count ?? 6
         let scoreColor: Color = score >= 85 ? palette.safe : (score >= 60 ? palette.warning : palette.danger)
 
         return ScrollView {
@@ -86,7 +89,7 @@ struct ToolsTabView: View {
                         Text(score >= 85 ? "防护优秀" : (score >= 60 ? "建议加固" : "存在风险"))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text(auditFeedback ?? "6 项实时安全体检 · 未达标项可直接点击引导修复")
+                        Text(auditFeedback ?? "\(coreCount) 项核心体检 · 点按钮即可快速修复")
                             .font(.system(size: 10))
                             .foregroundStyle(auditFeedback != nil ? palette.tunnel : palette.textSecondary)
                             .lineLimit(2)
@@ -155,7 +158,7 @@ struct ToolsTabView: View {
                                     Text(item.detail)
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textSecondary)
-                                        .lineLimit(needsAttention ? 3 : 1)
+                                        .lineLimit(needsAttention ? 4 : 2)
                                 }
 
                                 Spacer(minLength: 4)
@@ -163,23 +166,56 @@ struct ToolsTabView: View {
 
                             if needsAttention {
                                 if let guidance = item.guidance {
-                                    HStack(alignment: .top, spacing: 5) {
-                                        Image(systemName: "lightbulb.fill")
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(palette.warning)
-                                            .padding(.top, 1.5)
-                                        Text(guidance)
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(palette.textPrimary.opacity(0.88))
-                                            .fixedSize(horizontal: false, vertical: true)
+                                    let isLongGuidance = guidance.count > 44 || guidance.contains("\n")
+                                    let guidanceOpen = !isLongGuidance || expandedGuidanceIds.contains(item.id)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        if isLongGuidance {
+                                            Button {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    if expandedGuidanceIds.contains(item.id) {
+                                                        expandedGuidanceIds.remove(item.id)
+                                                    } else {
+                                                        expandedGuidanceIds.insert(item.id)
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "lightbulb.fill")
+                                                        .font(.system(size: 9))
+                                                        .foregroundStyle(palette.warning)
+                                                    Text(guidanceOpen ? "收起配置说明" : "查看配置说明")
+                                                        .font(.system(size: 9.5, weight: .medium))
+                                                        .foregroundStyle(palette.tunnel)
+                                                    Image(systemName: guidanceOpen ? "chevron.up" : "chevron.down")
+                                                        .font(.system(size: 8.5, weight: .semibold))
+                                                        .foregroundStyle(palette.tunnel)
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+
+                                        if guidanceOpen {
+                                            HStack(alignment: .top, spacing: 5) {
+                                                if !isLongGuidance {
+                                                    Image(systemName: "lightbulb.fill")
+                                                        .font(.system(size: 9.5))
+                                                        .foregroundStyle(palette.warning)
+                                                        .padding(.top, 1.5)
+                                                }
+                                                Text(guidance)
+                                                    .font(.system(size: 9.5))
+                                                    .foregroundStyle(palette.textPrimary.opacity(0.88))
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(
+                                                (palette.isDark ? Color.white : Color.black).opacity(0.05),
+                                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            )
+                                        }
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(
-                                        (palette.isDark ? Color.white : Color.black).opacity(0.05),
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    )
                                 }
 
                                 if item.fixTitle != nil || item.secondaryTitle != nil {
@@ -235,14 +271,14 @@ struct ToolsTabView: View {
     private func performAuditAction(_ action: HealthFixAction) {
         switch action {
         case .openProxySettings:
-            auditFeedback = "已跳转至「设置 → 代理出口」"
-            onOpenSettings(.proxy)
+            auditFeedback = "已跳转至「设置 → 防护与出口」"
+            onOpenSettings(.protectionAndProxy)
         case .openAppsSettings:
             auditFeedback = "已跳转至「设置 → 监控应用」，可点击应用地球图标调整围栏"
             onOpenSettings(.apps)
         case .openKillSwitchSettings:
-            auditFeedback = "已跳转至「设置 → 断网保护」"
-            onOpenSettings(.killSwitch)
+            auditFeedback = "已跳转至「设置 → 防护与出口」"
+            onOpenSettings(.protectionAndProxy)
         case .jumpToLeakSessions:
             onJumpToLeakSessions()
         case .jumpToRules:
@@ -301,10 +337,15 @@ struct ToolsTabView: View {
                     HStack(spacing: 5) {
                         ForEach(RuleClientFormat.allCases) { fmt in
                             let active = ruleFormat == fmt
-                            Button(fmt.rawValue) {
+                            Button {
                                 ruleFormat = fmt
                                 ruleFeedback = nil
                                 lastExportedURL = nil
+                            } label: {
+                                HStack(spacing: 4.5) {
+                                    ProxyClientIconView(format: fmt, size: 14)
+                                    Text(fmt.rawValue)
+                                }
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 10.5, weight: active ? .semibold : .regular))
@@ -456,7 +497,7 @@ struct ToolsTabView: View {
                 .frame(height: (showApplyGuide || splitPoliciesByService || showStaticIpGen) ? 140 : 210)
                 .liquidGlassCard(cornerRadius: 10)
 
-                DisclosureGroup("已有住宅 IP 转 Clash 配置（SOCKS5 / HTTP + 链式代理）", isExpanded: $showStaticIpGen) {
+                DisclosureGroup("已有住宅 IP 生成节点配置（默认直连，可选中转）", isExpanded: $showStaticIpGen) {
                     VStack(alignment: .leading, spacing: 6) {
                         TextField("快捷粘贴 IP:端口:账号:密码 或 socks5://user:pass@ip:port", text: $sipQuick)
                             .textFieldStyle(.roundedBorder)
@@ -474,7 +515,8 @@ struct ToolsTabView: View {
                                 Text("HTTP").tag("http")
                             }
                             .pickerStyle(.segmented)
-                            .frame(width: 112)
+                            .labelsHidden()
+                            .fixedSize()
                         }
 
                         HStack(spacing: 5) {
@@ -484,10 +526,7 @@ struct ToolsTabView: View {
                             TextField("端口", text: $sipPort)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10, design: .monospaced))
-                                .frame(width: 60)
-                            TextField("中转策略组 (dialer-proxy)", text: $sipDialer)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10))
+                                .frame(width: 68)
                         }
 
                         HStack(spacing: 5) {
@@ -499,7 +538,22 @@ struct ToolsTabView: View {
                                 .font(.system(size: 10, design: .monospaced))
                         }
 
-                        Text(staticIpYAML)
+                        if ruleFormat == .clash || ruleFormat == .surge {
+                            HStack(spacing: 6) {
+                                Toggle("需要前置中转（链式代理）", isOn: $sipUseRelay)
+                                    .toggleStyle(.checkbox)
+                                    .controlSize(.mini)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.textSecondary)
+                                if sipUseRelay {
+                                    TextField(ruleFormat == .clash ? "中转策略组 (dialer-proxy)" : "前置节点 (underlying-proxy)", text: $sipDialer)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 10))
+                                }
+                            }
+                        }
+
+                        Text(staticIpSnippet)
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .textSelection(.enabled)
@@ -508,10 +562,10 @@ struct ToolsTabView: View {
                             .background(palette.pillBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                         HStack(spacing: 6) {
-                            Button("复制节点 YAML") {
+                            Button(ruleFormat == .clash ? "复制节点 YAML" : (ruleFormat == .surge ? "复制节点配置" : "复制节点链接")) {
                                 NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(staticIpYAML, forType: .string)
-                                ruleFeedback = "已复制静态住宅 IP Clash 节点配置"
+                                NSPasteboard.general.setString(staticIpSnippet, forType: .string)
+                                ruleFeedback = "已复制静态住宅 IP \(ruleFormat.rawValue) 节点配置"
                             }
                             .controlSize(.mini)
 
@@ -691,7 +745,7 @@ struct ToolsTabView: View {
                         .disabled(engine.isRunningDryRun)
 
                         Button("保护设置") {
-                            onOpenSettings(.killSwitch)
+                            onOpenSettings(.protectionAndProxy)
                         }
                         .controlSize(.small)
                     }
@@ -758,7 +812,7 @@ struct ToolsTabView: View {
         }
     }
 
-    private var staticIpYAML: String {
+    private var staticIpSnippet: String {
         let name = sipName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "静态住宅IP" : sipName.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = sipHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "你的住宅IP" : sipHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let port = sipPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1080" : sipPort.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -766,18 +820,35 @@ struct ToolsTabView: View {
         let pass = sipPass.trimmingCharacters(in: .whitespacesAndNewlines)
         let dialer = sipDialer.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var lines = [
-            "proxies:",
-            "  - name: \"\(name)\"",
-            "    type: \(sipProto)",
-            "    server: \(host)",
-            "    port: \(port)"
-        ]
-        if !user.isEmpty { lines.append("    username: \"\(user)\"") }
-        if !pass.isEmpty { lines.append("    password: \"\(pass)\"") }
-        if sipProto == "socks5" { lines.append("    udp: true") }
-        if !dialer.isEmpty { lines.append("    dialer-proxy: \"\(dialer)\"") }
-        return lines.joined(separator: "\n")
+        switch ruleFormat {
+        case .clash:
+            var lines = [
+                "proxies:",
+                "  - name: \"\(name)\"",
+                "    type: \(sipProto)",
+                "    server: \(host)",
+                "    port: \(port)"
+            ]
+            if !user.isEmpty { lines.append("    username: \"\(user)\"") }
+            if !pass.isEmpty { lines.append("    password: \"\(pass)\"") }
+            if sipProto == "socks5" { lines.append("    udp: true") }
+            if sipUseRelay && !dialer.isEmpty { lines.append("    dialer-proxy: \"\(dialer)\"") }
+            return lines.joined(separator: "\n")
+        case .surge:
+            var parts = [
+                "\(name) = \(sipProto)",
+                host,
+                port
+            ]
+            if !user.isEmpty { parts.append("username=\(user)") }
+            if !pass.isEmpty { parts.append("password=\(pass)") }
+            if sipUseRelay && !dialer.isEmpty { parts.append("underlying-proxy=\(dialer)") }
+            return "[Proxy]\n" + parts.joined(separator: ", ")
+        default:
+            let auth = (!user.isEmpty || !pass.isEmpty) ? "\(user):\(pass)@" : ""
+            let remarks = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+            return "\(sipProto)://\(auth)\(host):\(port)#\(remarks)"
+        }
     }
 
     private func parseStaticIpQuick(_ raw: String) {

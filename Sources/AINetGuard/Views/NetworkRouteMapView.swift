@@ -164,7 +164,7 @@ struct NetworkRouteMapView: View {
                                         .font(.system(size: 10.5, weight: (isHighlighted || inTopology) ? .semibold : .medium))
                                         .lineLimit(1)
                                     if item.config.isPriority {
-                                        Image(systemName: "star.fill")
+                                        Image(systemName: "pin.fill")
                                             .font(.system(size: 7.5))
                                             .foregroundStyle(palette.warning)
                                     }
@@ -549,7 +549,7 @@ struct NetworkRouteMapView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.80)
                     if snap.config.isPriority {
-                        Image(systemName: "star.fill")
+                        Image(systemName: "pin.fill")
                             .font(.system(size: 7))
                             .foregroundStyle(palette.warning)
                     }

@@ -140,6 +140,7 @@ struct UpdateChangelogSheet: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
     @ObservedObject private var updater = UpdateManager.shared
+    @ObservedObject private var starStore = StarPromptStore.shared
 
     let activeProxyHost: String?
     let activeProxyPort: Int?
@@ -283,6 +284,27 @@ struct UpdateChangelogSheet: View {
                 .buttonStyle(.plain)
                 .help("在浏览器中打开 GitHub Release 页面")
 
+                Button {
+                    starStore.markStarredAndOpenRepo()
+                } label: {
+                    HStack(spacing: 4) {
+                        if starStore.isStarring {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: starStore.isStarred ? "star.fill" : "star")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(palette.warning)
+                        }
+                        Text(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "感谢 Star" : "点个 Star"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(starStore.isStarring || starStore.isStarred)
+                .help(starStore.isStarred ? "已点亮 Star，感谢支持" : "通过本机 GitHub CLI 自动点亮或打开 GitHub 仓库")
+
                 Spacer()
 
                 Button(hasUpdate ? "稍后" : "关闭") {
@@ -312,6 +334,20 @@ struct UpdateChangelogSheet: View {
             }
             .padding(10)
             .background(palette.tunnel.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        case .readyToInstall(let rel):
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.safe)
+                Text("新版本 \(rel.tagName) 已在后台下载并完成 SHA-256 校验，点击「立即重启更新」即可生效（或退出应用时自动替换）。")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.safe.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
         case .installing:
             HStack(spacing: 7) {
@@ -357,6 +393,13 @@ struct UpdateChangelogSheet: View {
             Button("下载中 \(Int((progress * 100).rounded()))%") {}
                 .buttonStyle(.borderedProminent)
                 .disabled(true)
+
+        case .readyToInstall:
+            Button("立即重启更新") {
+                updater.installStagedAndRelaunch()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(palette.safe)
 
         case .installing:
             Button("正在安装…") {}

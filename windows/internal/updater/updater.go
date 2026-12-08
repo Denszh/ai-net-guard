@@ -447,6 +447,12 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.15": {
+		{Category: "新功能", Text: "新增 Windows 一键终端安装脚本，支持自动下载校验并配置桌面图标与命令行。", Version: "1.3.15"},
+		{Category: "改进", Text: "优化 DNS 防泄露双路径检测与分流建议，避免影响国内网站与企业内网；住宅 IP 节点生成器默认直连，按需勾选前置中转并自动适配客户端格式。", Version: "1.3.15"},
+		{Category: "改进", Text: "优化标签页布局并加入一键点亮 GitHub Star 与问题反馈入口，反馈类型精简为「Bug 反馈 / 功能建议」。", Version: "1.3.15"},
+		{Category: "修复", Text: "修复未监控 Claude 时安全体检评分无法达到 100 分的问题，以及调整监控应用瞬间残留旧采样引发的直连误报。", Version: "1.3.15"},
+	},
 	"1.3.14": {
 		{Category: "新功能", Text: "安全体检新增「DNS 防泄露」环境建议，检测国内 DNS 解析出口并提供一键整改指引（不扣核心评分）。", Version: "1.3.14"},
 		{Category: "新功能", Text: "安全体检新增「时区一致性」环境建议，按 UTC 偏移比对本地与出口地区时区并提供快捷设置入口。", Version: "1.3.14"},

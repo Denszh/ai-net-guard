@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
@@ -1175,6 +1177,18 @@ func SafeLaunchAppWithScheme(exePath, scheme, proxyHost string, proxyPort int) e
 
 func OpenBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+func StarGitHubRepo(owner, repo string) bool {
+	ghPath, err := exec.LookPath("gh")
+	if err != nil || strings.TrimSpace(ghPath) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ghPath, "api", "-X", "PUT", fmt.Sprintf("/user/starred/%s/%s", owner, repo))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run() == nil
 }
 
 // OpenAppWindowOrBrowser 当 WebView2 不可用时，优先用 Edge/Chrome --app 模式打开无地址栏窗口，否则回退默认浏览器。

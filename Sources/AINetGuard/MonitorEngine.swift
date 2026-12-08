@@ -65,6 +65,8 @@ final class MonitorEngine: ObservableObject {
     private var slowTask: Task<Void, Never>?
     private var spinTask: Task<Void, Never>?
     private var guardNodeWatchTask: Task<Void, Never>?
+    private var settingsGeneration: UInt64 = 0
+    private var pendingExitProbeAfterCurrent: Bool = false
 
     init(startLoops: Bool = true) {
         self.settings = ConfigStore.load()
@@ -204,6 +206,7 @@ final class MonitorEngine: ObservableObject {
             old.autoResumeOnProxyRestore == newSettings.autoResumeOnProxyRestore &&
             old.killSwitchOnExitIPDrift == newSettings.killSwitchOnExitIPDrift &&
             old.autoCheckUpdates == newSettings.autoCheckUpdates &&
+            old.autoDownloadUpdates == newSettings.autoDownloadUpdates &&
             old.receiveBetaUpdates == newSettings.receiveBetaUpdates &&
             old.guardProxyEnabled == newSettings.guardProxyEnabled &&
             old.guardProxyPort == newSettings.guardProxyPort &&
@@ -227,6 +230,41 @@ final class MonitorEngine: ObservableObject {
             || newSettings.monitoredApps != old.monitoredApps
         let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
 
+        if !onlyVisualChange || newSettings.monitoredApps != old.monitoredApps {
+            settingsGeneration &+= 1
+        }
+
+        let enabledAppIds = Set(newSettings.monitoredApps.filter(\.enabled).map(\.id))
+        snapshots.removeAll { !enabledAppIds.contains($0.id) }
+        exitProbesByApp = exitProbesByApp.filter { enabledAppIds.contains($0.key) }
+        for disabledId in Array(frozenApps.keys) where !enabledAppIds.contains(disabledId) {
+            resumeFrozenApp(appId: disabledId)
+        }
+
+        if newSettings.expectedExitIP != old.expectedExitIP || newSettings.expectedExitCountry != old.expectedExitCountry,
+           let existingProbe = claudeProbe {
+            let expIP = newSettings.expectedExitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expCountry = newSettings.expectedExitCountry.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let updatedMatch: Bool?
+            if expIP.isEmpty && expCountry.isEmpty {
+                updatedMatch = nil
+            } else {
+                let ipMatch = expIP.isEmpty || existingProbe.ip == expIP
+                let countryMatch = expCountry.isEmpty || existingProbe.country?.uppercased() == expCountry
+                updatedMatch = ipMatch && countryMatch
+            }
+            claudeProbe = ExitProbeResult(
+                targetName: existingProbe.targetName,
+                ip: existingProbe.ip,
+                country: existingProbe.country,
+                colo: existingProbe.colo,
+                latencyMs: existingProbe.latencyMs,
+                error: existingProbe.error,
+                checkedAt: existingProbe.checkedAt,
+                matchesExpected: updatedMatch
+            )
+        }
+
         settings = newSettings
         ConfigStore.save(newSettings)
         lastKnownConfigModDate = ConfigStore.configModificationDate()
@@ -238,6 +276,19 @@ final class MonitorEngine: ObservableObject {
 
         if newSettings.autoCheckUpdates != old.autoCheckUpdates {
             UpdateManager.shared.rescheduleBackgroundChecks(engine: self)
+        }
+
+        if newSettings.autoDownloadUpdates && !old.autoDownloadUpdates,
+           let pending = UpdateManager.shared.availableUpdate {
+            let pHost = tunnelHealth.proxyPortOpen ? tunnelHealth.detectedProxyHost : nil
+            let pPort = tunnelHealth.proxyPortOpen ? tunnelHealth.detectedProxyPort : nil
+            Task {
+                await UpdateManager.shared.stageUpdateSilently(
+                    release: pending,
+                    proxyHost: pHost,
+                    proxyPort: pPort
+                )
+            }
         }
 
         if onlyVisualChange {
@@ -272,6 +323,7 @@ final class MonitorEngine: ObservableObject {
         }
 
         let currentSettings = settings
+        let sampleGen = settingsGeneration
         let sampleTime = Date()
 
         let collected = await Task.detached(priority: .utility) { () -> (
@@ -313,6 +365,9 @@ final class MonitorEngine: ObservableObject {
         }.value
 
         let (health, pidToAppId, _, connectionsByApp, nettopBytes, customPortStatus) = collected
+        if sampleGen != settingsGeneration {
+            return
+        }
 
         let hasChannel = health.proxyPortOpen || health.shadowrocketTunnelUp
         let proxyTransitionedUp = !wasProxyOpen && hasChannel
@@ -1012,9 +1067,20 @@ final class MonitorEngine: ObservableObject {
     }
 
     func runExitProbes() async {
-        guard !isProbing else { return }
+        if isProbing {
+            pendingExitProbeAfterCurrent = true
+            return
+        }
         isProbing = true
-        defer { isProbing = false }
+        defer {
+            isProbing = false
+            if pendingExitProbeAfterCurrent {
+                pendingExitProbeAfterCurrent = false
+                Task { @MainActor [weak self] in
+                    await self?.runExitProbes()
+                }
+            }
+        }
 
         let s = settings
         let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp

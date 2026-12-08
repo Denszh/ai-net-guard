@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -174,6 +175,9 @@ func TestRunAuditAdvisoryDoesNotReduceScore(t *testing.T) {
 			if !it.IsAdvisory || it.MaxPoints != 0 || it.Passed {
 				t.Fatalf("expected dns_leak advisory failure item, got %+v", it)
 			}
+			if !strings.Contains(it.Guidance, "no-resolve") || !strings.Contains(it.Guidance, "内网") {
+				t.Fatalf("expected two-track guidance mentioning no-resolve and 内网, got %q", it.Guidance)
+			}
 		case "timezone_match":
 			foundTZ = true
 			if !it.IsAdvisory || it.MaxPoints != 0 || it.Passed {
@@ -183,5 +187,74 @@ func TestRunAuditAdvisoryDoesNotReduceScore(t *testing.T) {
 	}
 	if !foundDNS || !foundTZ {
 		t.Fatalf("missing dns_leak (%v) or timezone_match (%v)", foundDNS, foundTZ)
+	}
+
+	splitReport := RunAuditWithExtras(settings, health, nil, twProbe, webrtc, AuditExtras{
+		Firewall: &platform.FirewallInfo{Enabled: true, Detail: "mock firewall enabled"},
+		DNSLeak: &models.DNSLeakProbeResult{
+			Status:    models.DNSLeakSplitRouting,
+			Detail:    "代理通道 DNS 正常，直连走国内 DNS",
+			CheckedAt: time.Now(),
+		},
+		ExitQuality:   twQuality,
+		LocalTZName:   "CST",
+		LocalTZOffset: &twOffset,
+	})
+	if splitReport.Score != 100 {
+		t.Fatalf("expected splitRouting audit score 100, got %d", splitReport.Score)
+	}
+	for _, it := range splitReport.Items {
+		if it.ID == "dns_leak" && !it.Passed {
+			t.Fatalf("expected dns_leak to pass under splitRouting, got %+v", it)
+		}
+	}
+}
+
+func TestRunAuditNonClaudeNormalization(t *testing.T) {
+	settings := config.DefaultSettings()
+	for i := range settings.MonitoredApps {
+		if strings.EqualFold(settings.MonitoredApps[i].ID, "claude") {
+			settings.MonitoredApps[i].Enabled = false
+		}
+	}
+	settings.ExpectedExitIP = "203.0.113.10"
+	settings.ExpectedExitCountry = "JP"
+
+	health := models.TunnelHealth{
+		DetectedProxyHost:    "127.0.0.1",
+		DetectedProxyPort:    7897,
+		DetectedProxySource:  "系统代理 · Clash Verge",
+		ProxyPortOpen:        true,
+		ShadowrocketTunnelUp: true,
+		ShadowrocketIface:    "Clash",
+		ClaudeSettingsBound:  false,
+	}
+	matched := true
+	probe := &models.ExitProbeResult{
+		TargetName:      "Exit",
+		IP:              "203.0.113.10",
+		Country:         "JP",
+		MatchesExpected: &matched,
+	}
+	webrtc := &models.WebRTCProbeResult{
+		Status: models.WebRTCSafeBlocked,
+		Detail: "公网 UDP STUN 已阻断，无 WebRTC 泄漏",
+	}
+
+	report := RunAuditWithFirewall(settings, health, nil, probe, webrtc, &platform.FirewallInfo{Enabled: true, Detail: "mock firewall enabled"})
+	if report.Score != 100 {
+		t.Fatalf("expected normalized 100 score when Claude is disabled, got %d (items=%+v)", report.Score, report.Items)
+	}
+	coreMax := 0
+	for _, it := range report.Items {
+		if it.ID == "cli_bound" {
+			t.Fatalf("expected cli_bound to be omitted when Claude is disabled, got %+v", it)
+		}
+		if !it.IsAdvisory {
+			coreMax += it.MaxPoints
+		}
+	}
+	if coreMax != 100 {
+		t.Fatalf("expected non-advisory max points sum to 100, got %d", coreMax)
 	}
 }

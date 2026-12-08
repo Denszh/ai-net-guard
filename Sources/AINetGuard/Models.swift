@@ -372,6 +372,15 @@ struct MonitoredAppConfig: Codable, Identifiable, Equatable, Hashable {
     }
 }
 
+enum OnboardingExitIPChoice: String, Codable, Equatable {
+    case unset
+    case manualISP
+    case lockedCurrent
+    case skippedNoSensitiveAI
+    case skippedClaudeNotRegistered
+    case skippedLater
+}
+
 struct AppSettings: Codable, Equatable {
     var autoDetectProxy: Bool
     var proxyHost: String
@@ -391,13 +400,29 @@ struct AppSettings: Codable, Equatable {
     var settingsLayout: SettingsLayoutStyle
     var glassTint: Double
     var autoCheckUpdates: Bool
+    var autoDownloadUpdates: Bool
     var receiveBetaUpdates: Bool
     var guardProxyEnabled: Bool
     var guardProxyPort: Int
     var guardProxyCacheTTLSeconds: Double
     var guardProxyStrictNoCache: Bool
     var guardProxyFailClosedOnQuit: Bool
+    var onboardingCompleted: Bool
+    var onboardingExitIPChoice: OnboardingExitIPChoice
+    var preferredProxyNodeName: String
     var monitoredApps: [MonitoredAppConfig]
+
+    var hasClaudeEnabled: Bool {
+        monitoredApps.isEmpty || monitoredApps.contains { $0.id == "claude" && $0.enabled }
+    }
+
+    var isExistingConfiguredUser: Bool {
+        onboardingCompleted
+            || !expectedExitIP.isEmpty
+            || !expectedExitCountry.isEmpty
+            || killSwitchEnabled
+            || guardProxyEnabled
+    }
 
     enum CodingKeys: String, CodingKey {
         case autoDetectProxy, proxyHost, proxyPort
@@ -405,8 +430,9 @@ struct AppSettings: Codable, Equatable {
         case expectedClaudeIP, expectedClaudeCountry
         case refreshIntervalSeconds, enableLeakNotifications, showSpeedInMenuBar, menuBarDisplayMode
         case killSwitchEnabled, killSwitchAction, autoResumeOnProxyRestore, killSwitchOnExitIPDrift, exitProbeIntervalSeconds
-        case themeMode, settingsLayout, glassTint, autoCheckUpdates, receiveBetaUpdates
+        case themeMode, settingsLayout, glassTint, autoCheckUpdates, autoDownloadUpdates, receiveBetaUpdates
         case guardProxyEnabled, guardProxyPort, guardProxyCacheTTLSeconds, guardProxyStrictNoCache, guardProxyFailClosedOnQuit
+        case onboardingCompleted, onboardingExitIPChoice, preferredProxyNodeName
         case monitoredApps
     }
 
@@ -429,12 +455,16 @@ struct AppSettings: Codable, Equatable {
         settingsLayout: SettingsLayoutStyle = .sidebar,
         glassTint: Double = 0.45,
         autoCheckUpdates: Bool = true,
+        autoDownloadUpdates: Bool = true,
         receiveBetaUpdates: Bool = false,
         guardProxyEnabled: Bool = false,
         guardProxyPort: Int = 18999,
         guardProxyCacheTTLSeconds: Double = 3.0,
         guardProxyStrictNoCache: Bool = false,
         guardProxyFailClosedOnQuit: Bool = true,
+        onboardingCompleted: Bool = false,
+        onboardingExitIPChoice: OnboardingExitIPChoice = .unset,
+        preferredProxyNodeName: String = "",
         monitoredApps: [MonitoredAppConfig] = []
     ) {
         self.autoDetectProxy = autoDetectProxy
@@ -455,12 +485,16 @@ struct AppSettings: Codable, Equatable {
         self.settingsLayout = settingsLayout
         self.glassTint = glassTint
         self.autoCheckUpdates = autoCheckUpdates
+        self.autoDownloadUpdates = autoDownloadUpdates
         self.receiveBetaUpdates = receiveBetaUpdates
         self.guardProxyEnabled = guardProxyEnabled
         self.guardProxyPort = guardProxyPort
         self.guardProxyCacheTTLSeconds = guardProxyCacheTTLSeconds
         self.guardProxyStrictNoCache = guardProxyStrictNoCache
         self.guardProxyFailClosedOnQuit = guardProxyFailClosedOnQuit
+        self.onboardingCompleted = onboardingCompleted
+        self.onboardingExitIPChoice = onboardingExitIPChoice
+        self.preferredProxyNodeName = preferredProxyNodeName
         self.monitoredApps = monitoredApps
     }
 
@@ -488,6 +522,7 @@ struct AppSettings: Codable, Equatable {
         settingsLayout = try c.decodeIfPresent(SettingsLayoutStyle.self, forKey: .settingsLayout) ?? .sidebar
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? 0.45
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        autoDownloadUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoDownloadUpdates) ?? true
         receiveBetaUpdates = try c.decodeIfPresent(Bool.self, forKey: .receiveBetaUpdates) ?? false
         let rawPort = try c.decodeIfPresent(Int.self, forKey: .guardProxyPort) ?? 18999
         guardProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .guardProxyEnabled) ?? false
@@ -496,6 +531,9 @@ struct AppSettings: Codable, Equatable {
         guardProxyCacheTTLSeconds = rawTTL > 0 ? min(30.0, max(0.5, rawTTL)) : 3.0
         guardProxyStrictNoCache = try c.decodeIfPresent(Bool.self, forKey: .guardProxyStrictNoCache) ?? false
         guardProxyFailClosedOnQuit = try c.decodeIfPresent(Bool.self, forKey: .guardProxyFailClosedOnQuit) ?? true
+        onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
+        onboardingExitIPChoice = try c.decodeIfPresent(OnboardingExitIPChoice.self, forKey: .onboardingExitIPChoice) ?? .unset
+        preferredProxyNodeName = try c.decodeIfPresent(String.self, forKey: .preferredProxyNodeName) ?? ""
         monitoredApps = try c.decodeIfPresent([MonitoredAppConfig].self, forKey: .monitoredApps) ?? []
     }
 
@@ -519,12 +557,16 @@ struct AppSettings: Codable, Equatable {
         try c.encode(settingsLayout, forKey: .settingsLayout)
         try c.encode(glassTint, forKey: .glassTint)
         try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(autoDownloadUpdates, forKey: .autoDownloadUpdates)
         try c.encode(receiveBetaUpdates, forKey: .receiveBetaUpdates)
         try c.encode(guardProxyEnabled, forKey: .guardProxyEnabled)
         try c.encode(guardProxyPort, forKey: .guardProxyPort)
         try c.encode(guardProxyCacheTTLSeconds, forKey: .guardProxyCacheTTLSeconds)
         try c.encode(guardProxyStrictNoCache, forKey: .guardProxyStrictNoCache)
         try c.encode(guardProxyFailClosedOnQuit, forKey: .guardProxyFailClosedOnQuit)
+        try c.encode(onboardingCompleted, forKey: .onboardingCompleted)
+        try c.encode(onboardingExitIPChoice, forKey: .onboardingExitIPChoice)
+        try c.encode(preferredProxyNodeName, forKey: .preferredProxyNodeName)
         try c.encode(monitoredApps, forKey: .monitoredApps)
     }
 }
@@ -662,6 +704,7 @@ struct WebRTCProbeResult: Equatable {
 
 enum DNSLeakProbeStatus: String, Codable, Equatable {
     case safe
+    case splitRouting
     case leaked
     case unknown
 }
@@ -672,8 +715,41 @@ struct DNSLeakProbeResult: Equatable {
     let resolverGeo: String?
     let ednsIP: String?
     let ednsGeo: String?
+    let proxyResolverIP: String?
+    let proxyResolverGeo: String?
+    let directResolverIP: String?
+    let directResolverGeo: String?
+    let probeScope: String?
     let detail: String
     let checkedAt: Date
+
+    init(
+        status: DNSLeakProbeStatus,
+        resolverIP: String?,
+        resolverGeo: String?,
+        ednsIP: String?,
+        ednsGeo: String?,
+        proxyResolverIP: String? = nil,
+        proxyResolverGeo: String? = nil,
+        directResolverIP: String? = nil,
+        directResolverGeo: String? = nil,
+        probeScope: String? = nil,
+        detail: String,
+        checkedAt: Date
+    ) {
+        self.status = status
+        self.resolverIP = resolverIP
+        self.resolverGeo = resolverGeo
+        self.ednsIP = ednsIP
+        self.ednsGeo = ednsGeo
+        self.proxyResolverIP = proxyResolverIP
+        self.proxyResolverGeo = proxyResolverGeo
+        self.directResolverIP = directResolverIP
+        self.directResolverGeo = directResolverGeo
+        self.probeScope = probeScope
+        self.detail = detail
+        self.checkedAt = checkedAt
+    }
 }
 
 struct NetworkSessionRecord: Identifiable, Hashable {

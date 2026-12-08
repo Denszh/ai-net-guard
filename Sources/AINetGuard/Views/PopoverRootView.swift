@@ -3,9 +3,9 @@ import SwiftUI
 
 enum PopoverTab: String, CaseIterable, Identifiable {
     case overview = "看板"
+    case tools = "工具"
     case stats = "统计"
     case connections = "会话"
-    case tools = "工具"
     case alerts = "告警"
 
     var id: String { rawValue }
@@ -15,6 +15,7 @@ struct PopoverRootView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject private var updater = UpdateManager.shared
+    @ObservedObject private var starStore = StarPromptStore.shared
     @Namespace private var tabThumbNamespace
     @State private var selectedTab: PopoverTab = .overview
     @State private var filterAppId: String? = nil
@@ -75,6 +76,7 @@ struct PopoverRootView: View {
         .frame(width: GlassPanelStyle.width, height: GlassPanelStyle.height)
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
+        .environment(\.glassTint, engine.settings.glassTint)
         .preferredColorScheme(engine.settings.themeMode.preferredScheme)
         .sheet(isPresented: $showUpdateSheet) {
             UpdateChangelogSheet(
@@ -85,11 +87,13 @@ struct PopoverRootView: View {
             )
             .environmentObject(engine)
             .environment(\.appPalette, palette)
+            .environment(\.glassTint, engine.settings.glassTint)
         }
         .sheet(isPresented: $showFeedbackSheet) {
             IssueFeedbackSheet(onDismiss: { showFeedbackSheet = false })
                 .environmentObject(engine)
                 .environment(\.appPalette, palette)
+                .environment(\.glassTint, engine.settings.glassTint)
         }
     }
 
@@ -143,15 +147,6 @@ struct PopoverRootView: View {
             }
 
             Button {
-                NSWorkspace.shared.open(UpdateManager.repoURL)
-            } label: {
-                GitHubIconView(size: 12.5)
-                    .foregroundStyle(palette.textSecondary)
-            }
-            .buttonStyle(.borderless)
-            .help("打开 GitHub 开源仓库")
-
-            Button {
                 showHelpGlossary.toggle()
             } label: {
                 Image(systemName: "questionmark.circle")
@@ -164,7 +159,7 @@ struct PopoverRootView: View {
                 HelpGlossaryPopoverView(
                     onReopenOnboarding: {
                         showHelpGlossary = false
-                        selectedTab = .overview
+                        OnboardingWindowController.shared.showFromPopover(engine: engine, initialStep: .scan)
                     },
                     onOpenAbout: {
                         showHelpGlossary = false
@@ -187,29 +182,6 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.borderless)
             .help("打开独立大看板窗口")
-
-            Button {
-                engine.isPanelPinned.toggle()
-            } label: {
-                Image(systemName: engine.isPanelPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(engine.isPanelPinned ? palette.tunnel : palette.textSecondary)
-            }
-            .buttonStyle(.borderless)
-            .help(engine.isPanelPinned ? "取消固定（恢复点外部自动关闭）" : "钉住浮窗（截图或对照设置时不自动隐藏）")
-
-            Button {
-                Task {
-                    await engine.refreshSample()
-                    await engine.runSlowDiagnostics()
-                }
-            } label: {
-                Image(systemName: engine.isProbing ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-            }
-            .buttonStyle(.borderless)
-            .help("刷新状态与出口（上次更新 \(Self.timeFormatter.string(from: engine.lastUpdated))）")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -264,34 +236,68 @@ struct PopoverRootView: View {
         engine.tunnelHealth.proxyPortOpen ? engine.tunnelHealth.detectedProxyPort : nil
     }
 
-    private var footerTunnelsHelpText: String {
-        let tunnelDesc = engine.tunnelHealth.activeTunnels
-            .map { "\($0.label):\($0.interface)" }
-            .joined(separator: ", ")
-        let timeStr = Self.timeFormatter.string(from: engine.lastUpdated)
-        if tunnelDesc.isEmpty {
-            return "代理:\(engine.tunnelHealth.detectedProxyPort) · 上次刷新 \(timeStr)"
-        }
-        return "代理:\(engine.tunnelHealth.detectedProxyPort) · 隧道: \(tunnelDesc) · 上次刷新 \(timeStr)"
-    }
-
     private var footerBar: some View {
         HStack(spacing: 6) {
             HStack(spacing: 5) {
-                TunnelPill(
-                    label: "代理:\(engine.tunnelHealth.detectedProxyPort)",
-                    active: engine.tunnelHealth.proxyPortOpen,
-                    iconPath: engine.tunnelHealth.detectedProxyAppPath,
-                    appNameHint: engine.tunnelHealth.detectedProxyAppName
-                )
+                Button {
+                    NSWorkspace.shared.open(UpdateManager.repoURL)
+                } label: {
+                    GitHubIconView(size: 12)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 28, height: 24)
+                        .background(footerNeutralButtonBackground)
+                        .overlay(footerNeutralButtonBorder)
+                }
+                .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
+                .help("打开 GitHub 开源仓库")
 
-                ForEach(engine.tunnelHealth.activeTunnels.prefix(1)) { tunnel in
-                    TunnelPill(label: "\(tunnel.label):\(tunnel.interface)", active: true)
-                        .fixedSize(horizontal: true, vertical: false)
+                Button {
+                    showFeedbackSheet = true
+                } label: {
+                    Image(systemName: "envelope")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 28, height: 24)
+                        .background(footerNeutralButtonBackground)
+                        .overlay(footerNeutralButtonBorder)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("反馈问题与建议")
+
+                if !starStore.isStarred || starStore.isStarring || starStore.justStarred {
+                    Button {
+                        starStore.markStarredAndOpenRepo()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if starStore.isStarring {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: starStore.isStarred ? "star.fill" : "star")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(palette.warning)
+                            }
+                            Text(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "已 Star" : "Star"))
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(footerNeutralButtonBackground)
+                        .overlay(footerNeutralButtonBorder)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(starStore.isStarring || starStore.isStarred)
+                    .help(starStore.isStarred ? "已点亮 Star，感谢支持" : "为 AI NetGuard 点亮 GitHub Star")
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
-            .help(footerTunnelsHelpText)
+            .animation(.easeOut(duration: 0.2), value: starStore.isStarred)
+            .animation(.easeOut(duration: 0.2), value: starStore.justStarred)
 
             Spacer(minLength: 6)
 
@@ -392,6 +398,50 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
+
+        case .readyToInstall(let release):
+            Button {
+                showUpdateSheet = true
+            } label: {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("重启更新 \(release.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.06, green: 0.72, blue: 0.51),
+                                    Color(red: 0.02, green: 0.59, blue: 0.41)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("v\(release.version) 已在后台下载校验完成 — 点击查看更新清单并重启升级")
+            .contextMenu {
+                Button("立即重启更新至 \(release.version)") {
+                    updater.installStagedAndRelaunch()
+                }
+                Button("打开关于与更新设置") {
+                    openSettingsWindow(section: .about)
+                }
+            }
 
         case .installing:
             Button {

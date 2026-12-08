@@ -12,9 +12,9 @@ enum TrafficChartMode: String, CaseIterable, Identifiable {
 struct OverviewTabView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
+    @ObservedObject private var starStore = StarPromptStore.shared
     let onJumpToConnections: (String) -> Void
     var onJumpToTools: () -> Void = {}
-    @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
     @AppStorage("guardProxyCardCollapsePref") private var guardProxyCollapsePref: String = "auto"
     @State private var expandedAppId: String? = nil
     @State private var selectedRouteAppId: String? = nil
@@ -58,11 +58,9 @@ struct OverviewTabView: View {
 
                 unifiedOverviewCard
 
-                guardProxyCard
+                OnboardingStatusStrip(engine: engine, fromPopover: true)
 
-                if shouldShowClaudeOnboarding {
-                    claudeOnboardingCard
-                }
+                guardProxyCard
 
                 if !engine.frozenApps.isEmpty {
                     frozenBanner
@@ -131,9 +129,16 @@ struct OverviewTabView: View {
                     .liquidGlassCard(cornerRadius: 12)
                 }
 
-                SecurityHealthStrip(engine: engine, compact: true, onJumpToTools: onJumpToTools)
+                if starStore.shouldShow(
+                    healthScore: engine.healthReport?.score ?? 0,
+                    hasLeak: engine.overallStatus == .leak
+                ) {
+                    StarPromptBannerCard(compact: true)
+                }
             }
             .padding(11)
+            .animation(.easeOut(duration: 0.2), value: starStore.justStarred)
+            .animation(.easeOut(duration: 0.2), value: starStore.isStarred)
         }
         .sheet(item: $quickRouteTarget) { target in
             AppRouteQuickSheet(appId: target.id)
@@ -183,150 +188,6 @@ struct OverviewTabView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6.5)
         .liquidGlassCard(accent: palette.danger, tint: palette.danger.opacity(0.12), cornerRadius: 10)
-    }
-
-    private var shouldShowClaudeOnboarding: Bool {
-        if engine.claudeSetupFeedback != nil {
-            return true
-        }
-        guard !dismissedClaudeOnboarding else { return false }
-        let h = engine.tunnelHealth
-        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
-        let claudeApp = engine.settings.monitoredApps.first(where: { $0.id == "claude" })
-        let claudeLocked = claudeApp?.freezeOnExitIPChange ?? false
-        return !engine.settings.killSwitchEnabled
-            || engine.settings.expectedExitIP.isEmpty
-            || (!h.claudeSettingsBound && !isPureTun)
-            || !claudeLocked
-    }
-
-    private var claudeOnboardingCard: some View {
-        let h = engine.tunnelHealth
-        let s = engine.settings
-        let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
-        let step1Done = (h.proxyPortOpen && (h.shadowrocketTunnelUp || h.aTrustTunnelUp || h.tailscaleTunnelUp)) || isPureTun
-        let claudeLocked = s.monitoredApps.first(where: { $0.id == "claude" })?.freezeOnExitIPChange ?? false
-        let step2Done = s.killSwitchEnabled && !s.expectedExitIP.isEmpty && (h.claudeSettingsBound || isPureTun) && claudeLocked
-        let score = engine.healthReport?.score ?? 0
-        let hasLeak = engine.snapshots.contains(where: \.hasDirectLeak) || engine.snapshots.contains(where: \.hasWebRTCLeak)
-        let step3Done = (engine.healthReport != nil) && score >= 85 && !hasLeak
-        let doneCount = [step1Done, step2Done, step3Done].filter { $0 }.count
-
-        return VStack(alignment: .leading, spacing: 6.5) {
-            HStack(spacing: 6) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.tunnel)
-                Text("新手 3 步防封向导")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                StatusBadge(text: "\(doneCount)/3 已就绪", color: doneCount == 3 ? palette.safe : palette.warning)
-                Spacer()
-                Button {
-                    engine.claudeSetupFeedback = nil
-                    dismissedClaudeOnboarding = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.textMuted)
-                }
-                .buttonStyle(.plain)
-                .help("收起向导卡片（可从右上角 ? 随时重开）")
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                onboardingStepRow(
-                    done: step1Done,
-                    title: "1. 代理与 TUN 隧道",
-                    detail: step1Done
-                        ? (isPureTun ? "纯 TUN 虚拟隧道（\(h.shadowrocketInterface ?? "utun")）已接管全网流量" : "\(h.detectedProxySource) + 虚拟隧道已就绪")
-                        : (h.proxyPortOpen ? "代理在线但未开 TUN，建议在客户端开启增强/TUN 模式" : "请先打开代理软件（支持本地端口或纯 TUN 虚拟网卡）")
-                )
-                onboardingStepRow(
-                    done: step2Done,
-                    title: "2. 锁定静态出口 & 防封",
-                    detail: step2Done
-                        ? (isPureTun ? "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 纯 TUN 断网锁" : "已锁定 \(s.expectedExitIP) (\(s.expectedExitCountry)) + 断网锁 + CLI")
-                        : "确认已切到目标节点后，点下方「一键配置 Claude 防封」"
-                )
-                HStack(spacing: 5) {
-                    Image(systemName: step3Done ? "checkmark.circle.fill" : "circle.dashed")
-                        .font(.system(size: 10))
-                        .foregroundStyle(step3Done ? palette.safe : palette.warning)
-                    Text("3. 体检 \(score)/100")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(step3Done ? "达标，可关闭窗口后台常驻" : "未达标可一键去修复")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if !step3Done {
-                        Button("查看修复") {
-                            onJumpToTools()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-                }
-            }
-
-            if let feedback = engine.claudeSetupFeedback {
-                Text(feedback)
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.tunnel)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    Task { await engine.runOneClickClaudeSetup() }
-                } label: {
-                    if engine.isRunningClaudeSetup {
-                        Text("正在检测 ISP 与配置…")
-                    } else {
-                        Label("一键配置 Claude 防封", systemImage: "bolt.shield.fill")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.tunnel)
-                .controlSize(.mini)
-                .disabled(engine.isRunningClaudeSetup)
-
-                Button {
-                    let prompt = AgentPromptBuilder.claudeOnboardingPrompt(
-                        health: engine.tunnelHealth,
-                        settings: engine.settings,
-                        probe: engine.claudeProbe
-                    )
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(prompt, forType: .string)
-                    engine.claudeSetupFeedback = "已复制 Claude 防封引导 Prompt，直接粘贴给你的 Agent（Claude / Cursor / Antigravity）即可自动完成检测与配置。"
-                } label: {
-                    Label("复制给 Agent 代配", systemImage: "sparkles")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .liquidGlassCard(accent: palette.tunnel, tint: palette.tunnel.opacity(0.08))
-    }
-
-    private func onboardingStepRow(done: Bool, title: String, detail: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 10))
-                .foregroundStyle(done ? palette.safe : palette.warning)
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
-            Text(detail)
-                .font(.system(size: 9.5))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
-        }
     }
 
     private var frozenBanner: some View {
@@ -482,17 +343,19 @@ struct OverviewTabView: View {
         let port = gp.listenPort > 0 ? gp.listenPort : s.guardProxyPort
         let up = gp.upstreamAddr.isEmpty ? "\(h.detectedProxyHost):\(h.detectedProxyPort)" : gp.upstreamAddr
         let isPureTun = !h.proxyPortOpen && h.shadowrocketTunnelUp
+        let hasError = !gp.lastError.isEmpty || gp.proxyLoopDetected
         let isCollapsed: Bool = {
             switch guardProxyCollapsePref {
-            case "collapsed": return true
+            case "collapsed": return !hasError
             case "expanded": return false
-            default:
-                return (gp.running && h.claudeBoundToGuardProxy && gp.lastError.isEmpty)
-                    || (!gp.running && isPureTun && gp.lastError.isEmpty)
+            default: return !hasError
             }
         }()
-        let shortUpstream: String = up.hasPrefix("127.0.0.1:") ? String(up.dropFirst("127.0.0.1".count)) : up
-        let compactRouteText = ":\(port) → \(shortUpstream)"
+        let compactBadgeText: String = {
+            if !gp.lastError.isEmpty { return "启动失败" }
+            if gp.running { return "守护中 :\(port)" }
+            return isPureTun ? "纯 TUN 无需" : "未开启"
+        }()
 
         return VStack(alignment: .leading, spacing: 6.5) {
             HStack(spacing: 6) {
@@ -511,38 +374,37 @@ struct OverviewTabView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(gp.running ? palette.safe : palette.textSecondary)
 
-                        Text("安全闸门代理")
+                        Text("安全闸门")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
 
                         StatusBadge(
-                            text: gp.running ? compactRouteText : (gp.lastError.isEmpty ? (isPureTun ? "纯 TUN 无需闸门" : "未开启") : "启动失败"),
+                            text: compactBadgeText,
                             color: gp.running ? palette.safe : (gp.lastError.isEmpty ? palette.textMuted : palette.danger)
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .help(gp.running ? "本地安全闸门监听 127.0.0.1:\(port) → 上游 \(up)" : gp.lastError)
+                        .help(gp.running ? "本地安全闸门 127.0.0.1:\(port) → \(up)" : gp.lastError)
 
-                        StatusBadge(
-                            text: h.claudeBoundToGuardProxy ? "Claude 已接入" : (h.claudeSettingsBound ? "未接入闸门" : "未绑定"),
-                            color: h.claudeBoundToGuardProxy ? palette.safe : (h.claudeSettingsBound ? palette.warning : palette.textMuted)
-                        )
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        if s.hasClaudeEnabled && h.claudeBoundToGuardProxy {
+                            StatusBadge(text: "Claude 已接入", color: palette.safe)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
 
                         Spacer(minLength: 4)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isCollapsed ? "展开安全闸门详情与测试" : "收起安全闸门详情")
+                .help(isCollapsed ? "展开详情" : "收起详情")
 
                 Toggle("", isOn: Binding(
                     get: { engine.settings.guardProxyEnabled },
                     set: { val in
-                        if val && !h.claudeBoundToGuardProxy {
+                        if val && s.hasClaudeEnabled && !h.claudeBoundToGuardProxy {
                             guardProxyCollapsePref = "expanded"
                         }
                         engine.setGuardProxyEnabled(val)
@@ -562,12 +424,14 @@ struct OverviewTabView: View {
                 }) ?? false)
 
                 HStack(spacing: 6) {
-                    Button(h.claudeBoundToGuardProxy ? "取消接入" : "接入 Claude") {
-                        _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
+                    if s.hasClaudeEnabled {
+                        Button(h.claudeBoundToGuardProxy ? "取消接入" : "接入 Claude") {
+                            _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(h.claudeBoundToGuardProxy ? palette.tunnel : palette.safe)
+                        .controlSize(.mini)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(h.claudeBoundToGuardProxy ? palette.tunnel : palette.safe)
-                    .controlSize(.mini)
 
                     Button("测试拦截") {
                         Task { _ = await engine.runGuardProxyDrill() }
@@ -575,7 +439,7 @@ struct OverviewTabView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
 
-                    if gp.running && hasClaudeDesktop {
+                    if s.hasClaudeEnabled && gp.running && hasClaudeDesktop {
                         if desktopViaGate {
                             StatusBadge(text: "桌面版已走闸门", color: palette.safe)
                         } else {
@@ -584,7 +448,6 @@ struct OverviewTabView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
-                            .help("使用 --proxy-server=http://127.0.0.1:\(port) 重启 Claude Desktop，让桌面版也经安全闸门校验")
                         }
                     }
 
@@ -592,7 +455,7 @@ struct OverviewTabView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Toggle("每次新建连接实时核验 (0缓存)", isOn: Binding(
+                    Toggle("每次建连实时核验 (0缓存)", isOn: Binding(
                         get: { engine.settings.guardProxyStrictNoCache },
                         set: { val in
                             engine.setGuardProxyStrictNoCache(val)
@@ -602,9 +465,8 @@ struct OverviewTabView: View {
                     .foregroundStyle(palette.textSecondary)
                     .toggleStyle(.checkbox)
                     .controlSize(.mini)
-                    .help("开启后每次新建连接都实时查当前出口 IP，查不到或已变更立即拒连并断开旧连接，防止上游静默换 IP")
 
-                    Toggle("退出时保持拦截", isOn: Binding(
+                    Toggle("退出保持拦截", isOn: Binding(
                         get: { engine.settings.guardProxyFailClosedOnQuit },
                         set: { val in
                             engine.setGuardProxyFailClosedOnQuit(val)
@@ -614,47 +476,35 @@ struct OverviewTabView: View {
                     .foregroundStyle(palette.textSecondary)
                     .toggleStyle(.checkbox)
                     .controlSize(.mini)
-                    .help("退出软件后不自动恢复直连，避免失去保护")
 
                     Spacer(minLength: 2)
                 }
 
-                let verDesc = gp.lastVerifiedIP.isEmpty
-                    ? "待首次核验"
-                    : "\(gp.lastVerifiedCountry.isEmpty ? "?" : gp.lastVerifiedCountry) \(gp.lastVerifiedIP)"
-                let blockDesc = gp.lastBlockReason.isEmpty ? "" : " · 最近拦截：\(gp.lastBlockHost)"
-                let verifiedApps = engine.snapshots.filter { !$0.explicitProxyConnections.isEmpty }.count
-                let uncoveredApps = engine.snapshots.filter { $0.hasPartialTunnelWarning || $0.hasTunnelOnlyWarning || $0.hasDirectLeak }.count
-                Text("HTTP CONNECT / SOCKS5 混合 · 127.0.0.1:\(port) → \(up) · 放行 \(gp.allowedCount) · 拦截 \(gp.blockedCount) · 断开旧连接 \(gp.killedTunnelsCount) · 活跃 \(gp.activeTunnelsCount) · 核验：\(verDesc)\(blockDesc)")
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(2)
+                let verDesc = gp.lastVerifiedIP.isEmpty ? "待核验" : "\(gp.lastVerifiedCountry.isEmpty ? "" : "\(gp.lastVerifiedCountry) ")\(gp.lastVerifiedIP)"
+                HStack(spacing: 6) {
+                    Text("上游 \(up)")
+                    Text("· 放行 \(gp.allowedCount)")
+                    Text("· 拦截 \(gp.blockedCount)")
+                    Text("· 出口 \(verDesc)")
+                }
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
 
                 if gp.proxyLoopDetected {
-                    Text("⚠️ 检测到代理端口回环冲突：上游代理端口与安全闸门监听端口相同 (:\(port))，已拒绝回环转发，请切换上游代理端口。")
+                    Text("⚠️ 代理端口与安全闸门冲突 (:\(port))，请更换端口。")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(palette.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if gp.running {
-                    let tunNote = h.shadowrocketTunnelUp
-                        ? "已与 TUN 共存（本机回环直连上游，代理不可用或核验失败时阻断且不回退直连）"
-                        : "代理不可用或核验失败时自动阻断，绝不回退直连"
-                    Text("覆盖概览：已配置 \(engine.settings.monitoredApps.filter(\.enabled).count) 项 · 显式代理已验证 \(verifiedApps) 项 · 仍有未覆盖连接 \(uncoveredApps) 项 · \(tunNote)")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(palette.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let drill = engine.guardDrillResult {
                     Text("\(drill.passed ? "✅" : "⚠") \(drill.detail) (\(drill.latencyMs)ms)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(drill.passed ? palette.safe : palette.danger)
-                        .fixedSize(horizontal: false, vertical: true)
                 } else if let bindMsg = engine.claudeGateBindFeedback {
                     Text(bindMsg)
                         .font(.system(size: 10))
                         .foregroundStyle(palette.tunnel)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1135,7 +985,7 @@ struct AppMonitorRow: View {
                                 .lineLimit(1)
 
                             if snapshot.config.isPriority {
-                                Image(systemName: "star.fill")
+                                Image(systemName: "pin.fill")
                                     .font(.system(size: 9))
                                     .foregroundStyle(palette.warning)
                             }
@@ -1479,6 +1329,37 @@ enum AppIconCache {
     private static var pathCache: [String: NSImage] = [:]
     private static var resolvedHintCache: [String: String] = [:]
     private static var missingHints: Set<String> = []
+    private static var clientFormatCache: [RuleClientFormat: NSImage] = [:]
+
+    static func clientIcon(for format: RuleClientFormat) -> NSImage? {
+        if let cached = clientFormatCache[format] {
+            return cached
+        }
+        if let installed = RuleGenerator.detectedClientApp(for: format) {
+            let img = icon(forPath: installed.path)
+            clientFormatCache[format] = img
+            return img
+        }
+        let candidateFiles: [String] = {
+            switch format {
+            case .shadowrocket: return ["shadowrocket"]
+            case .clash: return ["clash-verge", "clash"]
+            case .surge: return ["surge"]
+            case .quantumultX: return ["quantumultx"]
+            case .loon: return ["loon"]
+            case .surfboard: return ["surfboard"]
+            case .singBox: return ["singbox"]
+            }
+        }()
+        for name in candidateFiles {
+            if let url = Bundle.main.resourceURL?.appendingPathComponent("ClientIcons/\(name).png"),
+               let img = NSImage(contentsOf: url) {
+                clientFormatCache[format] = img
+                return img
+            }
+        }
+        return nil
+    }
 
     static let selfAppIcon: NSImage? = {
         if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -1593,9 +1474,31 @@ struct SelfAppIconView: View {
     }
 }
 
+struct ProxyClientIconView: View {
+    @Environment(\.appPalette) private var palette
+    let format: RuleClientFormat
+    let size: CGFloat
+
+    var body: some View {
+        if let img = AppIconCache.clientIcon(for: format) {
+            Image(nsImage: img)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: max(3, size * 0.24), style: .continuous))
+        } else {
+            Image(systemName: "network")
+                .font(.system(size: size * 0.65, weight: .semibold))
+                .frame(width: size, height: size)
+                .background(palette.tunnel.opacity(0.18))
+                .foregroundStyle(palette.tunnel)
+                .clipShape(RoundedRectangle(cornerRadius: max(3, size * 0.24), style: .continuous))
+        }
+    }
+}
+
 struct HelpGlossaryPopoverView: View {
     @Environment(\.appPalette) private var palette
-    @AppStorage("dismissedClaudeOnboarding") private var dismissedClaudeOnboarding: Bool = false
     var onReopenOnboarding: () -> Void = {}
     var onOpenAbout: (() -> Void)? = nil
     var onOpenFeedback: (() -> Void)? = nil
@@ -1616,8 +1519,7 @@ struct HelpGlossaryPopoverView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Button("重开 3 步向导") {
-                    dismissedClaudeOnboarding = false
+                Button("打开配置向导") {
                     onReopenOnboarding()
                 }
                 .buttonStyle(.borderedProminent)

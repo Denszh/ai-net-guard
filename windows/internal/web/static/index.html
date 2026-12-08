@@ -220,6 +220,8 @@
       <button onclick="probeNow()" title="立即探测出口 IP、延迟与 WebRTC 防泄漏状态">立即测速</button>
       <button class="primary" onclick="lockExit()" title="把当前出口 IP 锁定为唯一合规基准，换 IP 即告警">固定当前 IP</button>
       <button onclick="openHelp()">? 新手引导</button>
+      <button onclick="openFeedbackModal()" title="反馈问题与功能建议">✉ 反馈</button>
+      <button id="btnStarRepo" onclick="starRepo()" title="在 GitHub 点亮 Star 支持开源">★ Star</button>
       <button class="gh-icon-btn" onclick="openSystem('github')" title="打开 GitHub 开源仓库">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5.5 5.55.5 12.1c0 5.2 3.35 9.55 7.85 11 .6.1.8-.25.8-.7v-2.25c-3.15.7-3.6-1.55-3.6-1.55-.55-1.4-1.25-1.65-1.25-1.65-1.1-.7.1-.5.1-.5 1.1.1 1.75 1.2 1.75 1.2 1.05 1.8 2.7 1.25 3.1.75.1-.75.4-1.3.7-1.6-2.55-.3-5.15-1.3-5.15-5.6 0-1.25.45-2.3 1.2-3.25-.15-.3-.55-1.5.1-3.2 0 0 1-.3 3.15 1.2 1.85-.5 3.65-.5 5.5 0 2.15-1.5 3.15-1.2 3.15-1.2.65 1.7.25 2.9.1 3.2.75.95 1.2 2 1.2 3.25 0 4.3-2.6 5.3-5.2 5.6.4.35.85 1.1.85 2.2v3.4c0 .45.2.8.8.7 4.5-1.45 7.85-5.8 7.85-11C23.5 5.55 18.63.5 12 .5z"/></svg>
       </button>
@@ -242,9 +244,9 @@
 
   <div class="tabs">
     <button class="tab-btn active" onclick="switchTab('overview', this)">看板</button>
+    <button class="tab-btn" onclick="switchTab('tools', this)">工具 (体检 · 规则 · 演练)</button>
     <button class="tab-btn" onclick="switchTab('stats', this)">统计</button>
     <button class="tab-btn" onclick="switchTab('sessions', this)">会话</button>
-    <button class="tab-btn" onclick="switchTab('tools', this)">工具 (体检 · 规则 · 演练)</button>
     <button class="tab-btn" onclick="switchTab('alerts', this)">告警 <span id="alertCount"></span></button>
   </div>
 
@@ -417,13 +419,13 @@
 
     <div class="glass card" id="staticIpCard" style="margin-bottom:12px">
       <div class="section-title">
-        <span>🏠 已有住宅 IP 转 Clash 配置（SOCKS5 / HTTP + Clash 链式代理）</span>
+        <span>🏠 已有住宅 IP 生成节点配置（默认直连，可选中转）</span>
         <div class="actions">
-          <button onclick="copyStaticIpYaml()">复制 Clash 节点 YAML</button>
+          <button id="btnCopyStaticIp" onclick="copyStaticIpYaml()">复制节点 YAML</button>
           <button class="primary" onclick="syncStaticIpToRules()">同步节点名到下方分流规则</button>
         </div>
       </div>
-      <div class="sub" style="margin-bottom:10px">支持直接粘贴 <code>IP:端口:账号:密码</code> 或 <code>socks5://账号:密码@IP:端口</code> 一键解析；国内直连慢时填写「中转策略组 (dialer-proxy)」即可通过机场/TAG中转落地。</div>
+      <div class="sub" style="margin-bottom:10px">支持直接粘贴 <code>IP:端口:账号:密码</code> 或 <code>socks5://账号:密码@IP:端口</code> 一键解析，默认生成直连节点；若国内直连慢需要前置中转，勾选「需要前置中转（链式代理）」即可。</div>
       <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
         <input id="sipQuick" placeholder="快捷粘贴：IP:端口:账号:密码 或 socks5://user:pass@ip:port" style="flex:2;min-width:260px" oninput="parseStaticIpQuick(this.value)" />
         <input id="sipName" value="静态住宅IP" placeholder="节点名" style="flex:1;min-width:120px" oninput="renderStaticIpYaml()" />
@@ -432,12 +434,17 @@
           <option value="http">HTTP</option>
         </select>
       </div>
-      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
         <input id="sipHost" placeholder="住宅 IP (如 104.249.1.2)" style="flex:1.4;min-width:150px" oninput="renderStaticIpYaml()" />
         <input id="sipPort" placeholder="端口 (如 1080)" style="width:110px" oninput="renderStaticIpYaml()" />
         <input id="sipUser" placeholder="账号 (可空)" style="flex:1;min-width:110px" oninput="renderStaticIpYaml()" />
         <input id="sipPass" placeholder="密码 (可空)" style="flex:1;min-width:110px" oninput="renderStaticIpYaml()" />
-        <input id="sipDialer" value="PROXY" placeholder="中转策略组 dialer-proxy (直连留空)" style="flex:1.2;min-width:170px" oninput="renderStaticIpYaml()" />
+      </div>
+      <div id="sipRelayRow" style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer">
+          <input type="checkbox" id="sipUseRelay" onchange="renderStaticIpYaml()" /> 需要前置中转（链式代理）
+        </label>
+        <input id="sipDialer" value="PROXY" placeholder="中转策略组 (dialer-proxy)" style="flex:1;min-width:180px;display:none" oninput="renderStaticIpYaml()" />
       </div>
       <pre id="sipYamlOut" style="margin:0"></pre>
     </div>
@@ -446,7 +453,7 @@
       <div class="section-title">
         <span>防风控分流规则生成器 (7 种客户端)</span>
         <div class="actions">
-          <select id="ruleFormat" onchange="generateRules(false)">
+          <select id="ruleFormat" onchange="generateRules(false); renderStaticIpYaml()">
             <option value="clash">Clash Verge / FlClash / Mihomo</option>
             <option value="singbox">sing-box / v2rayN / Hiddify</option>
             <option value="shadowrocket">Shadowrocket</option>
@@ -549,7 +556,7 @@
 <div class="modal-backdrop" id="helpModal">
   <div class="glass modal">
     <div class="section-title">
-      <span>? 新手指南 & 界面名词白话说明</span>
+      <span>? 新手指南与名词说明</span>
       <div class="actions">
         <button onclick="openFeedbackModal()">反馈问题与建议</button>
         <button class="emerald" onclick="reopenOnboarding()">重新展开首页 3 步向导</button>
@@ -578,8 +585,8 @@
         <p>检测到直连外网或换 IP 时自动暂停或退出应用（网络恢复后自动继续），防止账号受影响。</p>
       </div>
       <div class="glossary-item">
-        <h4>🏠 静态住宅 IP + 链式代理</h4>
-        <p>如果卖家给的是纯 <code>IP:端口:账密</code> 海外住宅 IP 且国内直连超时，可在「工具 → 已有住宅 IP 转 Clash 配置」填写机场/TAG策略组名作为 <code>dialer-proxy</code> 中转落地，再点「一键配置 Claude 防封」锁定。</p>
+        <h4>🏠 静态住宅 IP（默认直连，可选中转）</h4>
+        <p>如果卖家给的是 <code>IP:端口:账密</code> 海外住宅 IP，可直接在「工具 → 已有住宅 IP 生成节点配置」一键生成直连配置；若国内直连超时，再勾选「需要前置中转（链式代理）」填写中转策略组名即可。</p>
       </div>
     </div>
     <div class="sub">💡 提示：关闭 AI NetGuard 窗口不会退出软件，它会缩小到屏幕右下角系统托盘继续在后台守护（右键托盘可随时退出或开关保护）。</div>
@@ -678,7 +685,6 @@
       <div class="sub" style="margin-bottom:4px">类型</div>
       <select id="fbKind" style="width:100%">
         <option value="bug">Bug 反馈</option>
-        <option value="compat">代理 / TUN 兼容</option>
         <option value="feature">功能建议</option>
       </select>
     </div>
@@ -741,8 +747,9 @@ function switchTab(id, btn) {
   ['overview','stats','sessions','tools','alerts'].forEach(t => {
     document.getElementById('tab-' + t).style.display = t === id ? 'block' : 'none';
   });
+  const targetBtn = btn || document.querySelector(`.tab-btn[onclick*="'${id}'"]`);
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
+  if (targetBtn) targetBtn.classList.add('active');
   if (id === 'tools' && document.getElementById('ruleOutput').textContent === '加载中...') {
     generateRules(false);
   }
@@ -1222,7 +1229,7 @@ function renderAudit(rep) {
       <div style="flex:1">
         <div style="font-weight:600;color:${color}">${mark} ${esc(it.title)} (${label})</div>
         <div class="sub">${esc(it.detail)}</div>
-        ${it.guidance ? `<div class="sub" style="color:#cbd5e1;margin-top:3px">${esc(it.guidance)}</div>` : ''}
+        ${it.guidance ? `<div class="sub" style="color:#cbd5e1;margin-top:3px;white-space:pre-line">${esc(it.guidance)}</div>` : ''}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${secBtn}${fixBtn}</div>
     </div>`;
@@ -1380,7 +1387,7 @@ function reopenOnboarding() {
 function openHelp() { document.getElementById('helpModal').classList.add('open'); }
 function closeHelp() { document.getElementById('helpModal').classList.remove('open'); }
 function jumpToAuditFix() {
-  switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+  switchTab('tools');
   const card = document.getElementById('auditCard');
   if (card) {
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1390,7 +1397,7 @@ function jumpToAuditFix() {
   }
 }
 function jumpToStaticIpTool() {
-  switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+  switchTab('tools');
   const card = document.getElementById('staticIpCard');
   if (card) {
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1459,9 +1466,9 @@ async function applyAuditFix(act) {
     }
   } else if (act === 'jumpToLeakSessions') {
     document.getElementById('sessOnlyLeak').checked = true;
-    switchTab('sessions', document.querySelectorAll('.tab-btn')[2]);
+    switchTab('sessions');
   } else if (act === 'jumpToRules') {
-    switchTab('tools', document.querySelectorAll('.tab-btn')[3]);
+    switchTab('tools');
     generateRules(false);
   }
 }
@@ -2026,7 +2033,6 @@ async function submitGithubIssue() {
   const kind = document.getElementById('fbKind').value || 'bug';
   const meta = {
     bug: { prefix: '[Bug] ', labels: 'bug,auto-triage' },
-    compat: { prefix: '[Compat] ', labels: 'bug,proxy-compat,auto-triage' },
     feature: { prefix: '[Feature] ', labels: 'enhancement,auto-triage' }
   }[kind] || { prefix: '[Bug] ', labels: 'bug,auto-triage' };
 
@@ -2099,35 +2105,93 @@ function parseStaticIpQuick(raw) {
   }
 }
 
+async function starRepo() {
+  const btn = document.getElementById('btnStarRepo');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/star', 'POST', {});
+    localStorage.setItem('ainetguard_starred', '1');
+    if (btn) btn.style.display = 'none';
+    toast(r && r.method === 'gh-cli'
+      ? '已通过 GitHub CLI 为 AI NetGuard 点亮 Star，感谢支持！'
+      : '已打开 GitHub 仓库页，感谢点亮 Star！');
+  } catch {
+    if (btn) btn.disabled = false;
+    await openSystem('github');
+  }
+}
+
+function initStarButtonVisibility() {
+  if (localStorage.getItem('ainetguard_starred') === '1') {
+    const btn = document.getElementById('btnStarRepo');
+    if (btn) btn.style.display = 'none';
+  }
+}
+
 function renderStaticIpYaml() {
   const out = document.getElementById('sipYamlOut');
   if (!out) return;
+  const fmtEl = document.getElementById('ruleFormat');
+  const fmt = fmtEl ? fmtEl.value : 'clash';
+  const supportsRelay = (fmt === 'clash' || fmt === 'surge');
+  const relayRow = document.getElementById('sipRelayRow');
+  const relayChk = document.getElementById('sipUseRelay');
+  const dialerInput = document.getElementById('sipDialer');
+  const useRelay = !!(supportsRelay && relayChk && relayChk.checked);
+  if (relayRow) relayRow.style.display = supportsRelay ? 'flex' : 'none';
+  if (dialerInput) {
+    dialerInput.style.display = useRelay ? 'block' : 'none';
+    dialerInput.placeholder = fmt === 'surge' ? '前置节点 (underlying-proxy)' : '中转策略组 (dialer-proxy)';
+  }
+  const copyBtn = document.getElementById('btnCopyStaticIp');
+  if (copyBtn) {
+    copyBtn.textContent = fmt === 'clash' ? '复制节点 YAML' : (fmt === 'surge' ? '复制节点配置' : '复制节点链接');
+  }
+
   const name = (document.getElementById('sipName').value || '静态住宅IP').trim();
   const proto = document.getElementById('sipProto').value || 'socks5';
   const host = (document.getElementById('sipHost').value || '你的住宅IP').trim();
   const port = (document.getElementById('sipPort').value || '1080').trim();
   const user = document.getElementById('sipUser').value.trim();
   const pass = document.getElementById('sipPass').value.trim();
-  const dialer = document.getElementById('sipDialer').value.trim();
-  const lines = [
-    '# 粘贴到 Clash Verge Rev / Mihomo Party / FlClash 的当前订阅「扩展配置 / Merge」proxies: 下：',
-    'proxies:',
-    `  - name: "${name}"`,
-    `    type: ${proto}`,
-    `    server: ${host}`,
-    `    port: ${port}`
-  ];
-  if (user) lines.push(`    username: "${user}"`);
-  if (pass) lines.push(`    password: "${pass}"`);
-  if (proto === 'socks5') lines.push('    udp: true');
-  if (dialer) lines.push(`    dialer-proxy: "${dialer}"   # 若国内直连住宅 IP 超时，通过此机场/TAG策略组中转落地`);
-  out.textContent = lines.join('\n');
+  const dialer = dialerInput ? dialerInput.value.trim() : '';
+
+  if (fmt === 'clash') {
+    const lines = [
+      '# 粘贴到 Clash Verge Rev / Mihomo Party / FlClash 的当前订阅「扩展配置 / Merge」proxies: 下：',
+      'proxies:',
+      `  - name: "${name}"`,
+      `    type: ${proto}`,
+      `    server: ${host}`,
+      `    port: ${port}`
+    ];
+    if (user) lines.push(`    username: "${user}"`);
+    if (pass) lines.push(`    password: "${pass}"`);
+    if (proto === 'socks5') lines.push('    udp: true');
+    if (useRelay && dialer) lines.push(`    dialer-proxy: "${dialer}"`);
+    out.textContent = lines.join('\n');
+    return;
+  }
+
+  if (fmt === 'surge') {
+    const parts = [`${name} = ${proto}`, host, port];
+    if (user) parts.push(`username=${user}`);
+    if (pass) parts.push(`password=${pass}`);
+    if (useRelay && dialer) parts.push(`underlying-proxy=${dialer}`);
+    out.textContent = `[Proxy]\n${parts.join(', ')}`;
+    return;
+  }
+
+  const auth = (user || pass) ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
+  out.textContent = `${proto}://${auth}${host}:${port}#${encodeURIComponent(name)}`;
 }
 
 function copyStaticIpYaml() {
   const txt = document.getElementById('sipYamlOut').textContent || '';
   navigator.clipboard.writeText(txt);
-  toast('已复制静态住宅 IP Clash 节点配置');
+  const fmtEl = document.getElementById('ruleFormat');
+  const fmtLabel = fmtEl && fmtEl.selectedOptions && fmtEl.selectedOptions[0] ? fmtEl.selectedOptions[0].textContent : '';
+  toast(`已复制静态住宅 IP ${fmtLabel || ''} 节点配置`.trim());
 }
 
 function syncStaticIpToRules() {
@@ -2137,6 +2201,7 @@ function syncStaticIpToRules() {
   toast(`已将分流策略组更新为「${name}」，下方规则已刷新`);
 }
 
+initStarButtonVisibility();
 renderStaticIpYaml();
 
 const es = new EventSource('/api/events');

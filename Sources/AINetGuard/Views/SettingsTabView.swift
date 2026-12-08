@@ -4,11 +4,10 @@ import SwiftUI
 enum SettingsSection: String, CaseIterable, Identifiable {
     case statusBar = "状态栏"
     case appearance = "外观布局"
-    case killSwitch = "断网保护"
-    case proxy = "代理出口"
+    case protectionAndProxy = "防护与出口"
     case apps = "监控应用"
     case cliMcp = "CLI / MCP"
-    case general = "通用数据"
+    case general = "设置"
     case about = "关于"
 
     var id: String { rawValue }
@@ -17,8 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .statusBar: return "globe"
         case .appearance: return "sparkles"
-        case .killSwitch: return "lock.shield"
-        case .proxy: return "network"
+        case .protectionAndProxy: return "lock.shield"
         case .apps: return "square.grid.2x2"
         case .cliMcp: return "terminal"
         case .general: return "gearshape"
@@ -52,19 +50,56 @@ struct SettingsWindowView: View {
         }
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
+        .environment(\.glassTint, engine.settings.glassTint)
         .preferredColorScheme(engine.settings.themeMode.preferredScheme)
     }
 
-    // MARK: - Magpie & Syrtis Left Sidebar Layout
+    // MARK: - Transparent Glass Left Sidebar Layout
     private var sidebarLayout: some View {
         HStack(spacing: 0) {
-            List(SettingsSection.allCases, selection: $router.selectedSection) { sec in
-                Label(sec.rawValue, systemImage: sec.icon)
-                    .font(.system(size: 12.5))
-                    .tag(sec)
-            }
-            .listStyle(.sidebar)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(SettingsSection.allCases) { sec in
+                            let isSelected = router.selectedSection == sec
+                            Button {
+                                router.selectedSection = sec
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: sec.icon)
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                        .frame(width: 16)
+                                        .foregroundStyle(isSelected ? palette.tunnel : palette.textSecondary)
+                                    Text(sec.rawValue)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6.5)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.72))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08), lineWidth: 0.5)
+                                            )
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 30)
+                    .padding(.bottom, 8)
+                }
+                .scrollIndicators(.hidden)
+
+                Spacer(minLength: 0)
+
                 Text("AI NetGuard v\(UpdateManager.currentVersion)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
@@ -132,6 +167,7 @@ struct SettingsSectionsContent: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
     @ObservedObject private var updater = UpdateManager.shared
+    @ObservedObject private var starStore = StarPromptStore.shared
     let onlySection: SettingsSection?
 
     @State private var installedApps: [InstalledAppInfo] = ConfigStore.scanInstalledApplications()
@@ -164,11 +200,12 @@ struct SettingsSectionsContent: View {
             if onlySection == nil || onlySection == .appearance {
                 appearanceSection.id(SettingsSection.appearance)
             }
-            if onlySection == nil || onlySection == .killSwitch {
-                killSwitchSection.id(SettingsSection.killSwitch)
-            }
-            if onlySection == nil || onlySection == .proxy {
-                proxyAndVerificationSection.id(SettingsSection.proxy)
+            if onlySection == nil || onlySection == .protectionAndProxy {
+                VStack(alignment: .leading, spacing: 12) {
+                    killSwitchSection
+                    proxyAndVerificationSection
+                }
+                .id(SettingsSection.protectionAndProxy)
             }
             if onlySection == nil || onlySection == .apps {
                 VStack(alignment: .leading, spacing: 12) {
@@ -584,11 +621,12 @@ struct SettingsSectionsContent: View {
                         Button {
                             togglePriority(appId: app.id)
                         } label: {
-                            Image(systemName: app.isPriority ? "star.fill" : "star")
+                            Image(systemName: app.isPriority ? "pin.fill" : "pin")
                                 .font(.system(size: 11))
                                 .foregroundStyle(app.isPriority ? palette.warning : palette.textMuted)
                         }
                         .buttonStyle(.plain)
+                        .help(app.isPriority ? "取消置顶" : "置顶显示到看板路径")
 
                         Button {
                             toggleKillSwitch(appId: app.id)
@@ -1236,6 +1274,30 @@ struct SettingsSectionsContent: View {
 
             VStack(spacing: 6) {
                 aboutActionRow(
+                    title: starStore.isStarring ? "正在为你点亮 Star…" : (starStore.isStarred ? "感谢你的 Star 支持" : "在 GitHub 点个 Star"),
+                    subtitle: starStore.isStarring
+                        ? "正在调用本机 GitHub CLI 提交，失败将自动打开网页"
+                        : (starStore.isStarred ? "已点亮 Star，感谢你的持续支持" : "开源免费，你的支持是我们持续维护的动力"),
+                    customIcon: AnyView(
+                        Group {
+                            if starStore.isStarring {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: starStore.isStarred ? "star.fill" : "star")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.warning)
+                            }
+                        }
+                    ),
+                    action: {
+                        if !starStore.isStarred && !starStore.isStarring {
+                            starStore.markStarredAndOpenRepo()
+                        }
+                    }
+                )
+
+                aboutActionRow(
                     title: "GitHub 开源仓库",
                     subtitle: "查看源码与更新记录",
                     customIcon: AnyView(GitHubIconView(size: 14)),
@@ -1341,6 +1403,14 @@ struct SettingsSectionsContent: View {
             .font(.system(size: 11.5))
             .foregroundStyle(palette.textPrimary)
 
+            Toggle("后台静默下载更新（重启或退出时自动生效）", isOn: Binding(
+                get: { engine.settings.autoDownloadUpdates },
+                set: { var s = engine.settings; s.autoDownloadUpdates = $0; engine.updateSettings(s) }
+            ))
+            .font(.system(size: 11.5))
+            .foregroundStyle(palette.textPrimary)
+            .disabled(!engine.settings.autoCheckUpdates)
+
             Toggle("接收预览版更新 (Pre-release)", isOn: Binding(
                 get: { engine.settings.receiveBetaUpdates },
                 set: { var s = engine.settings; s.receiveBetaUpdates = $0; engine.updateSettings(s) }
@@ -1370,7 +1440,23 @@ struct SettingsSectionsContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let release = updater.availableUpdate {
+            if case .readyToInstall(let release) = updater.state {
+                HStack(spacing: 8) {
+                    Button {
+                        updater.installStagedAndRelaunch()
+                    } label: {
+                        Label("立即重启更新 (\(release.tagName))", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.safe)
+                    .controlSize(.small)
+
+                    Button("更新清单") {
+                        showUpdateSheet = true
+                    }
+                    .controlSize(.small)
+                }
+            } else if let release = updater.availableUpdate {
                 HStack(spacing: 8) {
                     Button {
                         showUpdateSheet = true
@@ -1435,7 +1521,7 @@ struct SettingsSectionsContent: View {
 
     private var isUpdaterBusy: Bool {
         switch updater.state {
-        case .checking, .downloading, .installing: return true
+        case .checking, .downloading, .installing, .readyToInstall: return true
         default: return false
         }
     }
@@ -1463,6 +1549,14 @@ struct SettingsSectionsContent: View {
             Text("\(Int((pct * 100).rounded()))%")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(palette.tunnel)
+        case .readyToInstall(let rel):
+            Text("已就绪 \(rel.tagName)")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(palette.safe.opacity(0.20))
+                .foregroundStyle(palette.safe)
+                .clipShape(Capsule())
         case .installing:
             Text("安装中…")
                 .font(.system(size: 9.5, design: .monospaced))

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
@@ -713,6 +714,189 @@ func randomDNSToken(n int) string {
 	return string(out)
 }
 
+func formattedGeoSuffix(geo string) string {
+	shortGeo := shortenDNSGeo(geo)
+	if shortGeo == "" {
+		return ""
+	}
+	return "（" + shortGeo + "）"
+}
+
+func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now time.Time) models.DNSLeakProbeResult {
+	if proxyRes != nil && directRes != nil {
+		proxyIP := proxyRes.ResolverIP
+		if proxyIP == "" {
+			proxyIP = "-"
+		}
+		proxySuffix := formattedGeoSuffix(proxyRes.ResolverGeo)
+		directIP := directRes.ResolverIP
+		if directIP == "" {
+			directIP = "-"
+		}
+		directSuffix := formattedGeoSuffix(directRes.ResolverGeo)
+
+		if proxyRes.Status == models.DNSLeakSafe && directRes.Status == models.DNSLeakSafe {
+			return models.DNSLeakProbeResult{
+				Status:            models.DNSLeakSafe,
+				ResolverIP:        proxyRes.ResolverIP,
+				ResolverGeo:       proxyRes.ResolverGeo,
+				EdnsIP:            proxyRes.EdnsIP,
+				EdnsGeo:           proxyRes.EdnsGeo,
+				ProxyResolverIP:   proxyRes.ResolverIP,
+				ProxyResolverGeo:  proxyRes.ResolverGeo,
+				DirectResolverIP:  directRes.ResolverIP,
+				DirectResolverGeo: directRes.ResolverGeo,
+				ProbeScope:        "dual",
+				Detail:            fmt.Sprintf("代理与系统 DNS 均走海外出口：%s%s", proxyIP, proxySuffix),
+				CheckedAt:         now,
+			}
+		}
+
+		if proxyRes.Status == models.DNSLeakSafe && directRes.Status == models.DNSLeakLeaked {
+			return models.DNSLeakProbeResult{
+				Status:            models.DNSLeakSplitRouting,
+				ResolverIP:        proxyRes.ResolverIP,
+				ResolverGeo:       proxyRes.ResolverGeo,
+				EdnsIP:            proxyRes.EdnsIP,
+				EdnsGeo:           proxyRes.EdnsGeo,
+				ProxyResolverIP:   proxyRes.ResolverIP,
+				ProxyResolverGeo:  proxyRes.ResolverGeo,
+				DirectResolverIP:  directRes.ResolverIP,
+				DirectResolverGeo: directRes.ResolverGeo,
+				ProbeScope:        "dual",
+				Detail:            fmt.Sprintf("代理通道 DNS 正常（%s%s），直连/本地解析走国内 DNS（%s%s）——规则分流下已走代理的 AI 服务不会泄露 DNS", proxyIP, proxySuffix, directIP, directSuffix),
+				CheckedAt:         now,
+			}
+		}
+
+		if proxyRes.Status == models.DNSLeakLeaked {
+			dnsIsCN := IsChinaMainlandDNS(proxyRes.ResolverGeo)
+			leakIP := proxyIP
+			rawGeo := proxyRes.ResolverGeo
+			if !dnsIsCN && proxyRes.EdnsIP != "" {
+				leakIP = proxyRes.EdnsIP
+				if proxyRes.EdnsGeo != "" {
+					rawGeo = proxyRes.EdnsGeo
+				}
+			}
+			leakSuffix := formattedGeoSuffix(rawGeo)
+			return models.DNSLeakProbeResult{
+				Status:            models.DNSLeakLeaked,
+				ResolverIP:        proxyRes.ResolverIP,
+				ResolverGeo:       proxyRes.ResolverGeo,
+				EdnsIP:            proxyRes.EdnsIP,
+				EdnsGeo:           proxyRes.EdnsGeo,
+				ProxyResolverIP:   proxyRes.ResolverIP,
+				ProxyResolverGeo:  proxyRes.ResolverGeo,
+				DirectResolverIP:  directRes.ResolverIP,
+				DirectResolverGeo: directRes.ResolverGeo,
+				ProbeScope:        "dual",
+				Detail:            fmt.Sprintf("随机未知域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix),
+				CheckedAt:         now,
+			}
+		}
+
+		chosen := proxyRes
+		if proxyRes.Status == models.DNSLeakUnknown {
+			chosen = directRes
+		}
+		return models.DNSLeakProbeResult{
+			Status:            chosen.Status,
+			ResolverIP:        chosen.ResolverIP,
+			ResolverGeo:       chosen.ResolverGeo,
+			EdnsIP:            chosen.EdnsIP,
+			EdnsGeo:           chosen.EdnsGeo,
+			ProxyResolverIP:   proxyRes.ResolverIP,
+			ProxyResolverGeo:  proxyRes.ResolverGeo,
+			DirectResolverIP:  directRes.ResolverIP,
+			DirectResolverGeo: directRes.ResolverGeo,
+			ProbeScope:        "dual",
+			Detail:            chosen.Detail,
+			CheckedAt:         now,
+		}
+	}
+
+	if proxyRes != nil {
+		ip := proxyRes.ResolverIP
+		if ip == "" {
+			ip = "-"
+		}
+		suffix := formattedGeoSuffix(proxyRes.ResolverGeo)
+		detail := proxyRes.Detail
+		switch proxyRes.Status {
+		case models.DNSLeakSafe:
+			detail = fmt.Sprintf("代理通道 DNS 解析出口正常：%s%s", ip, suffix)
+		case models.DNSLeakLeaked:
+			dnsIsCN := IsChinaMainlandDNS(proxyRes.ResolverGeo)
+			leakIP := ip
+			rawGeo := proxyRes.ResolverGeo
+			if !dnsIsCN && proxyRes.EdnsIP != "" {
+				leakIP = proxyRes.EdnsIP
+				if proxyRes.EdnsGeo != "" {
+					rawGeo = proxyRes.EdnsGeo
+				}
+			}
+			leakSuffix := formattedGeoSuffix(rawGeo)
+			detail = fmt.Sprintf("代理通道对随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析", leakIP, leakSuffix)
+		}
+		return models.DNSLeakProbeResult{
+			Status:           proxyRes.Status,
+			ResolverIP:       proxyRes.ResolverIP,
+			ResolverGeo:      proxyRes.ResolverGeo,
+			EdnsIP:           proxyRes.EdnsIP,
+			EdnsGeo:          proxyRes.EdnsGeo,
+			ProxyResolverIP:  proxyRes.ResolverIP,
+			ProxyResolverGeo: proxyRes.ResolverGeo,
+			ProbeScope:       "proxy",
+			Detail:           detail,
+			CheckedAt:        now,
+		}
+	}
+
+	if directRes != nil {
+		ip := directRes.ResolverIP
+		if ip == "" {
+			ip = "-"
+		}
+		suffix := formattedGeoSuffix(directRes.ResolverGeo)
+		detail := directRes.Detail
+		switch directRes.Status {
+		case models.DNSLeakSafe:
+			detail = fmt.Sprintf("DNS 解析出口正常：%s%s", ip, suffix)
+		case models.DNSLeakLeaked:
+			dnsIsCN := IsChinaMainlandDNS(directRes.ResolverGeo)
+			leakIP := ip
+			rawGeo := directRes.ResolverGeo
+			if !dnsIsCN && directRes.EdnsIP != "" {
+				leakIP = directRes.EdnsIP
+				if directRes.EdnsGeo != "" {
+					rawGeo = directRes.EdnsGeo
+				}
+			}
+			leakSuffix := formattedGeoSuffix(rawGeo)
+			detail = fmt.Sprintf("随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix)
+		}
+		return models.DNSLeakProbeResult{
+			Status:            directRes.Status,
+			ResolverIP:        directRes.ResolverIP,
+			ResolverGeo:       directRes.ResolverGeo,
+			EdnsIP:            directRes.EdnsIP,
+			EdnsGeo:           directRes.EdnsGeo,
+			DirectResolverIP:  directRes.ResolverIP,
+			DirectResolverGeo: directRes.ResolverGeo,
+			ProbeScope:        "direct",
+			Detail:            detail,
+			CheckedAt:         now,
+		}
+	}
+
+	return models.DNSLeakProbeResult{
+		Status:    models.DNSLeakUnknown,
+		Detail:    "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
+		CheckedAt: now,
+	}
+}
+
 func ProbeDNSLeak(proxyHost string, proxyPort int, exitCountry string) models.DNSLeakProbeResult {
 	now := time.Now()
 
@@ -741,22 +925,34 @@ func ProbeDNSLeak(proxyHost string, proxyPort int, exitCountry string) models.DN
 			Proxy: nil,
 		},
 	}
-	if res, ok := fetch(directClient); ok {
-		return *res
-	}
+
+	var proxyRes *models.DNSLeakProbeResult
+	var directRes *models.DNSLeakProbeResult
 
 	if proxyHost != "" && proxyPort > 0 {
 		proxiedClient := newProxiedClient(proxyHost, proxyPort, 4500*time.Millisecond)
-		if res, ok := fetch(proxiedClient); ok {
-			return *res
-		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if res, ok := fetch(proxiedClient); ok {
+				proxyRes = res
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if res, ok := fetch(directClient); ok {
+				directRes = res
+			}
+		}()
+		wg.Wait()
+		return CombineDNSLeakProbes(proxyRes, directRes, now)
 	}
 
-	return models.DNSLeakProbeResult{
-		Status:    models.DNSLeakUnknown,
-		Detail:    "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
-		CheckedAt: now,
+	if res, ok := fetch(directClient); ok {
+		directRes = res
 	}
+	return CombineDNSLeakProbes(nil, directRes, now)
 }
 
 func formatUTCOffset(seconds int) string {

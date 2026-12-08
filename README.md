@@ -5,11 +5,11 @@
 **The macOS & Windows kill switch that stops AI apps from leaking direct traffic**
 
 <p>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-macos-arm64.zip"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-macos-x64.zip"><img src="https://img.shields.io/badge/macOS-Intel-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Intel" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
   <a href="https://denszh.github.io/ai-net-guard/"><img src="https://img.shields.io/badge/Website-denszh.github.io-0D9488?style=for-the-badge&logo=safari&logoColor=white" alt="Official Website" /></a>
-  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.14-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/Denszh/ai-net-guard/releases/latest"><img src="https://img.shields.io/badge/Releases-v1.3.15-0F3A8A?style=for-the-badge&logo=github&logoColor=white" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
 </p>
 
@@ -44,16 +44,27 @@ AI NetGuard runs natively on **macOS 14.0+** and **Windows 10/11 (x64 & ARM64)**
 
 Pick whichever fits your workflow.
 
+**1.0 One-line terminal install (Recommended)**
+
+- **macOS** (Apple Silicon & Intel, auto-installs `AINetGuard.app` + `ai-netguard` CLI):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Denszh/ai-net-guard/main/install.sh | bash
+  ```
+- **Windows 10/11** (x64 & ARM64, PowerShell):
+  ```powershell
+  irm https://raw.githubusercontent.com/Denszh/ai-net-guard/main/install.ps1 | iex
+  ```
+
 **1.1 Download the app**
 
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.14)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.14)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20(v1.3.14)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Installer" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable" /></a>
-<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.14/AINetGuard-v1.3.14-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 Portable" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-macos-arm64.zip"><img src="https://img.shields.io/badge/Apple%20Silicon-.zip%20(v1.3.15)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Apple Silicon build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-macos-x64.zip"><img src="https://img.shields.io/badge/Intel%20Mac-.zip%20(v1.3.15)-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Intel Mac build" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-Setup.exe%20(v1.3.15)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Installer" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-windows-amd64-portable.zip"><img src="https://img.shields.io/badge/Windows%20x64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Portable" /></a>
+<a href="https://github.com/Denszh/ai-net-guard/releases/download/v1.3.15/AINetGuard-v1.3.15-windows-arm64-portable.zip"><img src="https://img.shields.io/badge/Windows%20ARM64-Portable%20.zip-0F3A8A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows ARM64 Portable" /></a>
 
 - **macOS**: Signed with Apple Developer ID and notarized. Unzip, drag `AINetGuard.app` into `/Applications`, and double-click to launch directly (automatically opens the control panel and prevents duplicate instances).
-- **Windows**: Run **`AINetGuard-v1.3.14-windows-amd64-setup.exe`** (automatically installs Desktop shortcut, WebView2 runtime if needed, and adds `ai-netguard` CLI to PATH), or download the portable `.zip` and double-click `AI-NetGuard.exe` (opens the native desktop window and minimizes to tray on close). CLI binary is in `cli\ai-netguard.exe`:
+- **Windows**: Run **`AINetGuard-v1.3.15-windows-amd64-setup.exe`** (automatically installs Desktop shortcut, WebView2 runtime if needed, and adds `ai-netguard` CLI to PATH), or download the portable `.zip` and double-click `AI-NetGuard.exe` (opens the native desktop window and minimizes to tray on close). CLI binary is in `cli\ai-netguard.exe`:
 
   ```powershell
   .\cli\ai-netguard.exe install-cli
@@ -132,7 +143,7 @@ AI NetGuard automatically detects active system proxies, common local proxy port
 | **3-Hop Live Route Topology & True 1-RTT Latency** | Draws every guarded AI app through your local proxy or TUN adapter to its resolved exit region and IP with live status paths. Click any app to highlight its full path, and measure true 1-RTT HTTP latency that strips cold TLS handshake overhead. |
 | **Pure-TUN Native Support & Sleep/Wake Escort** | Works out of the box with pure-TUN VPNs (no local proxy port required), includes a 5/15/30-minute temporary pause timer with auto-resume, and shields transition windows when waking from sleep or switching Wi-Fi. |
 | **100-Point Health Audit, Node Switch & Isolated Rules** | Audits 7 defenses including proxy/TUN reachability, zero direct leaks, WebRTC/STUN UDP probes, exit baseline fencing, Claude CLI proxy lock, and system firewall. Supports in-app node switching for Clash/Mihomo and single-app independent Shadowrocket modules. |
-| **Menu Bar, Full Dashboard, Auto-Updater & CLI / TUI / MCP 2025** | Runs quietly in the menu bar or system tray, expands into a full Dashboard window, includes SHA-256 verified updates, an About panel with changelog & sanitized GitHub Issue feedback, plus TUI, CLI, and 12 MCP 2025 tools. |
+| **Menu Bar, Full Dashboard, Silent Auto-Update & CLI / MCP 2025** | Runs quietly in the menu bar or system tray, expands into a full Dashboard window, silently downloads & verifies SHA-256 updates in the background (ready to apply on restart or quit), includes an About panel with changelog & sanitized GitHub Issue feedback, plus TUI, CLI, and 12 MCP 2025 tools. |
 
 ## AI NetGuard vs existing setups
 

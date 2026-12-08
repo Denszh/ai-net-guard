@@ -48,6 +48,8 @@ final class DashboardWindowController {
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
+        win.isOpaque = false
+        win.backgroundColor = .clear
         win.isReleasedWhenClosed = false
         syncAppearance(engine.settings.themeMode, on: win)
 

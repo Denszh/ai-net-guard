@@ -55,6 +55,8 @@ final class SettingsWindowController {
         win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
+        win.isOpaque = false
+        win.backgroundColor = .clear
         win.isReleasedWhenClosed = false
         syncAppearance(engine.settings.themeMode, on: win)
 

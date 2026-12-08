@@ -146,6 +146,10 @@ private struct InGlassPanelKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
 
+private struct GlassTintKey: EnvironmentKey {
+    static let defaultValue: Double = 0.45
+}
+
 extension EnvironmentValues {
     var appPalette: AppPalette {
         get { self[AppPaletteKey.self] }
@@ -155,6 +159,11 @@ extension EnvironmentValues {
     var inGlassPanel: Bool {
         get { self[InGlassPanelKey.self] }
         set { self[InGlassPanelKey.self] = newValue }
+    }
+
+    var glassTint: Double {
+        get { self[GlassTintKey.self] }
+        set { self[GlassTintKey.self] = newValue }
     }
 }
 
@@ -189,20 +198,48 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
-/// Root backdrop for popover / settings window.
+/// Root backdrop for popover / dashboard / settings windows.
 /// Inside the floating `GlassPanel`, returns `Color.clear` so the panel's single `.regular` Liquid Glass surface shines cleanly without double-layering.
 struct PopoverBackdrop: View {
     @Environment(\.inGlassPanel) private var inGlassPanel
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.appPalette) private var palette
+    @Environment(\.glassTint) private var glassTint
+
+    private var clampedTint: Double {
+        min(max(glassTint.isFinite ? glassTint : 0.45, 0), 1)
+    }
+
+    private var backingOverlayColor: Color {
+        if palette.isDark {
+            return Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.28 + clampedTint * 0.48)
+        } else {
+            return Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.36 + clampedTint * 0.42)
+        }
+    }
 
     var body: some View {
         if inGlassPanel {
             Color.clear
         } else if reduceTransparency {
             ReducedTransparencySurface.window(isDark: palette.isDark)
+        } else if #available(macOS 26.0, *) {
+            ZStack {
+                Rectangle()
+                    .fill(.clear)
+                    .glassEffect(
+                        .regular.tint((palette.isDark ? Color.black : Color.white).opacity(GlassPanelStyle.glassTintOpacity(clampedTint))),
+                        in: .rect
+                    )
+                Rectangle()
+                    .fill(backingOverlayColor)
+            }
         } else {
-            VisualEffectBackground(material: .hudWindow)
+            ZStack {
+                VisualEffectBackground(material: palette.isDark ? .hudWindow : .popover)
+                Rectangle()
+                    .fill(backingOverlayColor)
+            }
         }
     }
 }

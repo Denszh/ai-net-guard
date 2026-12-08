@@ -1057,27 +1057,221 @@ enum SystemCollectors {
         return String((0..<length).map { _ in chars[Int.random(in: 0..<chars.count)] })
     }
 
-    static func probeDNSLeak(proxyHost: String, proxyPort: Int, exitCountry: String?) -> DNSLeakProbeResult {
-        let now = Date()
-        let tok1 = randomDNSToken()
-        let directOut = runTool(
-            "/usr/bin/curl",
-            args: ["-sS", "--max-time", "4.5", "--noproxy", "*", "http://\(tok1).edns.ip-api.com/json"],
-            timeout: 6.0
-        )
-        if let res = parseDNSLeakJSON(directOut, exitCountry: exitCountry, checkedAt: now) {
-            return res
+    private static func formattedGeoSuffix(_ geo: String?) -> String {
+        let shortGeo = shortenDNSGeo(geo ?? "")
+        return shortGeo.isEmpty ? "" : "（\(shortGeo)）"
+    }
+
+    static func combineDNSLeakProbes(
+        proxyResult: DNSLeakProbeResult?,
+        directResult: DNSLeakProbeResult?,
+        checkedAt: Date = Date()
+    ) -> DNSLeakProbeResult {
+        if let proxy = proxyResult, let direct = directResult {
+            let proxyIP = proxy.resolverIP ?? "-"
+            let proxySuffix = formattedGeoSuffix(proxy.resolverGeo)
+            let directIP = direct.resolverIP ?? "-"
+            let directSuffix = formattedGeoSuffix(direct.resolverGeo)
+
+            if proxy.status == .safe && direct.status == .safe {
+                return DNSLeakProbeResult(
+                    status: .safe,
+                    resolverIP: proxy.resolverIP,
+                    resolverGeo: proxy.resolverGeo,
+                    ednsIP: proxy.ednsIP,
+                    ednsGeo: proxy.ednsGeo,
+                    proxyResolverIP: proxy.resolverIP,
+                    proxyResolverGeo: proxy.resolverGeo,
+                    directResolverIP: direct.resolverIP,
+                    directResolverGeo: direct.resolverGeo,
+                    probeScope: "dual",
+                    detail: "代理与系统 DNS 均走海外出口：\(proxyIP)\(proxySuffix)",
+                    checkedAt: checkedAt
+                )
+            }
+
+            if proxy.status == .safe && direct.status == .leaked {
+                return DNSLeakProbeResult(
+                    status: .splitRouting,
+                    resolverIP: proxy.resolverIP,
+                    resolverGeo: proxy.resolverGeo,
+                    ednsIP: proxy.ednsIP,
+                    ednsGeo: proxy.ednsGeo,
+                    proxyResolverIP: proxy.resolverIP,
+                    proxyResolverGeo: proxy.resolverGeo,
+                    directResolverIP: direct.resolverIP,
+                    directResolverGeo: direct.resolverGeo,
+                    probeScope: "dual",
+                    detail: "代理通道 DNS 正常（\(proxyIP)\(proxySuffix)），直连/本地解析走国内 DNS（\(directIP)\(directSuffix)）——规则分流下已走代理的 AI 服务不会泄露 DNS",
+                    checkedAt: checkedAt
+                )
+            }
+
+            if proxy.status == .leaked {
+                let dnsIsCN = proxy.resolverGeo.map(isChinaMainlandDNS) ?? false
+                let leakIP = dnsIsCN ? proxyIP : (proxy.ednsIP ?? proxyIP)
+                let rawGeo = dnsIsCN ? proxy.resolverGeo : (proxy.ednsGeo ?? proxy.resolverGeo)
+                let leakSuffix = formattedGeoSuffix(rawGeo)
+                return DNSLeakProbeResult(
+                    status: .leaked,
+                    resolverIP: proxy.resolverIP,
+                    resolverGeo: proxy.resolverGeo,
+                    ednsIP: proxy.ednsIP,
+                    ednsGeo: proxy.ednsGeo,
+                    proxyResolverIP: proxy.resolverIP,
+                    proxyResolverGeo: proxy.resolverGeo,
+                    directResolverIP: direct.resolverIP,
+                    directResolverGeo: direct.resolverGeo,
+                    probeScope: "dual",
+                    detail: "随机未知域名命中了国内 DNS \(leakIP)\(leakSuffix)——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析",
+                    checkedAt: checkedAt
+                )
+            }
+
+            let chosen = proxy.status != .unknown ? proxy : direct
+            return DNSLeakProbeResult(
+                status: chosen.status,
+                resolverIP: chosen.resolverIP,
+                resolverGeo: chosen.resolverGeo,
+                ednsIP: chosen.ednsIP,
+                ednsGeo: chosen.ednsGeo,
+                proxyResolverIP: proxy.resolverIP,
+                proxyResolverGeo: proxy.resolverGeo,
+                directResolverIP: direct.resolverIP,
+                directResolverGeo: direct.resolverGeo,
+                probeScope: "dual",
+                detail: chosen.detail,
+                checkedAt: checkedAt
+            )
         }
 
+        if let proxy = proxyResult {
+            let ip = proxy.resolverIP ?? "-"
+            let suffix = formattedGeoSuffix(proxy.resolverGeo)
+            let detail: String
+            switch proxy.status {
+            case .safe:
+                detail = "代理通道 DNS 解析出口正常：\(ip)\(suffix)"
+            case .leaked:
+                let dnsIsCN = proxy.resolverGeo.map(isChinaMainlandDNS) ?? false
+                let leakIP = dnsIsCN ? ip : (proxy.ednsIP ?? ip)
+                let rawGeo = dnsIsCN ? proxy.resolverGeo : (proxy.ednsGeo ?? proxy.resolverGeo)
+                let leakSuffix = formattedGeoSuffix(rawGeo)
+                detail = "代理通道对随机测试域名命中了国内 DNS \(leakIP)\(leakSuffix)——若开启规则分流，多因 GEOIP,CN 触发本地预解析"
+            case .splitRouting, .unknown:
+                detail = proxy.detail
+            }
+            return DNSLeakProbeResult(
+                status: proxy.status,
+                resolverIP: proxy.resolverIP,
+                resolverGeo: proxy.resolverGeo,
+                ednsIP: proxy.ednsIP,
+                ednsGeo: proxy.ednsGeo,
+                proxyResolverIP: proxy.resolverIP,
+                proxyResolverGeo: proxy.resolverGeo,
+                directResolverIP: nil,
+                directResolverGeo: nil,
+                probeScope: "proxy",
+                detail: detail,
+                checkedAt: checkedAt
+            )
+        }
+
+        if let direct = directResult {
+            let ip = direct.resolverIP ?? "-"
+            let suffix = formattedGeoSuffix(direct.resolverGeo)
+            let detail: String
+            switch direct.status {
+            case .safe:
+                detail = "DNS 解析出口正常：\(ip)\(suffix)"
+            case .leaked:
+                let dnsIsCN = direct.resolverGeo.map(isChinaMainlandDNS) ?? false
+                let leakIP = dnsIsCN ? ip : (direct.ednsIP ?? ip)
+                let rawGeo = dnsIsCN ? direct.resolverGeo : (direct.ednsGeo ?? direct.resolverGeo)
+                let leakSuffix = formattedGeoSuffix(rawGeo)
+                detail = "随机测试域名命中了国内 DNS \(leakIP)\(leakSuffix)——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析"
+            case .splitRouting, .unknown:
+                detail = direct.detail
+            }
+            return DNSLeakProbeResult(
+                status: direct.status,
+                resolverIP: direct.resolverIP,
+                resolverGeo: direct.resolverGeo,
+                ednsIP: direct.ednsIP,
+                ednsGeo: direct.ednsGeo,
+                proxyResolverIP: nil,
+                proxyResolverGeo: nil,
+                directResolverIP: direct.resolverIP,
+                directResolverGeo: direct.resolverGeo,
+                probeScope: "direct",
+                detail: detail,
+                checkedAt: checkedAt
+            )
+        }
+
+        return DNSLeakProbeResult(
+            status: .unknown,
+            resolverIP: nil,
+            resolverGeo: nil,
+            ednsIP: nil,
+            ednsGeo: nil,
+            proxyResolverIP: nil,
+            proxyResolverGeo: nil,
+            directResolverIP: nil,
+            directResolverGeo: nil,
+            probeScope: nil,
+            detail: "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
+            checkedAt: checkedAt
+        )
+    }
+
+    static func probeDNSLeak(proxyHost: String, proxyPort: Int, exitCountry: String?) -> DNSLeakProbeResult {
+        let now = Date()
+        var proxyRes: DNSLeakProbeResult? = nil
+        var directRes: DNSLeakProbeResult? = nil
+
         if !proxyHost.isEmpty && proxyPort > 0 {
-            let tok2 = randomDNSToken()
-            let proxyOut = runTool(
+            let group = DispatchGroup()
+            let queue = DispatchQueue.global(qos: .utility)
+
+            group.enter()
+            queue.async {
+                let tok = randomDNSToken()
+                let proxyOut = runTool(
+                    "/usr/bin/curl",
+                    args: ["-sS", "--max-time", "4.5", "-x", "http://\(proxyHost):\(proxyPort)", "http://\(tok).edns.ip-api.com/json"],
+                    timeout: 6.0
+                )
+                proxyRes = parseDNSLeakJSON(proxyOut, exitCountry: exitCountry, checkedAt: now)
+                group.leave()
+            }
+
+            group.enter()
+            queue.async {
+                let tok = randomDNSToken()
+                let directOut = runTool(
+                    "/usr/bin/curl",
+                    args: ["-sS", "--max-time", "4.5", "--noproxy", "*", "http://\(tok).edns.ip-api.com/json"],
+                    timeout: 6.0
+                )
+                directRes = parseDNSLeakJSON(directOut, exitCountry: exitCountry, checkedAt: now)
+                group.leave()
+            }
+
+            group.wait()
+            if proxyRes != nil || directRes != nil {
+                return combineDNSLeakProbes(proxyResult: proxyRes, directResult: directRes, checkedAt: now)
+            }
+        } else {
+            let tok = randomDNSToken()
+            let directOut = runTool(
                 "/usr/bin/curl",
-                args: ["-sS", "--max-time", "4.5", "-x", "http://\(proxyHost):\(proxyPort)", "http://\(tok2).edns.ip-api.com/json"],
+                args: ["-sS", "--max-time", "4.5", "--noproxy", "*", "http://\(tok).edns.ip-api.com/json"],
                 timeout: 6.0
             )
-            if let res = parseDNSLeakJSON(proxyOut, exitCountry: exitCountry, checkedAt: now) {
-                return res
+            directRes = parseDNSLeakJSON(directOut, exitCountry: exitCountry, checkedAt: now)
+            if directRes != nil {
+                return combineDNSLeakProbes(proxyResult: nil, directResult: directRes, checkedAt: now)
             }
         }
 
@@ -1098,22 +1292,19 @@ enum SystemCollectors {
                         resolverGeo: "China Public DNS",
                         ednsIP: nil,
                         ednsGeo: nil,
-                        detail: "系统 DNS 包含国内服务器 (\(dnsIP))，建议改为海外加密 DNS",
+                        proxyResolverIP: nil,
+                        proxyResolverGeo: nil,
+                        directResolverIP: dnsIP,
+                        directResolverGeo: "China Public DNS",
+                        probeScope: "system",
+                        detail: "系统 DNS 包含国内服务器 (\(dnsIP))；如开启规则分流请确保 AI 域名走代理规则并关闭浏览器安全 DNS",
                         checkedAt: now
                     )
                 }
             }
         }
 
-        return DNSLeakProbeResult(
-            status: .unknown,
-            resolverIP: nil,
-            resolverGeo: nil,
-            ednsIP: nil,
-            ednsGeo: nil,
-            detail: "暂未获取到 DNS 出口信息，可点击「重新体检」重试",
-            checkedAt: now
-        )
+        return combineDNSLeakProbes(proxyResult: nil, directResult: nil, checkedAt: now)
     }
 
     private static func formatUTCOffset(_ seconds: Int) -> String {

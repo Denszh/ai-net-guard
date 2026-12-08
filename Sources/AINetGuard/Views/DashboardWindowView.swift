@@ -3,9 +3,9 @@ import SwiftUI
 
 enum DashboardNavTab: String, CaseIterable, Identifiable {
     case overview = "总览看板"
+    case tools = "体检工具"
     case connections = "实时会话"
     case stats = "流量统计"
-    case tools = "体检工具"
     case alerts = "告警日志"
 
     var id: String { rawValue }
@@ -25,6 +25,7 @@ struct DashboardWindowView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject private var updater = UpdateManager.shared
+    @ObservedObject private var starStore = StarPromptStore.shared
 
     @State private var selectedTab: DashboardNavTab = .overview
     @State private var selectedRouteAppId: String? = nil
@@ -37,6 +38,7 @@ struct DashboardWindowView: View {
     @State private var quickRouteTarget: QuickRouteTarget? = nil
     @State private var showUpdateSheet: Bool = false
     @State private var showFeedbackSheet: Bool = false
+    @State private var showGlassControls: Bool = false
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -78,6 +80,7 @@ struct DashboardWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
+        .environment(\.glassTint, engine.settings.glassTint)
         .preferredColorScheme(engine.settings.themeMode.preferredScheme)
         .sheet(item: $quickRouteTarget) { target in
             AppRouteQuickSheet(appId: target.id)
@@ -92,11 +95,13 @@ struct DashboardWindowView: View {
             )
             .environmentObject(engine)
             .environment(\.appPalette, palette)
+            .environment(\.glassTint, engine.settings.glassTint)
         }
         .sheet(isPresented: $showFeedbackSheet) {
             IssueFeedbackSheet(onDismiss: { showFeedbackSheet = false })
                 .environmentObject(engine)
                 .environment(\.appPalette, palette)
+                .environment(\.glassTint, engine.settings.glassTint)
         }
     }
 
@@ -121,27 +126,53 @@ struct DashboardWindowView: View {
             .padding(.top, 34)
             .padding(.bottom, 12)
 
-            List(DashboardNavTab.allCases, selection: $selectedTab) { tab in
-                HStack(spacing: 7) {
-                    Image(systemName: tab.icon)
-                        .font(.system(size: 12.5))
-                        .frame(width: 16)
-                    Text(tab.rawValue)
-                        .font(.system(size: 12.5))
-                    Spacer()
-                    if tab == .alerts && !engine.alerts.isEmpty {
-                        Text("\(engine.alerts.count)")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1)
-                            .background(palette.danger)
-                            .foregroundStyle(Color.white)
-                            .clipShape(Capsule())
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(DashboardNavTab.allCases) { tab in
+                        let isSelected = selectedTab == tab
+                        Button {
+                            selectedTab = tab
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                    .frame(width: 16)
+                                    .foregroundStyle(isSelected ? palette.tunnel : palette.textSecondary)
+                                Text(tab.rawValue)
+                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                                Spacer()
+                                if tab == .alerts && !engine.alerts.isEmpty {
+                                    Text("\(engine.alerts.count)")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(palette.danger)
+                                        .foregroundStyle(Color.white)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.72))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08), lineWidth: 0.5)
+                                        )
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .tag(tab)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
-            .listStyle(.sidebar)
+            .scrollIndicators(.hidden)
 
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -164,7 +195,7 @@ struct DashboardWindowView: View {
                     HelpGlossaryPopoverView(
                         onReopenOnboarding: {
                             showHelpGlossary = false
-                            selectedTab = .overview
+                            OnboardingWindowController.shared.show(engine: engine, initialStep: .scan)
                         },
                         onOpenAbout: {
                             showHelpGlossary = false
@@ -193,15 +224,19 @@ struct DashboardWindowView: View {
                         }
                     }
                 } label: {
+                    let isReady: Bool = {
+                        if case .readyToInstall = updater.state { return true }
+                        return false
+                    }()
                     HStack(spacing: 6) {
-                        Image(systemName: updater.availableUpdate != nil ? "arrow.down.circle.fill" : "arrow.down.circle")
+                        Image(systemName: isReady ? "arrow.triangle.2.circlepath.circle.fill" : (updater.availableUpdate != nil ? "arrow.down.circle.fill" : "arrow.down.circle"))
                             .font(.system(size: 11.5))
-                            .foregroundStyle(updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary)
-                        Text(updater.availableUpdate.map { "更新 \($0.version)" } ?? "更新日志")
+                            .foregroundStyle(isReady ? palette.safe : (updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary))
+                        Text(isReady ? "重启更新 \(updater.availableUpdate?.version ?? "")" : (updater.availableUpdate.map { "更新 \($0.version)" } ?? "更新日志"))
                             .font(.system(size: 11.5, weight: .medium))
                         Spacer()
                     }
-                    .foregroundStyle(updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary)
+                    .foregroundStyle(isReady ? palette.safe : (updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .liquidGlassPill()
@@ -240,6 +275,89 @@ struct DashboardWindowView: View {
                     .liquidGlassPill()
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    showGlassControls.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11.5))
+                        Text("玻璃质感")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                        Text("\(Int((engine.settings.glassTint * 100).rounded()))%")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .liquidGlassPill()
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showGlassControls, arrowEdge: .trailing) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("外观与玻璃质感")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+
+                        Picker("", selection: Binding(
+                            get: { engine.settings.themeMode },
+                            set: { var s = engine.settings; s.themeMode = $0; engine.updateSettings(s) }
+                        )) {
+                            ForEach(AppThemeMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("玻璃着色深度")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                Text("\(Int((engine.settings.glassTint * 100).rounded()))%")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(palette.textSecondary)
+                                if abs(engine.settings.glassTint - 0.45) > 0.02 {
+                                    Button("默认") {
+                                        var s = engine.settings
+                                        s.glassTint = 0.45
+                                        engine.updateSettings(s)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(palette.tunnel)
+                                }
+                            }
+
+                            Slider(
+                                value: Binding(
+                                    get: { engine.settings.glassTint },
+                                    set: { val in
+                                        var s = engine.settings
+                                        s.glassTint = val
+                                        engine.updateSettings(s)
+                                    }
+                                ),
+                                in: 0.0...1.0
+                            )
+                            .controlSize(.small)
+
+                            HStack {
+                                Text("极透玻璃")
+                                Spacer()
+                                Text("高对比磨砂")
+                            }
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.textMuted)
+                        }
+                    }
+                    .padding(12)
+                    .frame(width: 248)
+                    .environment(\.appPalette, palette)
+                }
 
                 Button {
                     SettingsWindowController.shared.show(engine: engine)
@@ -328,6 +446,8 @@ struct DashboardWindowView: View {
         ScrollView {
             VStack(spacing: 12) {
                 heroProtectionBanner
+
+                OnboardingStatusStrip(engine: engine, fromPopover: false)
 
                 if let notice = engine.networkGuardNotice {
                     HStack(spacing: 8) {
@@ -479,11 +599,16 @@ struct DashboardWindowView: View {
                     }
                 }
 
-                SecurityHealthStrip(engine: engine, compact: false, onJumpToTools: {
-                    selectedTab = .tools
-                })
+                if starStore.shouldShow(
+                    healthScore: engine.healthReport?.score ?? 0,
+                    hasLeak: engine.overallStatus == .leak
+                ) {
+                    StarPromptBannerCard(compact: false)
+                }
             }
             .padding(16)
+            .animation(.easeOut(duration: 0.2), value: starStore.justStarred)
+            .animation(.easeOut(duration: 0.2), value: starStore.isStarred)
         }
     }
 
@@ -508,15 +633,15 @@ struct DashboardWindowView: View {
 
         let detail: String = {
             if isLeak {
-                return "存在绕过代理直连或出口 IP 偏离风险，请立即核查下方告警与应用连接。"
+                return "存在直连或出口漂移风险，请立即核查下方告警。"
             }
             if isPaused {
-                return "暂停期间不会自动冻结或退出应用，倒计时结束后自动恢复保护并复检。"
+                return "暂停期间不自动冻结应用，倒计时结束后恢复保护。"
             }
             if ksEnabled {
-                return "代理断开、偷偷直连或出口 IP 突然变动时，将自动「\(engine.settings.killSwitchAction.shortLabel)」防止账号风控。"
+                return "代理断开或出口变动时自动「\(engine.settings.killSwitchAction.shortLabel)」防护。"
             }
-            return "目前仅记录流量和出口状态；建议开启右侧「断网保护」防止意外直连风控。"
+            return "当前仅记录流量与出口，建议开启右侧「断网保护」。"
         }()
 
         return HStack(spacing: 12) {
@@ -680,10 +805,23 @@ struct DashboardWindowView: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
-                Text(engine.tunnelHealth.claudeSettingsBound ? "✓ Claude 终端已绑定代理" : "⚠️ Claude 终端未绑定代理")
-                    .font(.system(size: 10))
-                    .foregroundStyle(engine.tunnelHealth.claudeSettingsBound ? palette.safe : palette.warning)
-                    .lineLimit(1)
+                let auditScore = engine.healthReport?.score ?? 0
+                if engine.settings.hasClaudeEnabled && !engine.tunnelHealth.claudeSettingsBound && engine.tunnelHealth.proxyPortOpen {
+                    Button {
+                        OnboardingWindowController.shared.show(engine: engine, initialStep: .checklist)
+                    } label: {
+                        Text("⚠️ Claude 终端未绑定代理 · 去处理 →")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.warning)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("安全体检评分 \(auditScore)/100")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(auditScore >= 85 ? palette.safe : palette.warning)
+                        .lineLimit(1)
+                }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)

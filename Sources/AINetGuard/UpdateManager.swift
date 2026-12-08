@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import UserNotifications
 
 /// Syrtis-inspired zero-dependency GitHub Releases auto-updater:
 /// - Background silent check 5s after launch and every 6 hours when running from an `.app` bundle
@@ -22,6 +23,7 @@ final class UpdateManager: ObservableObject {
         case upToDate(Date)
         case available(UpdateReleaseInfo)
         case downloading(Double, UpdateReleaseInfo)
+        case readyToInstall(UpdateReleaseInfo)
         case installing(UpdateReleaseInfo)
         case error(String)
     }
@@ -33,6 +35,17 @@ final class UpdateManager: ObservableObject {
 
     private var backgroundTask: Task<Void, Never>?
     private weak var observedEngine: MonitorEngine?
+    private var stagedBundle: (release: UpdateReleaseInfo, appURL: URL, workDir: URL)?
+    private var isSilentlyStaging: Bool = false
+    private var hasSpawnedSwap: Bool = false
+
+    private static let notifiedStagedVersionKey = "aiNetGuard.notifiedStagedVersion"
+
+    nonisolated static var stagingRootURL: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
+        return caches.appendingPathComponent("AINetGuard/staged-update", isDirectory: true)
+    }
 
     nonisolated static var isBundleAvailable: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
@@ -73,10 +86,198 @@ final class UpdateManager: ObservableObject {
                         proxyHost: proxyHost,
                         proxyPort: proxyPort
                     )
+                    if engine.settings.autoDownloadUpdates,
+                       let rel = self.availableUpdate,
+                       rel.asset != nil {
+                        await self.stageUpdateSilently(
+                            release: rel,
+                            proxyHost: proxyHost,
+                            proxyPort: proxyPort
+                        )
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 6 * 3600 * 1_000_000_000)
             }
         }
+    }
+
+    func cleanupObsoleteStagedUpdates() {
+        let fm = FileManager.default
+        let root = Self.stagingRootURL
+        guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+            return
+        }
+        let cur = Self.currentVersion
+        for dir in children {
+            let ver = dir.lastPathComponent
+            if !Self.isNewerVersion(ver, than: cur) {
+                try? fm.removeItem(at: dir)
+                continue
+            }
+            if let appURL = Self.findAppBundle(in: dir) {
+                let exeURL = appURL.appendingPathComponent("Contents/MacOS/AINetGuard")
+                if fm.isExecutableFile(atPath: exeURL.path) {
+                    let rel = UpdateReleaseInfo(
+                        tagName: "v\(ver)",
+                        version: ver,
+                        title: "AI NetGuard v\(ver)",
+                        body: "",
+                        htmlURL: Self.releasesURL,
+                        isPrerelease: ver.contains("-"),
+                        publishedAt: nil,
+                        asset: nil
+                    )
+                    stagedBundle = (rel, appURL, dir)
+                    if availableUpdate == nil {
+                        availableUpdate = rel
+                    }
+                    state = .readyToInstall(rel)
+                }
+            }
+        }
+    }
+
+    func stageUpdateSilently(release: UpdateReleaseInfo, proxyHost: String?, proxyPort: Int?) async {
+        guard Self.isBundleAvailable, !isSilentlyStaging else { return }
+        guard let asset = release.asset else { return }
+        let targetApp = Self.resolveTargetAppURL()
+        let targetParent = targetApp.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: targetParent.path) else { return }
+
+        if let staged = stagedBundle,
+           staged.release.version == release.version,
+           FileManager.default.fileExists(atPath: staged.appURL.path) {
+            stagedBundle = (release, staged.appURL, staged.workDir)
+            if case .available = state {
+                state = .readyToInstall(release)
+            }
+            return
+        }
+
+        switch state {
+        case .downloading, .installing:
+            return
+        default:
+            break
+        }
+
+        isSilentlyStaging = true
+        defer { isSilentlyStaging = false }
+
+        let versionDir = Self.stagingRootURL.appendingPathComponent(release.version, isDirectory: true)
+        let zipURL = versionDir.appendingPathComponent(asset.name)
+        let fm = FileManager.default
+
+        do {
+            try? fm.removeItem(at: versionDir)
+            try fm.createDirectory(at: versionDir, withIntermediateDirectories: true)
+
+            let data = try await downloadBytesWithProgress(
+                from: asset.downloadURL,
+                expectedBytes: asset.size,
+                proxyHost: proxyHost,
+                proxyPort: proxyPort,
+                onProgress: { _ in }
+            )
+
+            if let expectedSHA = asset.sha256Digest, !expectedSHA.isEmpty {
+                let actualSHA = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                guard actualSHA.lowercased() == expectedSHA.lowercased() else {
+                    try? fm.removeItem(at: versionDir)
+                    return
+                }
+            }
+
+            try data.write(to: zipURL, options: .atomic)
+            let prepRes = await Task.detached(priority: .utility) { () -> Result<URL, Error> in
+                Self.prepareStagedBundle(zipURL: zipURL, workDir: versionDir)
+            }.value
+            try? fm.removeItem(at: zipURL)
+
+            guard case .success(let stagedApp) = prepRes else {
+                try? fm.removeItem(at: versionDir)
+                return
+            }
+
+            stagedBundle = (release, stagedApp, versionDir)
+            state = .readyToInstall(release)
+            notifyStagedUpdateReady(release: release)
+        } catch {
+            try? fm.removeItem(at: versionDir)
+            if case .available = state {
+                // Keep .available state silently without disturbing user
+            }
+        }
+    }
+
+    private func notifyStagedUpdateReady(release: UpdateReleaseInfo) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: Self.notifiedStagedVersionKey) == release.version {
+            return
+        }
+        defaults.set(release.version, forKey: Self.notifiedStagedVersionKey)
+
+        let content = UNMutableNotificationContent()
+        content.title = "AI NetGuard 新版本已就绪"
+        content.body = "v\(release.version) 已在后台下载校验完成，点击重启即可升级，或将在退出后自动生效。"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "ainetguard-staged-\(release.version)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    func installStagedAndRelaunch() {
+        guard !hasSpawnedSwap,
+              let staged = stagedBundle,
+              FileManager.default.fileExists(atPath: staged.appURL.path) else {
+            return
+        }
+        let targetApp = Self.resolveTargetAppURL()
+        let targetParent = targetApp.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: targetParent.path) else {
+            NSWorkspace.shared.activateFileViewerSelecting([staged.appURL])
+            state = .error("无权写入 \(targetParent.path)，已在 Finder 打开新版本包，请手动拖入替换")
+            return
+        }
+
+        state = .installing(staged.release)
+        do {
+            hasSpawnedSwap = true
+            try Self.spawnSwapAndRelaunch(
+                stagedApp: staged.appURL,
+                targetApp: targetApp,
+                cleanupDir: staged.workDir,
+                waitForPID: getpid(),
+                relaunch: true
+            )
+            MonitorEngine.activeShared?.resumeAllFrozenApps()
+            MonitorEngine.activeShared?.flushStats()
+            NSApplication.shared.terminate(nil)
+        } catch {
+            hasSpawnedSwap = false
+            state = .error("启动升级失败: \(error.localizedDescription)")
+        }
+    }
+
+    func applyStagedUpdateOnQuitIfNeeded() {
+        guard !hasSpawnedSwap,
+              observedEngine?.settings.autoDownloadUpdates ?? true,
+              let staged = stagedBundle,
+              FileManager.default.fileExists(atPath: staged.appURL.path) else {
+            return
+        }
+        let targetApp = Self.resolveTargetAppURL()
+        let targetParent = targetApp.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: targetParent.path) else { return }
+
+        hasSpawnedSwap = true
+        try? Self.spawnSwapAndRelaunch(
+            stagedApp: staged.appURL,
+            targetApp: targetApp,
+            cleanupDir: staged.workDir,
+            waitForPID: getpid(),
+            relaunch: false
+        )
     }
 
     func rescheduleBackgroundChecks(engine: MonitorEngine) {
@@ -121,7 +322,14 @@ final class UpdateManager: ObservableObject {
             recentReleases = releases
             if let release = releases.first, Self.isNewerVersion(release.version, than: Self.currentVersion) {
                 availableUpdate = release
-                state = .available(release)
+                if let staged = stagedBundle,
+                   staged.release.version == release.version,
+                   FileManager.default.fileExists(atPath: staged.appURL.path) {
+                    stagedBundle = (release, staged.appURL, staged.workDir)
+                    state = .readyToInstall(release)
+                } else {
+                    state = .available(release)
+                }
             } else {
                 availableUpdate = nil
                 state = .upToDate(now)
@@ -138,7 +346,17 @@ final class UpdateManager: ObservableObject {
     }
 
     func downloadAndInstallUpdate(proxyHost: String?, proxyPort: Int?) async {
-        guard let release = availableUpdate, let asset = release.asset else {
+        guard let release = availableUpdate else {
+            state = .error("当前版本未找到可下载的 macOS 安装包")
+            return
+        }
+        if let staged = stagedBundle,
+           staged.release.version == release.version,
+           FileManager.default.fileExists(atPath: staged.appURL.path) {
+            installStagedAndRelaunch()
+            return
+        }
+        guard let asset = release.asset else {
             state = .error("当前版本未找到可下载的 macOS 安装包")
             return
         }
@@ -205,11 +423,13 @@ final class UpdateManager: ObservableObject {
                 return
             }
 
+            hasSpawnedSwap = true
             try Self.spawnSwapAndRelaunch(
                 stagedApp: stagedApp,
                 targetApp: targetApp,
                 cleanupDir: tempDir,
-                waitForPID: getpid()
+                waitForPID: getpid(),
+                relaunch: true
             )
 
             MonitorEngine.activeShared?.resumeAllFrozenApps()
@@ -449,6 +669,12 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.15": [
+            (.feature, "新增 5 步图形化首次配置向导，支持客户端识别、住宅 IP 配置、应用挑选与实时网络复检；同步上线 macOS / Windows 一键终端安装脚本。"),
+            (.improvement, "优化 DNS 防泄露双路径检测与分流建议，避免影响国内网站与企业内网；住宅 IP 节点生成器默认直连，按需勾选前置中转并自动适配客户端格式。"),
+            (.improvement, "精简主面板顶部与底部布局、重排设置侧栏分组，反馈弹窗精简为「Bug 反馈 / 功能建议」，支持一键点亮 GitHub Star 并在点亮后自动隐藏入口。"),
+            (.fix, "修复未监控 Claude 时安全体检评分无法达到 100 分的问题，以及切换监控应用瞬间残留旧采样引发的直连误报。")
+        ],
         "1.3.14": [
             (.feature, "安全体检新增「DNS 防泄露」环境建议，检测国内 DNS 解析出口并提供一键整改指引（不扣核心评分）。"),
             (.feature, "安全体检新增「时区一致性」环境建议，按 UTC 偏移比对本地与出口地区时区并提供快捷设置入口。"),
@@ -898,7 +1124,8 @@ final class UpdateManager: ObservableObject {
         stagedApp: URL,
         targetApp: URL,
         cleanupDir: URL,
-        waitForPID: Int32
+        waitForPID: Int32,
+        relaunch: Bool = true
     ) throws {
         let scriptURL = cleanupDir.appendingPathComponent("apply-update.sh")
         let cliLink = AgentPromptBuilder.cliSymlinkURL.path
@@ -906,6 +1133,7 @@ final class UpdateManager: ObservableObject {
         let q = { (s: String) -> String in
             "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
+        let relaunchLine = relaunch ? "/usr/bin/open -n \"$TARGET\"" : ""
 
         let script = """
         #!/bin/sh
@@ -934,7 +1162,7 @@ final class UpdateManager: ObservableObject {
             ln -sfn "$TARGET/Contents/MacOS/AINetGuard" "$CLI_LINK"
           fi
           rm -rf "$CLEANUP"
-          /usr/bin/open -n "$TARGET"
+          \(relaunchLine)
         else
           [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET"
           exit 1
@@ -987,7 +1215,6 @@ private final class SyncDataBox: @unchecked Sendable {
 
 enum FeedbackKind: String, CaseIterable, Identifiable, Sendable {
     case bug = "Bug 反馈"
-    case compat = "代理/TUN 兼容"
     case feature = "功能建议"
 
     var id: String { rawValue }
@@ -995,7 +1222,6 @@ enum FeedbackKind: String, CaseIterable, Identifiable, Sendable {
     var titlePrefix: String {
         switch self {
         case .bug: return "[Bug] "
-        case .compat: return "[Compat] "
         case .feature: return "[Feature] "
         }
     }
@@ -1003,7 +1229,6 @@ enum FeedbackKind: String, CaseIterable, Identifiable, Sendable {
     var labels: String {
         switch self {
         case .bug: return "bug,auto-triage"
-        case .compat: return "bug,proxy-compat,auto-triage"
         case .feature: return "enhancement,auto-triage"
         }
     }

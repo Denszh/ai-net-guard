@@ -146,6 +146,62 @@ enum AgentPromptBuilder {
         return lines.joined(separator: "\n")
     }
 
+    static func onboardingRulePrompt(
+        format: RuleClientFormat,
+        policyName: String,
+        services: Set<RuleServiceGroup>,
+        exportedPath: String?,
+        staticNodeSnippet: String?,
+        health: TunnelHealth
+    ) -> String {
+        let exe = resolvedExecutablePath
+        let cmd = preferredCLICommand()
+        let policy = policyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "PROXY"
+            : policyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formatArg = RuleGenerator.cliFormatArg(format)
+        let serviceSlugs = services.map { group -> String in
+            switch group {
+            case .claude: return "claude"
+            case .openai: return "openai"
+            case .cursor: return "cursor"
+            case .grok: return "grok"
+            case .gemini: return "gemini"
+            }
+        }.sorted().joined(separator: ",")
+        let activeServices = serviceSlugs.isEmpty ? "claude,openai,cursor" : serviceSlugs
+        let guide = RuleGenerator.guide(for: format)
+
+        var lines: [String] = [
+            "请作为我的 macOS 网络配置助手，帮我把 AI NetGuard 生成的 \(format.rawValue) 规则安全导入到当前代理客户端（节点/策略名：`\(policy)`），确保所选 AI 流量稳定走该出口。",
+            ""
+        ]
+        if let snippet = staticNodeSnippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
+            lines.append("【我准备的住宅 / ISP 节点配置（如需添加请先配置到客户端节点列表）】")
+            lines.append("```")
+            lines.append(snippet)
+            lines.append("```")
+            lines.append("")
+        }
+        lines.append("当前代理：\(health.detectedProxySource) (\(health.detectedProxyHost):\(health.detectedProxyPort))")
+        lines.append("```bash")
+        if !isCLIInstalled() {
+            lines.append("\"\(exe)\" install-cli")
+        }
+        lines.append("\(cmd) rules --format \(formatArg) --services \(activeServices) --policy \"\(policy)\"")
+        if let exportedPath, !exportedPath.isEmpty {
+            lines.append("# 或直接读取已导出的规则文件: \(exportedPath)")
+        }
+        lines.append("\(cmd) audit")
+        lines.append("```")
+        lines.append("导入位置：\(guide.steps.first ?? "")")
+        if format == .shadowrocket {
+            lines.append("- **Shadowrocket 注意**：请作为「配置 → 模块」独立启用，切勿直接覆盖或改写用户当前主配置文件（`.conf`）。")
+        }
+        lines.append("完成后请帮我运行 `\(cmd) audit` 确认所有核心防护项已达标。")
+        return lines.joined(separator: "\n")
+    }
+
     static func auditFixPrompt(
         report: HealthAuditReport,
         health: TunnelHealth,
@@ -213,9 +269,9 @@ enum AgentPromptBuilder {
                 suggestedCmds.append("open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\"  # 开启系统防火墙")
             case "dns_leak":
                 if let proxyApp = RuleGenerator.preferredProxyApp(for: health) {
-                    suggestedCmds.append("open \"\(proxyApp.path)\"  # 改用海外加密 DNS（DoH）并关闭系统 DNS 回退")
+                    suggestedCmds.append("open \"\(proxyApp.path)\"  # 优先确认 AI 域名命中 DOMAIN-SUFFIX 代理且 IP-CIDR 带 no-resolve，并关闭浏览器安全 DNS；若切海外 DoH 请保留内网 [Host]/nameserver-policy")
                 } else {
-                    suggestedCmds.append("# 在代理客户端将 DNS 改为海外加密 DNS（如 https://1.1.1.1/dns-query）并关闭系统 DNS 回退")
+                    suggestedCmds.append("# 确保 AI 域名走 DOMAIN-SUFFIX 代理且 IP-CIDR 带 no-resolve，并关闭浏览器安全 DNS；若改用海外 DoH 请为内网保留本地分流")
                 }
             case "timezone_match":
                 suggestedCmds.append("open \"x-apple.systempreferences:com.apple.Date-Time-Settings.extension\"  # 调整系统时区与出口一致")
@@ -249,9 +305,9 @@ enum AgentPromptBuilder {
             case "macos_firewall": return "open \"x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall\""
             case "dns_leak":
                 if let proxyApp = RuleGenerator.preferredProxyApp(for: health) {
-                    return "open \"\(proxyApp.path)\"  # 改用海外 DoH DNS 并关闭系统 DNS 回退"
+                    return "open \"\(proxyApp.path)\"  # 确认 AI 规则带 no-resolve 并关闭浏览器安全 DNS；若切海外 DoH 请保留内网分流"
                 }
-                return "\(cmd) audit"
+                return "\(cmd) rules --format clash  # 确保 AI 域名走代理规则且 IP-CIDR 带 no-resolve"
             case "timezone_match": return "open \"x-apple.systempreferences:com.apple.Date-Time-Settings.extension\""
             default: return "\(cmd) audit"
             }
