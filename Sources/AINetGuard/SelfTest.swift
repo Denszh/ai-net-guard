@@ -1034,6 +1034,83 @@ enum SelfTest {
             ok = false
         }
 
+        let cal = Calendar(identifier: .gregorian)
+        let d0 = cal.date(from: DateComponents(year: 2026, month: 12, day: 1))!
+        let d1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 2))!
+        let d2 = cal.date(from: DateComponents(year: 2026, month: 12, day: 3))!
+        let k0 = StatsStore.dateKey(for: d0)
+        let k1 = StatsStore.dateKey(for: d1)
+        let k2 = StatsStore.dateKey(for: d2)
+        let mockStats: [String: DailyStatsRecord] = [
+            k0: DailyStatsRecord(dateKey: k0, totalBytesIn: 100, totalBytesOut: 50),
+            k2: DailyStatsRecord(dateKey: k2, totalBytesIn: 200, totalBytesOut: 100)
+        ]
+        let forwardSeries = StatsStore.dateRangeSeries(from: mockStats, startDate: d0, endDate: d2)
+        let swappedSeries = StatsStore.dateRangeSeries(from: mockStats, startDate: d2, endDate: d0)
+        let aiMock = AISessionSummary(
+            todayTurns: 2,
+            weekTurns: 5,
+            todaySessions: 1,
+            weekSessions: 2,
+            todayInputTokens: 100,
+            todayOutputTokens: 50,
+            todayCacheReadTokens: 0,
+            weekTotalTokens: 450,
+            lastActiveModel: "claude",
+            scannedFiles: 2,
+            dailyBuckets: [
+                k0: AIDailySessionBucket(turns: 3, sessionKeys: ["s1", "shared"], totalTokens: 300),
+                k2: AIDailySessionBucket(turns: 2, sessionKeys: ["shared"], totalTokens: 150)
+            ]
+        )
+        let aiAgg = aiMock.aggregate(forDateKeys: [k0, k1, k2])
+        if forwardSeries.map(\.dateKey) == [k0, k1, k2]
+            && swappedSeries == forwardSeries
+            && forwardSeries[1].totalBytes == 0
+            && forwardSeries.reduce(UInt64(0), { $0 + $1.totalBytes }) == 450
+            && aiAgg.turns == 5
+            && aiAgg.sessions == 2
+            && aiAgg.totalTokens == 450 {
+            print("PASS [stats-date-range]: series=3days swapped=true dedupSessions=2")
+        } else {
+            print("FAIL [stats-date-range]")
+            ok = false
+        }
+
+        let panelBounds = NSRect(x: 0, y: 0, width: 428, height: 590)
+        let detectCenter = GlassPanelResizeEdge.detect(at: NSPoint(x: 200, y: 300), in: panelBounds)
+        let detectLeft = GlassPanelResizeEdge.detect(at: NSPoint(x: 3, y: 300), in: panelBounds)
+        let detectRight = GlassPanelResizeEdge.detect(at: NSPoint(x: 425, y: 300), in: panelBounds)
+        let detectBottom = GlassPanelResizeEdge.detect(at: NSPoint(x: 200, y: 4), in: panelBounds)
+        let detectBL = GlassPanelResizeEdge.detect(at: NSPoint(x: 6, y: 6), in: panelBounds)
+        let detectBR = GlassPanelResizeEdge.detect(at: NSPoint(x: 420, y: 8), in: panelBounds)
+
+        let screenVis = NSRect(x: 0, y: 40, width: 1440, height: 820)
+        let baseFrame = NSRect(x: 500, y: 200, width: 428, height: 590)
+        let fRight = GlassPanelResizeEdge.resizedFrame(from: baseFrame, edge: .right, delta: NSPoint(x: 80, y: 0), visibleFrame: screenVis)
+        let fLeft = GlassPanelResizeEdge.resizedFrame(from: baseFrame, edge: .left, delta: NSPoint(x: -70, y: 0), visibleFrame: screenVis)
+        let fBottom = GlassPanelResizeEdge.resizedFrame(from: baseFrame, edge: .bottom, delta: NSPoint(x: 0, y: -90), visibleFrame: screenVis)
+        let fMinClamp = GlassPanelResizeEdge.resizedFrame(from: baseFrame, edge: .bottomRight, delta: NSPoint(x: -300, y: 300), visibleFrame: screenVis)
+        let compactVis = NSRect(x: 0, y: 0, width: 520, height: 600)
+        let clampedCompact = GlassPanelStyle.clampedSize(NSSize(width: 900, height: 900), visibleFrame: compactVis)
+
+        if detectCenter == .none
+            && detectLeft == .left
+            && detectRight == .right
+            && detectBottom == .bottom
+            && detectBL == .bottomLeft
+            && detectBR == .bottomRight
+            && fRight.width == 508 && fRight.minX == baseFrame.minX && fRight.maxY == baseFrame.maxY
+            && fLeft.width == 498 && fLeft.maxX == baseFrame.maxX && fLeft.maxY == baseFrame.maxY
+            && fBottom.height == 680 && fBottom.maxY == baseFrame.maxY
+            && fMinClamp.width == 428 && fMinClamp.height == 590
+            && clampedCompact.width == 504 && clampedCompact.height == 590 {
+            print("PASS [glass-panel-resize]: edges=ok anchors=maxX/maxY clamp=\(Int(clampedCompact.width))x\(Int(clampedCompact.height))")
+        } else {
+            print("FAIL [glass-panel-resize]")
+            ok = false
+        }
+
         if !runRouteAndGuardTests() {
             ok = false
         }

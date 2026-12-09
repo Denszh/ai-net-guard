@@ -447,6 +447,11 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.16": {
+		{Category: "新功能", Text: "流量统计新增时间范围选择（今日 / 近 7 天 / 近 30 天 / 自定义起止日期），历史统计记录保留周期扩展至 90 天。", Version: "1.3.16"},
+		{Category: "改进", Text: "桌面主窗口新增最小尺寸保护（900×640），防止缩放过小时界面元素挤压错位。", Version: "1.3.16"},
+		{Category: "改进", Text: "同步对齐 v1.3.16 版本号与更新说明。", Version: "1.3.16"},
+	},
 	"1.3.15": {
 		{Category: "新功能", Text: "新增 Windows 一键终端安装脚本，支持自动下载校验并配置桌面图标与命令行。", Version: "1.3.15"},
 		{Category: "改进", Text: "优化 DNS 防泄露双路径检测与分流建议，避免影响国内网站与企业内网；住宅 IP 节点生成器默认直连，按需勾选前置中转并自动适配客户端格式。", Version: "1.3.15"},

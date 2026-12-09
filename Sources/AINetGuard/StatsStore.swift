@@ -29,7 +29,7 @@ enum StatsStore {
     static func save(_ stats: [String: DailyStatsRecord]) {
         do {
             try FileManager.default.createDirectory(at: ConfigStore.appSupportDir, withIntermediateDirectories: true)
-            let cutoff = keyFormatter.string(from: Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date())
+            let cutoff = keyFormatter.string(from: Calendar.current.date(byAdding: .day, value: -90, to: Date()) ?? Date())
             let pruned = stats.filter { $0.key >= cutoff }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
@@ -91,10 +91,31 @@ enum StatsStore {
     static func dailySeries(from stats: [String: DailyStatsRecord], days: Int = 7) -> [DailyStatsRecord] {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
-        return (0..<days).reversed().map { offset in
-            let d = cal.date(byAdding: .day, value: -offset, to: today) ?? today
-            let key = dateKey(for: d)
-            return stats[key] ?? DailyStatsRecord(dateKey: key)
+        let start = cal.date(byAdding: .day, value: -(max(1, days) - 1), to: today) ?? today
+        return dateRangeSeries(from: stats, startDate: start, endDate: today)
+    }
+
+    static func dateRangeSeries(
+        from stats: [String: DailyStatsRecord],
+        startDate: Date,
+        endDate: Date
+    ) -> [DailyStatsRecord] {
+        let cal = Calendar.current
+        let d1 = cal.startOfDay(for: startDate)
+        let d2 = cal.startOfDay(for: endDate)
+        let start = min(d1, d2)
+        let end = max(d1, d2)
+
+        var result: [DailyStatsRecord] = []
+        var cursor = start
+        var steps = 0
+        while cursor <= end && steps < 366 {
+            let key = dateKey(for: cursor)
+            result.append(stats[key] ?? DailyStatsRecord(dateKey: key))
+            guard let next = cal.date(byAdding: .day, value: 1, to: cursor), next > cursor else { break }
+            cursor = next
+            steps += 1
         }
+        return result
     }
 }

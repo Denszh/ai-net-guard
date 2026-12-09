@@ -369,13 +369,46 @@
   </div>
 
   <div id="tab-stats" style="display:none">
+    <div class="glass card" style="margin-bottom:12px">
+      <div class="section-title" style="flex-wrap:wrap;gap:8px;margin-bottom:0">
+        <span>统计时间范围</span>
+        <div class="actions" style="flex-wrap:wrap">
+          <button class="tab-btn active" id="statsRange-today" onclick="setStatsRange('today')">今日</button>
+          <button class="tab-btn" id="statsRange-7d" onclick="setStatsRange('7d')">近 7 天</button>
+          <button class="tab-btn" id="statsRange-30d" onclick="setStatsRange('30d')">近 30 天</button>
+          <button class="tab-btn" id="statsRange-custom" onclick="setStatsRange('custom')">自定义</button>
+        </div>
+      </div>
+      <div id="statsCustomBar" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid rgba(148,163,184,.14);align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div class="actions" style="align-items:center">
+          <input type="date" id="statsStartDate" onchange="onStatsCustomDateChange('start')">
+          <span class="sub">至</span>
+          <input type="date" id="statsEndDate" onchange="onStatsCustomDateChange('end')">
+          <span class="badge" id="statsDaySpan">共 7 天</span>
+        </div>
+        <div class="actions">
+          <button onclick="applyStatsCustomPreset('yesterday')">昨日</button>
+          <button onclick="applyStatsCustomPreset('14d')">近 14 天</button>
+          <button onclick="applyStatsCustomPreset('month')">本月</button>
+          <button onclick="applyStatsCustomPreset('90d')">近 90 天</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid-3" style="margin-bottom:12px">
+      <div class="glass card"><div class="kpi-label">监控流量 (<span id="stTrafficTag">今日</span>)</div><div class="kpi-val" id="stRangeBytes">0 B</div><div class="kpi-sub" id="stRangeBytesMeta">-</div></div>
+      <div class="glass card"><div class="kpi-label">安全合规率</div><div class="kpi-val" id="stRangeSafety">100.0%</div><div class="kpi-sub" id="stRangeLeakMeta">0 次直连告警</div></div>
+      <div class="glass card"><div class="kpi-label">平均延迟</div><div class="kpi-val" id="stRangeLatency">-</div><div class="kpi-sub" id="stRangeDaysMeta">-</div></div>
+    </div>
     <div class="grid-3" style="margin-bottom:12px">
       <div class="glass card"><div class="kpi-label">今日 AI Token</div><div class="kpi-val" id="stTodayTok">0</div><div class="kpi-sub" id="stTodayMeta">-</div></div>
       <div class="glass card"><div class="kpi-label">7 日 AI Token</div><div class="kpi-val" id="stWeekTok">0</div><div class="kpi-sub" id="stWeekMeta">-</div></div>
       <div class="glass card"><div class="kpi-label">最近活跃模型</div><div class="kpi-val" id="stModel">-</div><div class="kpi-sub" id="stFiles">-</div></div>
     </div>
     <div class="glass card">
-      <div class="section-title">最近 14 天安全率与流量汇总</div>
+      <div class="section-title">
+        <span id="statsTableTitle">今日安全率与流量汇总</span>
+        <span class="sub" id="statsTableRangeMeta">-</span>
+      </div>
       <table>
         <thead><tr><th>日期</th><th>总流量</th><th>安全率</th><th>直连告警</th><th>平均延迟</th></tr></thead>
         <tbody id="statsBody"></tbody>
@@ -1011,6 +1044,92 @@ function renderAppsList(snaps) {
   }).join('');
 }
 
+let STATS_RANGE = 'today';
+
+function localDateKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function addDaysLocal(d, delta) {
+  const c = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta);
+  return c;
+}
+
+function ensureStatsDateInputs() {
+  const sEl = document.getElementById('statsStartDate');
+  const eEl = document.getElementById('statsEndDate');
+  if (!sEl || !eEl) return;
+  const today = new Date();
+  const todayStr = localDateKey(today);
+  const minStr = localDateKey(addDaysLocal(today, -89));
+  sEl.min = minStr; sEl.max = todayStr;
+  eEl.min = minStr; eEl.max = todayStr;
+  if (!sEl.value) sEl.value = localDateKey(addDaysLocal(today, -6));
+  if (!eEl.value) eEl.value = todayStr;
+}
+
+function setStatsRange(mode) {
+  STATS_RANGE = mode;
+  ['today', '7d', '30d', 'custom'].forEach(k => {
+    const btn = document.getElementById('statsRange-' + k);
+    if (btn) btn.classList.toggle('active', k === mode);
+  });
+  const bar = document.getElementById('statsCustomBar');
+  if (bar) bar.style.display = (mode === 'custom') ? 'flex' : 'none';
+  if (mode === 'custom') ensureStatsDateInputs();
+  if (STATE) renderStats(STATE);
+}
+
+function onStatsCustomDateChange(which) {
+  ensureStatsDateInputs();
+  const sEl = document.getElementById('statsStartDate');
+  const eEl = document.getElementById('statsEndDate');
+  const todayStr = localDateKey(new Date());
+  if (sEl.value > todayStr) sEl.value = todayStr;
+  if (eEl.value > todayStr) eEl.value = todayStr;
+  if (which === 'start' && sEl.value > eEl.value) eEl.value = sEl.value;
+  if (which === 'end' && eEl.value < sEl.value) sEl.value = eEl.value;
+  if (STATE) renderStats(STATE);
+}
+
+function applyStatsCustomPreset(preset) {
+  ensureStatsDateInputs();
+  const today = new Date();
+  const minDate = addDaysLocal(today, -89);
+  let s = today;
+  let e = today;
+  if (preset === 'yesterday') {
+    s = addDaysLocal(today, -1);
+    e = s;
+  } else if (preset === '14d') {
+    s = addDaysLocal(today, -13);
+  } else if (preset === 'month') {
+    s = new Date(today.getFullYear(), today.getMonth(), 1);
+    if (s < minDate) s = minDate;
+  } else if (preset === '90d') {
+    s = minDate;
+  }
+  document.getElementById('statsStartDate').value = localDateKey(s);
+  document.getElementById('statsEndDate').value = localDateKey(e);
+  if (STATE) renderStats(STATE);
+}
+
+function resolveStatsDateBounds() {
+  const today = new Date();
+  const todayStr = localDateKey(today);
+  if (STATS_RANGE === 'today') return { start: todayStr, end: todayStr, label: '今日' };
+  if (STATS_RANGE === '7d') return { start: localDateKey(addDaysLocal(today, -6)), end: todayStr, label: '近 7 天' };
+  if (STATS_RANGE === '30d') return { start: localDateKey(addDaysLocal(today, -29)), end: todayStr, label: '近 30 天' };
+  ensureStatsDateInputs();
+  let s = document.getElementById('statsStartDate').value || todayStr;
+  let e = document.getElementById('statsEndDate').value || todayStr;
+  if (s > e) { const t = s; s = e; e = t; }
+  return { start: s, end: e, label: `${s.slice(5)} ~ ${e.slice(5)}` };
+}
+
 function renderStats(state) {
   const ai = state.aiSessionSummary || {};
   document.getElementById('stTodayTok').textContent = fmtTok((ai.todayInputTokens||0)+(ai.todayOutputTokens||0)+(ai.todayCacheReadTokens||0));
@@ -1020,14 +1139,47 @@ function renderStats(state) {
   document.getElementById('stModel').textContent = ai.lastActiveModel || '-';
   document.getElementById('stFiles').textContent = `扫描 ${ai.scannedFiles||0} 个本地日志`;
 
-  const days = Object.values(state.dailyStats || {}).sort((a,b) => b.dateKey.localeCompare(a.dateKey)).slice(0, 14);
+  const bounds = resolveStatsDateBounds();
+  const allDaysMap = state.dailyStats || {};
+  const daySpan = Math.max(1, Math.round((new Date(bounds.end + 'T00:00:00') - new Date(bounds.start + 'T00:00:00')) / 86400000) + 1);
+  const spanEl = document.getElementById('statsDaySpan');
+  if (spanEl) spanEl.textContent = `共 ${daySpan} 天`;
+
+  const days = Object.values(allDaysMap)
+    .filter(d => d.dateKey >= bounds.start && d.dateKey <= bounds.end)
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  let sumIn = 0, sumOut = 0, safeSamp = 0, leakSamp = 0, leakEv = 0, latSum = 0, latCnt = 0;
+  days.forEach(d => {
+    sumIn += (d.totalBytesIn || 0);
+    sumOut += (d.totalBytesOut || 0);
+    safeSamp += (d.safeSamples || 0);
+    leakSamp += (d.leakSamples || 0);
+    leakEv += (d.leakEvents || 0);
+    latSum += (d.latencySumMs || 0);
+    latCnt += (d.latencyCount || 0);
+  });
+  const totSamp = safeSamp + leakSamp;
+  const safetyPct = totSamp > 0 ? ((safeSamp / totSamp) * 100).toFixed(1) + '%' : '100.0%';
+  const avgLat = latCnt > 0 ? Math.round(latSum / latCnt) + ' ms' : '-';
+
+  document.getElementById('stTrafficTag').textContent = bounds.label;
+  document.getElementById('stRangeBytes').textContent = fmtBytes(sumIn + sumOut);
+  document.getElementById('stRangeBytesMeta').textContent = `↓ ${fmtBytes(sumIn)} · ↑ ${fmtBytes(sumOut)}`;
+  document.getElementById('stRangeSafety').textContent = safetyPct;
+  document.getElementById('stRangeLeakMeta').textContent = `${leakEv} 次直连告警`;
+  document.getElementById('stRangeLatency').textContent = avgLat;
+  document.getElementById('stRangeDaysMeta').textContent = `有效记录 ${days.length} / ${daySpan} 天`;
+  document.getElementById('statsTableTitle').textContent = `${bounds.label} 安全率与流量汇总`;
+  document.getElementById('statsTableRangeMeta').textContent = bounds.start === bounds.end ? bounds.start : `${bounds.start} 至 ${bounds.end}`;
+
   document.getElementById('statsBody').innerHTML = days.map(d => {
     const tot = (d.totalBytesIn||0)+(d.totalBytesOut||0);
     const samp = (d.safeSamples||0)+(d.leakSamples||0);
     const rate = samp > 0 ? ((d.safeSamples/samp)*100).toFixed(1) + '%' : '100%';
     const lat = d.latencyCount > 0 ? Math.round(d.latencySumMs/d.latencyCount) + 'ms' : '-';
     return `<tr><td>${d.dateKey}</td><td>${fmtBytes(tot)}</td><td>${rate}</td><td>${d.leakEvents||0}</td><td>${lat}</td></tr>`;
-  }).join('') || '<tr><td colspan="5" class="sub">暂无统计记录</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="sub">所选时间范围内暂无统计记录</td></tr>';
 }
 
 function renderSessions() {

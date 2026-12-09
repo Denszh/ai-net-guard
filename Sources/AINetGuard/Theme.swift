@@ -36,12 +36,29 @@ enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
 enum GlassPanelStyle {
     static let width: CGFloat = 428
     static let height: CGFloat = 590
+    static let minWidth: CGFloat = 428
+    static let minHeight: CGFloat = 590
+    static let maxWidth: CGFloat = 860
+    static let maxHeight: CGFloat = 960
+    static let resizeEdgeMargin: CGFloat = 6
+    static let resizeCornerMargin: CGFloat = 14
     static let cornerRadius: CGFloat = 16
     static let menuBarGap: CGFloat = 6
     static let screenMargin: CGFloat = 8
     static let openDuration: TimeInterval = 0.18
     static let closeDuration: TimeInterval = 0.12
     static let openSlide: CGFloat = 8
+
+    nonisolated static func clampedSize(_ size: NSSize, visibleFrame: NSRect? = nil) -> NSSize {
+        let maxW = visibleFrame.map { max(minWidth, min(maxWidth, $0.width - screenMargin * 2)) } ?? maxWidth
+        let maxH = visibleFrame.map { max(minHeight, min(maxHeight, $0.height - screenMargin * 2 - menuBarGap)) } ?? maxHeight
+        let rawW = size.width.isFinite ? size.width : width
+        let rawH = size.height.isFinite ? size.height : height
+        return NSSize(
+            width: min(max(rawW, minWidth), maxW).rounded(),
+            height: min(max(rawH, minHeight), maxH).rounded()
+        )
+    }
 
     static let darkCardScrim = Color.black.opacity(0.34)
     static let lightCardScrim = Color.white.opacity(0.58)
@@ -55,7 +72,32 @@ enum GlassPanelStyle {
 
     static func glassTintOpacity(_ amount: Double) -> Double {
         let clamped = min(max(amount.isFinite ? amount : 0.45, 0), 1)
-        return 0.16 + clamped * 0.56
+        return clamped * 0.78
+    }
+
+    static func tintOverlayColor(isDark: Bool, glassTint: Double) -> Color {
+        let opacity = glassTintOpacity(glassTint)
+        if isDark {
+            return Color(red: 0.07, green: 0.09, blue: 0.13).opacity(opacity)
+        } else {
+            return Color(red: 0.98, green: 0.99, blue: 1.0).opacity(opacity)
+        }
+    }
+}
+
+enum AppMotion {
+    static let snappy = Animation.spring(duration: 0.24, bounce: 0.0)
+    static let smooth = Animation.spring(duration: 0.30, bounce: 0.0)
+    static let gentle = Animation.spring(duration: 0.40, bounce: 0.06)
+    static let tabFade = Animation.easeOut(duration: 0.14)
+}
+
+struct SpringPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .animation(AppMotion.snappy, value: configuration.isPressed)
     }
 }
 
@@ -182,12 +224,19 @@ enum ReducedTransparencySurface {
 /// Clean, loop-free AppKit visual-effect bridge (never mutates window appearance in updateNSView).
 struct VisualEffectBackground: NSViewRepresentable {
     let material: NSVisualEffectView.Material
+    var cornerRadius: CGFloat = 0
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = .behindWindow
         view.state = .active
+        if cornerRadius > 0 {
+            view.wantsLayer = true
+            view.layer?.cornerRadius = cornerRadius
+            view.layer?.cornerCurve = .continuous
+            view.layer?.masksToBounds = true
+        }
         return view
     }
 
@@ -195,11 +244,23 @@ struct VisualEffectBackground: NSViewRepresentable {
         if view.material != material {
             view.material = material
         }
+        if view.blendingMode != .behindWindow {
+            view.blendingMode = .behindWindow
+        }
+        if view.state != .active {
+            view.state = .active
+        }
+        if cornerRadius > 0 {
+            view.wantsLayer = true
+            view.layer?.cornerRadius = cornerRadius
+            view.layer?.cornerCurve = .continuous
+            view.layer?.masksToBounds = true
+        }
     }
 }
 
 /// Root backdrop for popover / dashboard / settings windows.
-/// Inside the floating `GlassPanel`, returns `Color.clear` so the panel's single `.regular` Liquid Glass surface shines cleanly without double-layering.
+/// Inside the floating `GlassPanel`, returns `Color.clear` so the panel's single behind-window glass surface shines cleanly without double-layering.
 struct PopoverBackdrop: View {
     @Environment(\.inGlassPanel) private var inGlassPanel
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -210,41 +271,22 @@ struct PopoverBackdrop: View {
         min(max(glassTint.isFinite ? glassTint : 0.45, 0), 1)
     }
 
-    private var backingOverlayColor: Color {
-        if palette.isDark {
-            return Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.28 + clampedTint * 0.48)
-        } else {
-            return Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.36 + clampedTint * 0.42)
-        }
-    }
-
     var body: some View {
         if inGlassPanel {
             Color.clear
         } else if reduceTransparency {
             ReducedTransparencySurface.window(isDark: palette.isDark)
-        } else if #available(macOS 26.0, *) {
-            ZStack {
-                Rectangle()
-                    .fill(.clear)
-                    .glassEffect(
-                        .regular.tint((palette.isDark ? Color.black : Color.white).opacity(GlassPanelStyle.glassTintOpacity(clampedTint))),
-                        in: .rect
-                    )
-                Rectangle()
-                    .fill(backingOverlayColor)
-            }
         } else {
             ZStack {
-                VisualEffectBackground(material: palette.isDark ? .hudWindow : .popover)
+                VisualEffectBackground(material: .underWindowBackground)
                 Rectangle()
-                    .fill(backingOverlayColor)
+                    .fill(GlassPanelStyle.tintOverlayColor(isDark: palette.isDark, glassTint: clampedTint))
             }
         }
     }
 }
 
-/// The floating panel's single `.regular` Liquid Glass surface (matching Syrtis `GlassPanelSurface`).
+/// The floating panel's single behind-window glass surface.
 /// Applied BEHIND content via `.background` rather than wrapping it, keeping light/dark text sharp and un-washed.
 struct GlassPanelSurface: ViewModifier {
     let glassTint: Double
@@ -253,51 +295,27 @@ struct GlassPanelSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: GlassPanelStyle.cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
-            content
-                .environment(\.inGlassPanel, true)
-                .clipShape(shape)
-                .background {
-                    if reduceTransparency {
-                        shape.fill(ReducedTransparencySurface.window(isDark: isDark))
-                    } else {
-                        ZStack {
-                            Rectangle()
-                                .fill(.clear)
-                                .glassEffect(
-                                    panelGlass,
-                                    in: .rect(cornerRadius: GlassPanelStyle.cornerRadius)
-                                )
-                            shape.fill(screenshotBackingColor)
-                            shape.strokeBorder(
-                                (isDark ? Color.white : Color.black).opacity(isDark ? 0.16 : 0.10),
-                                lineWidth: 0.5
-                            )
-                        }
+        content
+            .environment(\.inGlassPanel, true)
+            .clipShape(shape)
+            .background {
+                if reduceTransparency {
+                    shape.fill(ReducedTransparencySurface.window(isDark: isDark))
+                } else {
+                    ZStack {
+                        VisualEffectBackground(
+                            material: .underWindowBackground,
+                            cornerRadius: GlassPanelStyle.cornerRadius
+                        )
+                        .clipShape(shape)
+                        shape.fill(GlassPanelStyle.tintOverlayColor(isDark: isDark, glassTint: glassTint))
+                        shape.strokeBorder(
+                            (isDark ? Color.white : Color.black).opacity(isDark ? 0.16 : 0.10),
+                            lineWidth: 0.5
+                        )
                     }
                 }
-        } else {
-            content
-                .background(
-                    VisualEffectBackground(material: isDark ? .hudWindow : .popover)
-                        .clipShape(shape)
-                )
-        }
-    }
-
-    private var screenshotBackingColor: Color {
-        let clamped = min(max(glassTint.isFinite ? glassTint : 0.45, 0), 1)
-        if isDark {
-            return Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.76 + clamped * 0.18)
-        } else {
-            return Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.84 + clamped * 0.12)
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private var panelGlass: Glass {
-        let opacity = GlassPanelStyle.glassTintOpacity(glassTint)
-        return .regular.tint((isDark ? Color.black : Color.white).opacity(opacity))
+            }
     }
 }
 
@@ -312,14 +330,19 @@ struct PanelDivider: View {
     }
 }
 
-/// Airy `.clear` Liquid Glass cards placed BEHIND content so card text renders at full opaque contrast.
+/// Airy translucent glass cards placed BEHIND content so card text renders at full opaque contrast.
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.appPalette) private var palette
     @Environment(\.inGlassPanel) private var inGlassPanel
+    @Environment(\.glassTint) private var glassTint
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var accentBorder: Color? = nil
     var tintFill: Color? = nil
     var cornerRadius: CGFloat = 12
+
+    private var clampedTint: Double {
+        min(max(glassTint.isFinite ? glassTint : 0.45, 0), 1)
+    }
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -328,23 +351,19 @@ struct LiquidGlassCardModifier: ViewModifier {
             content
                 .background(ReducedTransparencySurface.card(isDark: palette.isDark), in: shape)
                 .overlay(shape.strokeBorder(ReducedTransparencySurface.cardEdge, lineWidth: 1))
-        } else if #available(macOS 26.0, *) {
+        } else {
             let baseScrim: Color = palette.isDark
-                ? GlassPanelStyle.darkCardScrim
-                : (inGlassPanel ? GlassPanelStyle.lightCardScrim : GlassPanelStyle.lightWindowCardScrim)
+                ? Color.black.opacity(0.22 + clampedTint * 0.18)
+                : Color.white.opacity((inGlassPanel ? 0.44 : 0.48) + clampedTint * 0.24)
 
             content
                 .background {
                     ZStack {
-                        Rectangle()
-                            .fill(.clear)
-                            .glassEffect(.clear, in: .rect(cornerRadius: cornerRadius))
                         shape.fill(baseScrim)
                         if let tintFill {
                             shape.fill(tintFill)
                         }
                     }
-                    .clipShape(shape)
                 }
                 .overlay {
                     if let accentBorder {
@@ -354,19 +373,6 @@ struct LiquidGlassCardModifier: ViewModifier {
                             palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75),
                             lineWidth: 0.6
                         )
-                    }
-                }
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .background {
-                    if let tintFill {
-                        shape.fill(tintFill)
-                    }
-                }
-                .overlay {
-                    if let accentBorder {
-                        shape.strokeBorder(accentBorder.opacity(0.50), lineWidth: 0.85)
                     }
                 }
         }

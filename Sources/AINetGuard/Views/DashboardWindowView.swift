@@ -38,7 +38,7 @@ struct DashboardWindowView: View {
     @State private var quickRouteTarget: QuickRouteTarget? = nil
     @State private var showUpdateSheet: Bool = false
     @State private var showFeedbackSheet: Bool = false
-    @State private var showGlassControls: Bool = false
+    @Namespace private var sidebarNavNS
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -74,8 +74,15 @@ struct DashboardWindowView: View {
 
             Divider().ignoresSafeArea(edges: .top)
 
-            mainContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {
+                mainContent
+                    .id(selectedTab)
+                    .transition(.opacity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(AppMotion.tabFade, value: selectedTab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PopoverBackdrop().ignoresSafeArea())
@@ -162,6 +169,7 @@ struct DashboardWindowView: View {
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .strokeBorder(palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08), lineWidth: 0.5)
                                         )
+                                        .matchedGeometryEffect(id: "dashboardNavPill", in: sidebarNavNS)
                                 }
                             }
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -169,12 +177,31 @@ struct DashboardWindowView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .animation(AppMotion.snappy, value: selectedTab)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
 
             VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    OnboardingWindowController.shared.show(engine: engine, initialStep: .scan)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("配置向导")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.tunnel)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5.5)
+                    .liquidGlassPill(tint: palette.tunnel.opacity(0.14))
+                }
+                .buttonStyle(.plain)
+                .help("打开 5 步首次配置向导")
+
                 Button {
                     showHelpGlossary.toggle()
                 } label: {
@@ -275,89 +302,6 @@ struct DashboardWindowView: View {
                     .liquidGlassPill()
                 }
                 .buttonStyle(.plain)
-
-                Button {
-                    showGlassControls.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11.5))
-                        Text("玻璃质感")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Spacer()
-                        Text("\(Int((engine.settings.glassTint * 100).rounded()))%")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(palette.textMuted)
-                    }
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .liquidGlassPill()
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $showGlassControls, arrowEdge: .trailing) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("外观与玻璃质感")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-
-                        Picker("", selection: Binding(
-                            get: { engine.settings.themeMode },
-                            set: { var s = engine.settings; s.themeMode = $0; engine.updateSettings(s) }
-                        )) {
-                            ForEach(AppThemeMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("玻璃着色深度")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                Text("\(Int((engine.settings.glassTint * 100).rounded()))%")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(palette.textSecondary)
-                                if abs(engine.settings.glassTint - 0.45) > 0.02 {
-                                    Button("默认") {
-                                        var s = engine.settings
-                                        s.glassTint = 0.45
-                                        engine.updateSettings(s)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(palette.tunnel)
-                                }
-                            }
-
-                            Slider(
-                                value: Binding(
-                                    get: { engine.settings.glassTint },
-                                    set: { val in
-                                        var s = engine.settings
-                                        s.glassTint = val
-                                        engine.updateSettings(s)
-                                    }
-                                ),
-                                in: 0.0...1.0
-                            )
-                            .controlSize(.small)
-
-                            HStack {
-                                Text("极透玻璃")
-                                Spacer()
-                                Text("高对比磨砂")
-                            }
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(palette.textMuted)
-                        }
-                    }
-                    .padding(12)
-                    .frame(width: 248)
-                    .environment(\.appPalette, palette)
-                }
 
                 Button {
                     SettingsWindowController.shared.show(engine: engine)
@@ -570,7 +514,7 @@ struct DashboardWindowView: View {
                                     isExpanded: expandedAppId == snapshot.id,
                                     isRouteFocused: displayedRouteSnapshots.contains(where: { $0.id == snapshot.id }),
                                     onToggleExpand: {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                        withAnimation(AppMotion.snappy) {
                                             let willExpand = (expandedAppId != snapshot.id)
                                             selectedRouteAppId = snapshot.id
                                             expandedAppId = willExpand ? snapshot.id : nil
@@ -619,7 +563,7 @@ struct DashboardWindowView: View {
 
         let bannerColor: Color = {
             if isLeak { return palette.danger }
-            if isPaused || !engine.tunnelHealth.proxyPortOpen { return palette.warning }
+            if isPaused || !(engine.tunnelHealth.proxyPortOpen || engine.tunnelHealth.shadowrocketTunnelUp) { return palette.warning }
             if ksEnabled { return palette.safe }
             return palette.tunnel
         }()

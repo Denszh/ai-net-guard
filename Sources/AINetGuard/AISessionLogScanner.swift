@@ -13,6 +13,7 @@ enum AISessionLogScanner {
         let now = Date()
         let startOfToday = cal.startOfDay(for: now)
         let sevenDaysAgo = cal.date(byAdding: .day, value: -6, to: startOfToday) ?? startOfToday
+        let ninetyDaysAgo = cal.date(byAdding: .day, value: -89, to: startOfToday) ?? startOfToday
 
         var recentFiles: [(url: URL, mtime: Date)] = []
 
@@ -29,7 +30,7 @@ enum AISessionLogScanner {
                 guard let vals = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
                       vals.isRegularFile == true,
                       let mtime = vals.contentModificationDate,
-                      mtime >= sevenDaysAgo else { continue }
+                      mtime >= ninetyDaysAgo else { continue }
                 recentFiles.append((fileURL, mtime))
             }
         }
@@ -39,7 +40,7 @@ enum AISessionLogScanner {
         }
 
         recentFiles.sort { $0.mtime > $1.mtime }
-        let capped = recentFiles.prefix(200)
+        let capped = recentFiles.prefix(300)
 
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -54,6 +55,7 @@ enum AISessionLogScanner {
         var todayOut = 0
         var todayCache = 0
         var weekTotal = 0
+        var dailyBuckets: [String: AIDailySessionBucket] = [:]
         var latestModel: String?
         var latestModelTime: Date = .distantPast
 
@@ -77,7 +79,7 @@ enum AISessionLogScanner {
                     return mtime
                 }()
 
-                guard msgDate >= sevenDaysAgo else { continue }
+                guard msgDate >= ninetyDaysAgo else { continue }
 
                 var usageDict: [String: Any]?
                 var modelName: String?
@@ -102,9 +104,18 @@ enum AISessionLogScanner {
                 let totalTok = inTok + outTok + cacheTok
                 guard totalTok > 0 else { continue }
 
-                weekTurns += 1
-                weekTotal += totalTok
-                fileHasWeekTurn = true
+                let dayKey = StatsStore.dateKey(for: msgDate)
+                var bucket = dailyBuckets[dayKey] ?? AIDailySessionBucket()
+                bucket.turns += 1
+                bucket.totalTokens += totalTok
+                bucket.sessionKeys.insert(sessionKey)
+                dailyBuckets[dayKey] = bucket
+
+                if msgDate >= sevenDaysAgo {
+                    weekTurns += 1
+                    weekTotal += totalTok
+                    fileHasWeekTurn = true
+                }
 
                 if msgDate >= startOfToday {
                     todayTurns += 1
@@ -134,7 +145,8 @@ enum AISessionLogScanner {
             todayCacheReadTokens: todayCache,
             weekTotalTokens: weekTotal,
             lastActiveModel: latestModel,
-            scannedFiles: capped.count
+            scannedFiles: capped.count,
+            dailyBuckets: dailyBuckets
         )
     }
 }

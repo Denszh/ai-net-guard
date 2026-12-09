@@ -30,7 +30,7 @@ func LoadStats() map[string]models.DailyStatsRecord {
 }
 
 func SaveStats(stats map[string]models.DailyStatsRecord) error {
-	cutoff := DateKey(time.Now().AddDate(0, 0, -30))
+	cutoff := DateKey(time.Now().AddDate(0, 0, -90))
 	pruned := make(map[string]models.DailyStatsRecord, len(stats))
 	for k, v := range stats {
 		if k >= cutoff {

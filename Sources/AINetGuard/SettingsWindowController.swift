@@ -9,19 +9,19 @@ final class SettingsWindowController {
     private var window: NSWindow?
     private var host: NSHostingController<AnyView>?
     private var cancellables: Set<AnyCancellable> = []
-    private var resizeObserver: NSObjectProtocol?
 
     func showFromPopover(engine: MonitorEngine, section: SettingsSection? = nil) {
         if let section {
             SettingsRouter.shared.selectedSection = section
         }
+        let anchorRect = StatusItemController.shared?.panelScreenFrame
         StatusItemController.shared?.closePopover(preservingActivation: true)
         DispatchQueue.main.async {
-            self.show(engine: engine, section: section)
+            self.show(engine: engine, section: section, from: anchorRect)
         }
     }
 
-    func show(engine: MonitorEngine, section: SettingsSection? = nil) {
+    func show(engine: MonitorEngine, section: SettingsSection? = nil, from anchorRect: NSRect? = nil) {
         if let section {
             SettingsRouter.shared.selectedSection = section
         }
@@ -36,16 +36,15 @@ final class SettingsWindowController {
             host?.rootView = AnyView(SettingsWindowView().environmentObject(engine))
         }
 
-        let firstShow = !win.isVisible
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-        if firstShow {
+        if !win.isVisible {
             center(win)
         }
+        WindowMotion.presentSpring(win, from: anchorRect)
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
         let host = NSHostingController(rootView: AnyView(SettingsWindowView().environmentObject(engine)))
+        host.sizingOptions = []
         self.host = host
 
         let initialSize = size(for: engine.settings.settingsLayout)
@@ -79,21 +78,6 @@ final class SettingsWindowController {
             }
             .store(in: &cancellables)
 
-        resizeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification,
-            object: win,
-            queue: .main
-        ) { [weak self, weak win] _ in
-            MainActor.assumeIsolated {
-                guard let self, let win else { return }
-                if let token = self.resizeObserver {
-                    NotificationCenter.default.removeObserver(token)
-                    self.resizeObserver = nil
-                }
-                self.center(win)
-            }
-        }
-
         return win
     }
 
@@ -113,12 +97,7 @@ final class SettingsWindowController {
 
     private func syncSize(for layout: SettingsLayoutStyle, on win: NSWindow, animate: Bool) {
         let target = size(for: layout)
-        let current = win.contentLayoutRect.size
-        guard abs(current.width - target.width) > 1 || abs(current.height - target.height) > 1 else { return }
-        win.setContentSize(target)
-        if animate {
-            center(win)
-        }
+        WindowMotion.morphContentSize(win, to: target, animate: animate)
     }
 
     private func center(_ win: NSWindow) {

@@ -11,13 +11,14 @@ final class DashboardWindowController {
     private var cancellables: Set<AnyCancellable> = []
 
     func showFromPopover(engine: MonitorEngine) {
+        let anchorRect = StatusItemController.shared?.panelScreenFrame
         StatusItemController.shared?.closePopover(preservingActivation: true)
         DispatchQueue.main.async {
-            self.show(engine: engine)
+            self.show(engine: engine, from: anchorRect)
         }
     }
 
-    func show(engine: MonitorEngine) {
+    func show(engine: MonitorEngine, from anchorRect: NSRect? = nil) {
         let isNew = (self.window == nil)
         let win = self.window ?? makeWindow(engine: engine)
         self.window = win
@@ -28,12 +29,10 @@ final class DashboardWindowController {
             host?.rootView = AnyView(DashboardWindowView().environmentObject(engine))
         }
 
-        let firstShow = !win.isVisible
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-        if firstShow {
+        if !win.isVisible {
             center(win)
         }
+        WindowMotion.presentSpring(win, from: anchorRect)
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
@@ -43,7 +42,8 @@ final class DashboardWindowController {
 
         let win = NSWindow(contentViewController: host)
         win.setContentSize(NSSize(width: 920, height: 660))
-        win.minSize = NSSize(width: 780, height: 540)
+        win.minSize = NSSize(width: 820, height: 600)
+        win.contentMinSize = NSSize(width: 820, height: 600)
         win.title = "AI NetGuard 控制台"
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true

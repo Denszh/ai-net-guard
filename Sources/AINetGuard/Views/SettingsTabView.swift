@@ -35,6 +35,7 @@ struct SettingsWindowView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject private var router = SettingsRouter.shared
+    @Namespace private var settingsNavNS
 
     private var palette: AppPalette {
         AppPalette.resolve(mode: engine.settings.themeMode, systemScheme: systemColorScheme)
@@ -48,6 +49,7 @@ struct SettingsWindowView: View {
                 singleColumnLayout
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
         .environment(\.glassTint, engine.settings.glassTint)
@@ -85,6 +87,7 @@ struct SettingsWindowView: View {
                                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                     .strokeBorder(palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08), lineWidth: 0.5)
                                             )
+                                            .matchedGeometryEffect(id: "settingsNavPill", in: settingsNavNS)
                                     }
                                 }
                                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -92,39 +95,71 @@ struct SettingsWindowView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    .animation(AppMotion.snappy, value: router.selectedSection)
                     .padding(.horizontal, 10)
-                    .padding(.top, 30)
+                    .padding(.top, 10)
                     .padding(.bottom, 8)
                 }
                 .scrollIndicators(.hidden)
 
                 Spacer(minLength: 0)
 
+                Button {
+                    OnboardingWindowController.shared.show(engine: engine, initialStep: .scan)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("打开配置向导")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                    }
+                    .foregroundStyle(palette.tunnel)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .liquidGlassPill(tint: palette.tunnel.opacity(0.14))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
+                .help("重新打开 5 步配置向导")
+
                 Text("AI NetGuard v\(UpdateManager.currentVersion)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
             }
             .frame(width: 168)
 
             Divider().ignoresSafeArea(edges: .top)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(router.selectedSection.rawValue)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
+            ZStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(router.selectedSection.rawValue)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
 
-                    SettingsSectionsContent(onlySection: router.selectedSection)
-                        .environmentObject(engine)
+                        SettingsSectionsContent(onlySection: router.selectedSection)
+                            .environmentObject(engine)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .id(router.selectedSection)
+                .transition(.opacity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(AppMotion.tabFade, value: router.selectedSection)
         }
-        .frame(width: 660, height: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Single Column Layout
@@ -159,7 +194,7 @@ struct SettingsWindowView: View {
                 }
             }
         }
-        .frame(width: 480, height: 580)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -1611,6 +1646,26 @@ struct SettingsSectionsContent: View {
             ))
             .font(.system(size: 11.5))
             .foregroundStyle(palette.textPrimary)
+
+            Divider().opacity(0.2)
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("配置向导")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("引导完成代理检测、住宅 IP 与分流规则")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Spacer()
+                Button("打开向导") {
+                    OnboardingWindowController.shared.show(engine: engine, initialStep: .scan)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.tunnel)
+                .controlSize(.small)
+            }
 
             Divider().opacity(0.2)
 

@@ -35,45 +35,56 @@ struct PopoverRootView: View {
             tabPicker
             PanelDivider()
 
-            Group {
-                switch selectedTab {
-                case .overview:
-                    OverviewTabView(
-                        onJumpToConnections: { appId in
-                            filterAppId = appId
-                            filterOnlyAnomalies = false
-                            selectedTab = .connections
-                        },
-                        onJumpToTools: {
-                            selectedTab = .tools
-                        }
-                    )
-                case .stats:
-                    StatsTabView()
-                case .connections:
-                    ConnectionsTabView(selectedAppId: $filterAppId, onlyAnomalies: $filterOnlyAnomalies)
-                case .tools:
-                    ToolsTabView(
-                        onOpenSettings: { section in
-                            openSettingsWindow(section: section)
-                        },
-                        onJumpToLeakSessions: {
-                            filterAppId = nil
-                            filterOnlyAnomalies = true
-                            selectedTab = .connections
-                        }
-                    )
-                case .alerts:
-                    AlertsTabView()
+            ZStack {
+                Group {
+                    switch selectedTab {
+                    case .overview:
+                        OverviewTabView(
+                            onJumpToConnections: { appId in
+                                filterAppId = appId
+                                filterOnlyAnomalies = false
+                                selectedTab = .connections
+                            },
+                            onJumpToTools: {
+                                selectedTab = .tools
+                            }
+                        )
+                    case .stats:
+                        StatsTabView()
+                    case .connections:
+                        ConnectionsTabView(selectedAppId: $filterAppId, onlyAnomalies: $filterOnlyAnomalies)
+                    case .tools:
+                        ToolsTabView(
+                            onOpenSettings: { section in
+                                openSettingsWindow(section: section)
+                            },
+                            onJumpToLeakSessions: {
+                                filterAppId = nil
+                                filterOnlyAnomalies = true
+                                selectedTab = .connections
+                            }
+                        )
+                    case .alerts:
+                        AlertsTabView()
+                    }
                 }
+                .id(selectedTab)
+                .transition(.opacity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.16), value: selectedTab)
+            .clipped()
+            .animation(AppMotion.tabFade, value: selectedTab)
 
             PanelDivider()
             footerBar
         }
-        .frame(width: GlassPanelStyle.width, height: GlassPanelStyle.height)
+        .frame(
+            minWidth: GlassPanelStyle.minWidth,
+            maxWidth: .infinity,
+            minHeight: GlassPanelStyle.minHeight,
+            maxHeight: .infinity
+        )
         .background(PopoverBackdrop().ignoresSafeArea())
         .environment(\.appPalette, palette)
         .environment(\.glassTint, engine.settings.glassTint)
@@ -147,6 +158,24 @@ struct PopoverRootView: View {
             }
 
             Button {
+                OnboardingWindowController.shared.showFromPopover(engine: engine, initialStep: .scan)
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("向导")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(palette.tunnel)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3.5)
+                .liquidGlassPill(tint: palette.tunnel.opacity(0.14))
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("打开 5 步配置向导")
+
+            Button {
                 showHelpGlossary.toggle()
             } label: {
                 Image(systemName: "questionmark.circle")
@@ -154,7 +183,7 @@ struct PopoverRootView: View {
                     .foregroundStyle(palette.textSecondary)
             }
             .buttonStyle(.borderless)
-            .help("新手引导与界面名词白话说明")
+            .help("名词说明与帮助")
             .popover(isPresented: $showHelpGlossary, arrowEdge: .bottom) {
                 HelpGlossaryPopoverView(
                     onReopenOnboarding: {
@@ -223,7 +252,7 @@ struct PopoverRootView: View {
                 .buttonStyle(.plain)
             }
         }
-        .animation(.snappy(duration: GlassPanelStyle.selectionSlide), value: selectedTab)
+        .animation(AppMotion.snappy, value: selectedTab)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }

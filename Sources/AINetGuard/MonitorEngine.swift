@@ -67,6 +67,7 @@ final class MonitorEngine: ObservableObject {
     private var guardNodeWatchTask: Task<Void, Never>?
     private var settingsGeneration: UInt64 = 0
     private var pendingExitProbeAfterCurrent: Bool = false
+    private var probeWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(startLoops: Bool = true) {
         self.settings = ConfigStore.load()
@@ -234,6 +235,15 @@ final class MonitorEngine: ObservableObject {
             settingsGeneration &+= 1
         }
 
+        let newExpectedIP = newSettings.expectedExitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        let oldExpectedIP = old.expectedExitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if newExpectedIP != oldExpectedIP, !newExpectedIP.isEmpty {
+            lastObservedGlobalExitIP = newExpectedIP
+            for app in newSettings.monitoredApps where !app.hasCustomProxy {
+                lastStableExitIPByApp[app.id] = newExpectedIP
+            }
+        }
+
         let enabledAppIds = Set(newSettings.monitoredApps.filter(\.enabled).map(\.id))
         snapshots.removeAll { !enabledAppIds.contains($0.id) }
         exitProbesByApp = exitProbesByApp.filter { enabledAppIds.contains($0.key) }
@@ -263,6 +273,41 @@ final class MonitorEngine: ObservableObject {
                 checkedAt: existingProbe.checkedAt,
                 matchesExpected: updatedMatch
             )
+        }
+
+        if !snapshots.isEmpty {
+            let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
+            let appById = Dictionary(uniqueKeysWithValues: newSettings.monitoredApps.map { ($0.id, $0) })
+            snapshots = snapshots.map { snap in
+                let updatedCfg = appById[snap.id] ?? snap.config
+                let appPortOpen: Bool = updatedCfg.hasCustomProxy
+                    ? (snap.appExitProbe?.ip != nil || hasChannel)
+                    : hasChannel
+                let appProbe = exitProbesByApp[updatedCfg.id] ?? (updatedCfg.id == "claude" ? claudeProbe : (snap.appExitProbe ?? generalProbe))
+                let geoViolation = (appPortOpen && updatedCfg.probeReflectsAppExit)
+                    ? NetworkClassifier.evaluateGeoFence(
+                        expectedCountries: updatedCfg.expectedCountries,
+                        expectedIPPrefix: updatedCfg.expectedIPPrefix,
+                        actualIP: appProbe?.ip,
+                        actualCountry: appProbe?.country
+                    )
+                    : nil
+                let effectiveExpectedIP = updatedCfg.hasCustomProxy ? "" : newExpectedIP
+                let exitIPDrift = appPortOpen
+                    ? NetworkClassifier.evaluateExitIPDrift(
+                        expectedExitIP: effectiveExpectedIP,
+                        lastStableIP: lastStableExitIPByApp[updatedCfg.id],
+                        actualIP: appProbe?.ip,
+                        actualCountry: appProbe?.country,
+                        strictLockEnabled: updatedCfg.freezeOnExitIPChange
+                    )
+                    : nil
+                return snap.withUpdatedPolicy(
+                    config: updatedCfg,
+                    geoViolationMessage: geoViolation,
+                    exitIPDriftMessage: exitIPDrift
+                )
+            }
         }
 
         settings = newSettings
@@ -736,6 +781,7 @@ final class MonitorEngine: ObservableObject {
     }
 
     func runHealthAudit() async {
+        let auditGen = settingsGeneration
         let s = settings
         let h = tunnelHealth
         let snaps = snapshots
@@ -754,6 +800,7 @@ final class MonitorEngine: ObservableObject {
                 exitIPQuality: eq
             )
         }.value
+        guard auditGen == settingsGeneration else { return }
         healthReport = report
     }
 
@@ -1069,19 +1116,30 @@ final class MonitorEngine: ObservableObject {
     func runExitProbes() async {
         if isProbing {
             pendingExitProbeAfterCurrent = true
+            await withCheckedContinuation { cont in
+                probeWaiters.append(cont)
+            }
             return
         }
         isProbing = true
         defer {
             isProbing = false
-            if pendingExitProbeAfterCurrent {
-                pendingExitProbeAfterCurrent = false
-                Task { @MainActor [weak self] in
-                    await self?.runExitProbes()
-                }
+            pendingExitProbeAfterCurrent = false
+            let waiters = probeWaiters
+            probeWaiters.removeAll()
+            for w in waiters {
+                w.resume()
             }
         }
 
+        repeat {
+            pendingExitProbeAfterCurrent = false
+            await performSingleExitProbePass()
+        } while pendingExitProbeAfterCurrent
+    }
+
+    private func performSingleExitProbePass() async {
+        let probeGen = settingsGeneration
         let s = settings
         let hasChannel = tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp
         guard hasChannel || s.monitoredApps.contains(where: { $0.enabled && $0.hasCustomProxy }) else {
@@ -1133,6 +1191,11 @@ final class MonitorEngine: ObservableObject {
             return results
         }.value
 
+        guard probeGen == settingsGeneration else {
+            pendingExitProbeAfterCurrent = true
+            return
+        }
+
         let cProbe = probeResultsByKey[globalClaudeKey]
         let gProbe = probeResultsByKey[globalGeneralKey]
         claudeProbe = cProbe
@@ -1181,6 +1244,12 @@ final class MonitorEngine: ObservableObject {
                 : existingQuality
             return await (wpTask, dnsTask, qualityTask)
         }.value
+
+        guard probeGen == settingsGeneration else {
+            pendingExitProbeAfterCurrent = true
+            return
+        }
+
         webRTCProbe = wpResult
         if let dnsResult {
             dnsLeakProbe = dnsResult

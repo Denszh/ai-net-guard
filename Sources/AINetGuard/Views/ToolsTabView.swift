@@ -9,6 +9,53 @@ enum ToolsSubTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct FlowWrapLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var rowWidth: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+
+        for subview in subviews {
+            let sz = subview.sizeThatFits(.unspecified)
+            if rowWidth > 0 && rowWidth + spacing + sz.width > maxWidth + 0.5 {
+                maxRowWidth = max(maxRowWidth, rowWidth)
+                totalHeight += rowHeight + lineSpacing
+                rowWidth = sz.width
+                rowHeight = sz.height
+            } else {
+                rowWidth = rowWidth > 0 ? rowWidth + spacing + sz.width : sz.width
+                rowHeight = max(rowHeight, sz.height)
+            }
+        }
+        maxRowWidth = max(maxRowWidth, rowWidth)
+        totalHeight += rowHeight
+        return CGSize(width: proposal.width ?? maxRowWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let sz = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + spacing + sz.width > bounds.maxX + 0.5 {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowHeight = max(rowHeight, sz.height)
+        }
+    }
+}
+
 struct ToolsTabView: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
@@ -18,9 +65,11 @@ struct ToolsTabView: View {
     @State private var subTab: ToolsSubTab = .audit
     @State private var ruleFormat: RuleClientFormat = RuleGenerator.detectedClientFormat()
     @State private var policyName: String = "PROXY"
-    @State private var splitPoliciesByService: Bool = false
     @State private var servicePolicies: [RuleServiceGroup: String] = [:]
-    @State private var selectedServices: Set<RuleServiceGroup> = [.claude, .openai, .cursor]
+    @State private var selectedServices: Set<RuleServiceGroup> = [.claude]
+    @State private var customPolicyEditingApps: Set<RuleServiceGroup> = []
+    @State private var proxyControllerSnapshot: ProxyControllerSnapshot? = nil
+    @State private var isLoadingProxyGroups: Bool = false
     @State private var includeCustomApps: Bool = true
     @State private var ruleFeedback: String? = nil
     @State private var auditFeedback: String? = nil
@@ -50,14 +99,24 @@ struct ToolsTabView: View {
 
             PanelDivider()
 
-            switch subTab {
-            case .audit:
-                auditView
-            case .rules:
-                rulesView
-            case .dryRun:
-                dryRunView
+            ZStack {
+                Group {
+                    switch subTab {
+                    case .audit:
+                        auditView
+                    case .rules:
+                        rulesView
+                    case .dryRun:
+                        dryRunView
+                    }
+                }
+                .id(subTab)
+                .transition(.opacity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(AppMotion.tabFade, value: subTab)
         }
         .padding(.top, 8)
     }
@@ -319,7 +378,7 @@ struct ToolsTabView: View {
     }
 
     private var rulesView: some View {
-        let activeOverrides = splitPoliciesByService ? servicePolicies : [:]
+        let activeOverrides = servicePolicies.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let customSpecs = includeCustomApps ? RuleGenerator.customApps(from: engine.settings, fallbackPolicy: policyName) : []
         let generated = RuleGenerator.generate(
             format: ruleFormat,
@@ -330,24 +389,29 @@ struct ToolsTabView: View {
         )
         let guide = RuleGenerator.guide(for: ruleFormat)
         let clientApp = RuleGenerator.detectedClientApp(for: ruleFormat)
+        let selectedOrderedServices = RuleServiceGroup.allCases.filter { selectedServices.contains($0) }
+        let availableToAddServices = RuleServiceGroup.allCases.filter { !selectedServices.contains($0) }
+        let fallbackDefaultPolicy = policyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "PROXY"
+            : policyName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(RuleClientFormat.allCases) { fmt in
-                            let active = ruleFormat == fmt
-                            Button {
+            VStack(alignment: .leading, spacing: 9) {
+                FlowWrapLayout(spacing: 5, lineSpacing: 5) {
+                    ForEach(RuleClientFormat.allCases) { fmt in
+                        let active = ruleFormat == fmt
+                        Button {
+                            withAnimation(AppMotion.snappy) {
                                 ruleFormat = fmt
-                                ruleFeedback = nil
-                                lastExportedURL = nil
-                            } label: {
-                                HStack(spacing: 4.5) {
-                                    ProxyClientIconView(format: fmt, size: 14)
-                                    Text(fmt.rawValue)
-                                }
                             }
-                            .buttonStyle(.plain)
+                            ruleFeedback = nil
+                            lastExportedURL = nil
+                        } label: {
+                            HStack(spacing: 4.5) {
+                                ProxyClientIconView(format: fmt, size: 14)
+                                Text(fmt.rawValue)
+                                    .lineLimit(1)
+                            }
                             .font(.system(size: 10.5, weight: active ? .semibold : .regular))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -364,127 +428,171 @@ struct ToolsTabView: View {
                             .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
                             .clipShape(Capsule())
                         }
+                        .buttonStyle(SpringPressButtonStyle())
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("第 1 步 · 出口节点与分流应用")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+
                     HStack(spacing: 6) {
-                        Text("默认节点名")
-                            .font(.system(size: 11))
+                        Text("默认出口节点")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(palette.textSecondary)
-                        TextField("PROXY（填客户端节点或策略组名）", text: $policyName)
+                            .frame(width: 72, alignment: .leading)
+
+                        TextField("填写节点或策略组名，如 PROXY", text: $policyName)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
-                        Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                splitPoliciesByService.toggle()
-                                if splitPoliciesByService {
-                                    seedServicePoliciesFromSettings()
-                                }
+
+                        policyMenuPicker(
+                            currentTitle: "选择节点",
+                            includeFollowDefault: false,
+                            defaultLabel: nil,
+                            onSelectPolicy: { chosen in
+                                policyName = chosen
+                                ruleFeedback = nil
                             }
+                        )
+
+                        Button {
+                            Task { await loadProxyGroups() }
                         } label: {
-                            Text(splitPoliciesByService ? "已按应用分流" : "分应用节点")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3.5)
-                                .background(splitPoliciesByService ? palette.tunnel.opacity(0.22) : palette.pillBg)
-                                .foregroundStyle(splitPoliciesByService ? palette.tunnel : palette.textSecondary)
-                                .clipShape(Capsule())
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 22, height: 22)
+                                .background(palette.pillBg, in: Circle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isLoadingProxyGroups)
+                        .help("从当前运行的代理客户端刷新可用策略组")
                     }
 
-                    if splitPoliciesByService {
-                        VStack(spacing: 4) {
-                            ForEach(RuleServiceGroup.allCases.filter { selectedServices.contains($0) }) { svc in
-                                HStack(spacing: 6) {
-                                    Text(svc.rawValue)
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(palette.textSecondary)
-                                        .frame(width: 118, alignment: .leading)
-                                    TextField("留空用 \(policyName)", text: servicePolicyBinding(for: svc))
+                    Divider().opacity(0.18)
+
+                    HStack(spacing: 6) {
+                        Text("需要分流的应用（\(selectedOrderedServices.count)）")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Spacer()
+
+                        Menu {
+                            if availableToAddServices.isEmpty {
+                                Text("已添加全部内置 AI 应用")
+                            } else {
+                                ForEach(availableToAddServices) { svc in
+                                    Button {
+                                        _ = withAnimation(AppMotion.snappy) {
+                                            selectedServices.insert(svc)
+                                        }
+                                        ruleFeedback = nil
+                                    } label: {
+                                        Label("添加 \(svc.rawValue)", systemImage: "plus")
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                onOpenSettings(.apps)
+                            } label: {
+                                Label("管理自定义监控应用…", systemImage: "slider.horizontal.3")
+                            }
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text("添加应用")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.tunnel)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .liquidGlassPill(tint: palette.tunnel.opacity(0.14))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+
+                    VStack(spacing: 6) {
+                        ForEach(selectedOrderedServices) { svc in
+                            let trimmedCustom = (servicePolicies[svc] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            let isManualEditing = customPolicyEditingApps.contains(svc) || !trimmedCustom.isEmpty
+
+                            HStack(spacing: 6) {
+                                Text(svc.rawValue)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 118, alignment: .leading)
+
+                                policyMenuPicker(
+                                    currentTitle: trimmedCustom.isEmpty
+                                        ? (customPolicyEditingApps.contains(svc) ? "手动输入中" : "跟随默认 (\(fallbackDefaultPolicy))")
+                                        : trimmedCustom,
+                                    includeFollowDefault: true,
+                                    defaultLabel: "跟随默认 (\(fallbackDefaultPolicy))",
+                                    onSelectPolicy: { chosen in
+                                        customPolicyEditingApps.remove(svc)
+                                        servicePolicies[svc] = chosen
+                                        ruleFeedback = nil
+                                    },
+                                    onSelectFollowDefault: {
+                                        customPolicyEditingApps.remove(svc)
+                                        servicePolicies.removeValue(forKey: svc)
+                                        ruleFeedback = nil
+                                    },
+                                    onSelectManualInput: {
+                                        customPolicyEditingApps.insert(svc)
+                                        ruleFeedback = nil
+                                    }
+                                )
+
+                                if isManualEditing {
+                                    TextField("输入该应用专用节点名", text: servicePolicyBinding(for: svc))
                                         .textFieldStyle(.roundedBorder)
                                         .font(.system(size: 10, design: .monospaced))
-                                }
-                            }
-                        }
-                        .padding(7)
-                        .background(
-                            (palette.isDark ? Color.white : Color.black).opacity(0.05),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(RuleServiceGroup.allCases) { svc in
-                            let on = selectedServices.contains(svc)
-                            Button {
-                                if on && selectedServices.count > 1 {
-                                    selectedServices.remove(svc)
                                 } else {
-                                    selectedServices.insert(svc)
+                                    Spacer(minLength: 0)
                                 }
-                                ruleFeedback = nil
-                            } label: {
-                                Text(svc.rawValue)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(on ? palette.safe.opacity(0.20) : palette.pillBg)
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(
-                                                on
-                                                    ? palette.safe.opacity(0.45)
-                                                    : (palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)),
-                                                lineWidth: 0.5
-                                            )
-                                    )
-                                    .foregroundStyle(on ? palette.safe : palette.textSecondary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
 
-                let configuredCustomApps = RuleGenerator.customApps(from: engine.settings, fallbackPolicy: policyName)
-                if !configuredCustomApps.isEmpty {
-                    HStack(spacing: 5) {
-                        Button {
-                            includeCustomApps.toggle()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: includeCustomApps ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 10))
-                                Text("含自定义应用 (\(configuredCustomApps.count))")
-                                    .font(.system(size: 9.5, weight: .medium))
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(includeCustomApps ? palette.tunnel.opacity(0.18) : palette.pillBg)
-                            .foregroundStyle(includeCustomApps ? palette.tunnel : palette.textSecondary)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 4) {
-                                ForEach(configuredCustomApps, id: \.appName) { item in
-                                    Text("\(item.appName) → \(item.policy)")
-                                        .font(.system(size: 9, design: .monospaced))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2.5)
-                                        .background(palette.pillBg)
-                                        .foregroundStyle(palette.textSecondary)
-                                        .clipShape(Capsule())
+                                if selectedOrderedServices.count > 1 {
+                                    Button {
+                                        withAnimation(AppMotion.snappy) {
+                                            selectedServices.remove(svc)
+                                            customPolicyEditingApps.remove(svc)
+                                            servicePolicies.removeValue(forKey: svc)
+                                        }
+                                        ruleFeedback = nil
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("从规则中移除 \(svc.rawValue)")
                                 }
                             }
                         }
                     }
+
+                    let configuredCustomApps = RuleGenerator.customApps(from: engine.settings, fallbackPolicy: policyName)
+                    if !configuredCustomApps.isEmpty {
+                        HStack(spacing: 6) {
+                            Toggle("含设置里的自定义应用（\(configuredCustomApps.map(\.appName).joined(separator: "、"))）", isOn: $includeCustomApps)
+                                .toggleStyle(.checkbox)
+                                .controlSize(.mini)
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                        }
+                        .padding(.top, 2)
+                    }
                 }
+                .padding(9)
+                .liquidGlassCard(cornerRadius: 10)
 
                 ScrollView {
                     Text(generated)
@@ -494,22 +602,34 @@ struct ToolsTabView: View {
                         .textSelection(.enabled)
                         .padding(8)
                 }
-                .frame(height: (showApplyGuide || splitPoliciesByService || showStaticIpGen) ? 140 : 210)
+                .frame(height: (showApplyGuide || showStaticIpGen) ? 140 : 195)
                 .liquidGlassCard(cornerRadius: 10)
 
-                DisclosureGroup("已有住宅 IP 生成节点配置（默认直连，可选中转）", isExpanded: $showStaticIpGen) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        TextField("快捷粘贴 IP:端口:账号:密码 或 socks5://user:pass@ip:port", text: $sipQuick)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10, design: .monospaced))
-                            .onChange(of: sipQuick) { _, val in
-                                parseStaticIpQuick(val)
-                            }
+                DisclosureGroup("已有住宅 IP？点此生成节点配置（默认直连，可选中转）", isExpanded: $showStaticIpGen) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("仅「IP 地址」和「端口」必填；若卖家提供了一整串链接，直接粘到「一键解析」会自动填好下面所有项。")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                        HStack(spacing: 5) {
-                            TextField("节点名", text: $sipName)
+                        HStack(spacing: 6) {
+                            Text("一键解析")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 66, alignment: .leading)
+                            TextField("支持 IP:端口:账号:密码 或 socks5://user:pass@ip:port（选填）", text: $sipQuick)
                                 .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10))
+                                .font(.system(size: 10, design: .monospaced))
+                                .onChange(of: sipQuick) { _, val in
+                                    parseStaticIpQuick(val)
+                                }
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("协议与名称")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 66, alignment: .leading)
                             Picker("", selection: $sipProto) {
                                 Text("SOCKS5").tag("socks5")
                                 Text("HTTP").tag("http")
@@ -517,40 +637,84 @@ struct ToolsTabView: View {
                             .pickerStyle(.segmented)
                             .labelsHidden()
                             .fixedSize()
+                            TextField("节点名（默认 静态住宅IP）", text: $sipName)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10))
                         }
 
-                        HStack(spacing: 5) {
-                            TextField("住宅 IP", text: $sipHost)
+                        HStack(spacing: 6) {
+                            HStack(spacing: 2) {
+                                Text("IP 地址")
+                                Text("*").foregroundStyle(palette.danger)
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 66, alignment: .leading)
+
+                            TextField("例：104.249.1.2（必填）", text: $sipHost)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10, design: .monospaced))
-                            TextField("端口", text: $sipPort)
+
+                            HStack(spacing: 2) {
+                                Text("端口")
+                                Text("*").foregroundStyle(palette.danger)
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+
+                            TextField("1080", text: $sipPort)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10, design: .monospaced))
-                                .frame(width: 68)
+                                .frame(width: 64)
                         }
 
-                        HStack(spacing: 5) {
-                            TextField("账号 (可空)", text: $sipUser)
+                        HStack(spacing: 6) {
+                            Text("账密(选填)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 66, alignment: .leading)
+                            TextField("用户名（卖家没给就留空）", text: $sipUser)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10, design: .monospaced))
-                            TextField("密码 (可空)", text: $sipPass)
+                            TextField("密码（卖家没给就留空）", text: $sipPass)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10, design: .monospaced))
                         }
 
                         if ruleFormat == .clash || ruleFormat == .surge {
-                            HStack(spacing: 6) {
-                                Toggle("需要前置中转（链式代理）", isOn: $sipUseRelay)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Toggle("需要前置中转（高级，仅国内直连超时才勾）", isOn: $sipUseRelay)
                                     .toggleStyle(.checkbox)
                                     .controlSize(.mini)
                                     .font(.system(size: 10))
                                     .foregroundStyle(palette.textSecondary)
+
                                 if sipUseRelay {
-                                    TextField(ruleFormat == .clash ? "中转策略组 (dialer-proxy)" : "前置节点 (underlying-proxy)", text: $sipDialer)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 10))
+                                    HStack(spacing: 6) {
+                                        Text(ruleFormat == .clash ? "前置策略组" : "前置节点")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .frame(width: 66, alignment: .leading)
+                                        TextField(ruleFormat == .clash ? "dialer-proxy，如 PROXY" : "underlying-proxy", text: $sipDialer)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.system(size: 10))
+                                        policyMenuPicker(
+                                            currentTitle: "选策略组",
+                                            includeFollowDefault: false,
+                                            defaultLabel: nil,
+                                            onSelectPolicy: { chosen in
+                                                sipDialer = chosen
+                                            }
+                                        )
+                                    }
                                 }
                             }
+                        }
+
+                        if sipHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("填完上方的 IP 地址和端口后即可复制使用")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(palette.warning)
                         }
 
                         Text(staticIpSnippet)
@@ -562,17 +726,17 @@ struct ToolsTabView: View {
                             .background(palette.pillBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                         HStack(spacing: 6) {
-                            Button(ruleFormat == .clash ? "复制节点 YAML" : (ruleFormat == .surge ? "复制节点配置" : "复制节点链接")) {
+                            Button("复制节点配置") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(staticIpSnippet, forType: .string)
                                 ruleFeedback = "已复制静态住宅 IP \(ruleFormat.rawValue) 节点配置"
                             }
                             .controlSize(.mini)
 
-                            Button("同步到默认节点名") {
+                            Button("设为上方默认出口节点") {
                                 let trimmed = sipName.trimmingCharacters(in: .whitespacesAndNewlines)
                                 policyName = trimmed.isEmpty ? "静态住宅IP" : trimmed
-                                ruleFeedback = "已将默认节点名同步为「\(policyName)」"
+                                ruleFeedback = "已将默认出口节点同步为「\(policyName)」"
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.tunnel)
@@ -583,7 +747,7 @@ struct ToolsTabView: View {
                 }
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
-                .padding(8)
+                .padding(9)
                 .liquidGlassCard(cornerRadius: 10)
 
                 HStack(spacing: 6) {
@@ -725,73 +889,127 @@ struct ToolsTabView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
         }
+        .task {
+            seedServicePoliciesFromSettings()
+            await loadProxyGroups()
+        }
     }
 
     private var dryRunView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 9) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("安全沙盒演练：使用临时空进程模拟直连泄漏与信号阻断，零破坏。")
+        ZStack {
+            if engine.isRunningDryRun {
+                VStack(spacing: 12) {
+                    Spacer()
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("正在执行安全演练…")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("使用临时空进程模拟直连拦截，对现网连接零影响")
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.textSecondary)
-
-                    HStack(spacing: 8) {
-                        Button(engine.isRunningDryRun ? "演练中..." : "开始演练") {
-                            Task { await engine.runKillSwitchDryRun() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.safe)
-                        .controlSize(.small)
-                        .disabled(engine.isRunningDryRun)
-
-                        Button("保护设置") {
-                            onOpenSettings(.protectionAndProxy)
-                        }
-                        .controlSize(.small)
-                    }
+                    Spacer()
                 }
-                .padding(10)
-                .liquidGlassCard(cornerRadius: 11)
-
-                if let report = engine.dryRunReport {
-                    HStack {
-                        StatusBadge(
-                            text: report.overallPassed ? "演练通过" : "发现异常",
-                            color: report.overallPassed ? palette.safe : palette.warning,
-                            filled: true
-                        )
-                        Spacer()
-                        Text(engine.settings.killSwitchAction.shortLabel)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-
-                    ForEach(report.steps) { step in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: step.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(step.passed ? palette.safe : palette.danger)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(step.title)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text(step.detail)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(palette.textSecondary)
-                            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+                .transition(.opacity)
+            } else if let report = engine.dryRunReport {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 8) {
+                            StatusBadge(
+                                text: report.overallPassed ? "演练通过" : "发现异常",
+                                color: report.overallPassed ? palette.safe : palette.warning,
+                                filled: true
+                            )
+                            Text(engine.settings.killSwitchAction.shortLabel)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
                             Spacer()
+                            Button("重新演练") {
+                                Task { await engine.runKillSwitchDryRun() }
+                            }
+                            .controlSize(.mini)
+
+                            Button("保护设置") {
+                                onOpenSettings(.protectionAndProxy)
+                            }
+                            .controlSize(.mini)
                         }
-                        .padding(9)
-                        .liquidGlassCard(
-                            accent: step.passed ? nil : palette.danger,
-                            cornerRadius: 10
-                        )
+
+                        ForEach(report.steps) { step in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: step.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(step.passed ? palette.safe : palette.danger)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(step.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Text(step.detail)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(10)
+                            .liquidGlassCard(
+                                accent: step.passed ? nil : palette.danger,
+                                cornerRadius: 10
+                            )
+                        }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
                 }
+                .transition(.opacity)
+            } else {
+                VStack {
+                    Spacer()
+                    VStack(spacing: 12) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(palette.safe)
+
+                        VStack(spacing: 4) {
+                            Text("安全沙盒演练")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Text("使用临时空进程模拟直连泄漏与信号阻断，验证断网保护是否正常工作（零破坏）")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(palette.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button("开始演练") {
+                                Task { await engine.runKillSwitchDryRun() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.safe)
+                            .controlSize(.regular)
+
+                            Button("保护设置") {
+                                onOpenSettings(.protectionAndProxy)
+                            }
+                            .controlSize(.regular)
+                        }
+                    }
+                    .padding(18)
+                    .frame(maxWidth: 360)
+                    .liquidGlassCard(cornerRadius: 14)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+                .transition(.opacity)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(AppMotion.tabFade, value: engine.isRunningDryRun)
+        .animation(AppMotion.tabFade, value: engine.dryRunReport != nil)
     }
 
     private func servicePolicyBinding(for service: RuleServiceGroup) -> Binding<String> {
@@ -810,6 +1028,95 @@ struct ToolsTabView: View {
                 servicePolicies[target] = pol
             }
         }
+    }
+
+    private func loadProxyGroups() async {
+        isLoadingProxyGroups = true
+        let snap = await ProxyControllerClient.listGroups()
+        proxyControllerSnapshot = snap
+        isLoadingProxyGroups = false
+    }
+
+    private var selectablePolicyOptions: [(name: String, subtitle: String?)] {
+        var result: [(name: String, subtitle: String?)] = []
+        var seen = Set<String>()
+
+        if let snap = proxyControllerSnapshot, snap.available {
+            for g in snap.groups {
+                if seen.insert(g.name).inserted {
+                    result.append((g.name, g.now.isEmpty ? nil : "当前: \(g.now)"))
+                }
+            }
+        }
+
+        let trimmedSip = sipName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSip.isEmpty, seen.insert(trimmedSip).inserted {
+            result.append((trimmedSip, "住宅 IP 节点"))
+        }
+
+        if seen.insert("PROXY").inserted {
+            result.append(("PROXY", "通用默认策略"))
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func policyMenuPicker(
+        currentTitle: String,
+        includeFollowDefault: Bool,
+        defaultLabel: String?,
+        onSelectPolicy: @escaping (String) -> Void,
+        onSelectFollowDefault: (() -> Void)? = nil,
+        onSelectManualInput: (() -> Void)? = nil
+    ) -> some View {
+        let options = selectablePolicyOptions
+        let groupsAvailable = proxyControllerSnapshot?.available == true && !(proxyControllerSnapshot?.groups.isEmpty ?? true)
+
+        Menu {
+            if includeFollowDefault, let defaultLabel, let onSelectFollowDefault {
+                Button(defaultLabel) {
+                    onSelectFollowDefault()
+                }
+                Divider()
+            }
+
+            if !groupsAvailable {
+                Text("当前客户端未开放策略组列表，一般选 PROXY 即可")
+            }
+
+            ForEach(options, id: \.name) { opt in
+                Button {
+                    onSelectPolicy(opt.name)
+                } label: {
+                    if let sub = opt.subtitle {
+                        Text("\(opt.name)  (\(sub))")
+                    } else {
+                        Text(opt.name)
+                    }
+                }
+            }
+
+            if let onSelectManualInput {
+                Divider()
+                Button("手动输入节点名…") {
+                    onSelectManualInput()
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(currentTitle)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            .foregroundStyle(palette.textPrimary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .liquidGlassPill()
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 
     private var staticIpSnippet: String {

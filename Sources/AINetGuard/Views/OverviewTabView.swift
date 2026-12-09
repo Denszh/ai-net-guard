@@ -103,7 +103,7 @@ struct OverviewTabView: View {
                                 isExpanded: expandedAppId == snapshot.id,
                                 isRouteFocused: displayedRouteSnapshots.contains(where: { $0.id == snapshot.id }),
                                 onToggleExpand: {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                    withAnimation(AppMotion.snappy) {
                                         let willExpand = (expandedAppId != snapshot.id)
                                         selectedRouteAppId = snapshot.id
                                         expandedAppId = willExpand ? snapshot.id : nil

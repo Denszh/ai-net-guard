@@ -100,6 +100,10 @@ final class StatusItemController: NSObject {
         }
     }
 
+    var panelScreenFrame: NSRect? {
+        glassPanel?.currentFrame ?? (popover.isShown ? popover.contentViewController?.view.window?.frame : nil)
+    }
+
     func closePopover(preservingActivation: Bool = false) {
         if let glassPanel {
             glassPanel.close(preservingActivation: preservingActivation)

@@ -18,13 +18,14 @@ final class OnboardingWindowController {
     private var cancellables: Set<AnyCancellable> = []
 
     func showFromPopover(engine: MonitorEngine, initialStep: OnboardingStep = .scan) {
+        let anchorRect = StatusItemController.shared?.panelScreenFrame
         StatusItemController.shared?.closePopover(preservingActivation: true)
         DispatchQueue.main.async {
-            self.show(engine: engine, initialStep: initialStep)
+            self.show(engine: engine, initialStep: initialStep, from: anchorRect)
         }
     }
 
-    func show(engine: MonitorEngine, initialStep: OnboardingStep = .scan) {
+    func show(engine: MonitorEngine, initialStep: OnboardingStep = .scan, from anchorRect: NSRect? = nil) {
         OnboardingRouter.shared.requestedStep = initialStep
         OnboardingRouter.shared.requestRevision &+= 1
 
@@ -43,16 +44,15 @@ final class OnboardingWindowController {
             )
         }
 
-        let firstShow = !win.isVisible
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-        if firstShow {
+        if !win.isVisible {
             center(win)
         }
+        WindowMotion.presentSpring(win, from: anchorRect)
     }
 
     func close() {
-        window?.orderOut(nil)
+        guard let win = window else { return }
+        WindowMotion.dismissSpring(win)
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {

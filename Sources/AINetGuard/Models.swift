@@ -902,6 +902,34 @@ struct AppNetworkSnapshot: Identifiable {
 
     var id: String { config.id }
 
+    func withUpdatedPolicy(
+        config: MonitoredAppConfig,
+        geoViolationMessage: String?,
+        exitIPDriftMessage: String?
+    ) -> AppNetworkSnapshot {
+        AppNetworkSnapshot(
+            config: config,
+            isRunning: isRunning,
+            pids: pids,
+            connections: connections,
+            localIPCConnections: localIPCConnections,
+            totalBytesIn: totalBytesIn,
+            totalBytesOut: totalBytesOut,
+            speedInBps: speedInBps,
+            speedOutBps: speedOutBps,
+            history: history,
+            primaryRoute: primaryRoute,
+            hasDirectLeak: hasDirectLeak,
+            hasWebRTCLeak: hasWebRTCLeak,
+            hasTunnelOnlyWarning: hasTunnelOnlyWarning,
+            hasPartialTunnelWarning: hasPartialTunnelWarning,
+            isFrozen: isFrozen,
+            appExitProbe: appExitProbe,
+            geoViolationMessage: geoViolationMessage,
+            exitIPDriftMessage: exitIPDriftMessage
+        )
+    }
+
     static func computeTunnelWarnings(
         requireExplicitProxy: Bool,
         proxyPortOpen: Bool,
@@ -1274,6 +1302,12 @@ struct DryRunReport: Equatable {
 }
 
 // MARK: - Feature 5: AI Session & Token Analytics
+struct AIDailySessionBucket: Equatable {
+    var turns: Int = 0
+    var sessionKeys: Set<String> = []
+    var totalTokens: Int = 0
+}
+
 struct AISessionSummary: Equatable {
     let todayTurns: Int
     let weekTurns: Int
@@ -1285,9 +1319,49 @@ struct AISessionSummary: Equatable {
     let weekTotalTokens: Int
     let lastActiveModel: String?
     let scannedFiles: Int
+    let dailyBuckets: [String: AIDailySessionBucket]
+
+    init(
+        todayTurns: Int,
+        weekTurns: Int,
+        todaySessions: Int,
+        weekSessions: Int,
+        todayInputTokens: Int,
+        todayOutputTokens: Int,
+        todayCacheReadTokens: Int,
+        weekTotalTokens: Int,
+        lastActiveModel: String?,
+        scannedFiles: Int,
+        dailyBuckets: [String: AIDailySessionBucket] = [:]
+    ) {
+        self.todayTurns = todayTurns
+        self.weekTurns = weekTurns
+        self.todaySessions = todaySessions
+        self.weekSessions = weekSessions
+        self.todayInputTokens = todayInputTokens
+        self.todayOutputTokens = todayOutputTokens
+        self.todayCacheReadTokens = todayCacheReadTokens
+        self.weekTotalTokens = weekTotalTokens
+        self.lastActiveModel = lastActiveModel
+        self.scannedFiles = scannedFiles
+        self.dailyBuckets = dailyBuckets
+    }
 
     var todayTotalTokens: Int {
         todayInputTokens + todayOutputTokens + todayCacheReadTokens
+    }
+
+    func aggregate(forDateKeys keys: [String]) -> (turns: Int, sessions: Int, totalTokens: Int) {
+        var turns = 0
+        var totalTokens = 0
+        var sessionKeys = Set<String>()
+        for key in keys {
+            guard let bucket = dailyBuckets[key] else { continue }
+            turns += bucket.turns
+            totalTokens += bucket.totalTokens
+            sessionKeys.formUnion(bucket.sessionKeys)
+        }
+        return (turns, sessionKeys.count, totalTokens)
     }
 
     static let empty = AISessionSummary(
@@ -1300,7 +1374,8 @@ struct AISessionSummary: Equatable {
         todayCacheReadTokens: 0,
         weekTotalTokens: 0,
         lastActiveModel: nil,
-        scannedFiles: 0
+        scannedFiles: 0,
+        dailyBuckets: [:]
     )
 }
 

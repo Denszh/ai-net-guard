@@ -22,6 +22,8 @@ var (
 	procShowWindow            = modUser32.NewProc("ShowWindow")
 	procSetWindowLongPtrW     = modUser32.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW       = modUser32.NewProc("CallWindowProcW")
+	procGetWindowRect         = modUser32.NewProc("GetWindowRect")
+	procSetWindowPos          = modUser32.NewProc("SetWindowPos")
 	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
 
@@ -33,10 +35,27 @@ const (
 	swRestore = 9
 
 	wmClose = 0x0010
+	wmSize  = 0x0005
+
+	sizeMinimized = 1
+
+	swpNoMove     = 0x0002
+	swpNoZOrder   = 0x0004
+	swpNoActivate = 0x0010
+
+	minWindowWidth  int32 = 900
+	minWindowHeight int32 = 640
 
 	dwmwaUseImmersiveDarkModeOld = 19
 	dwmwaUseImmersiveDarkMode    = 20
 )
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
 
 // DesktopWindow 封装 Windows 原生 WebView2 窗口，支持关闭时最小化到托盘与线程安全唤醒。
 type DesktopWindow struct {
@@ -168,12 +187,41 @@ func installCloseToTrayHook(dw *DesktopWindow) {
 	// GWLP_WNDPROC = -4 -> ^uintptr(3)
 	const gwlpWndProc = ^uintptr(3)
 	var origProc uintptr
+	var adjustingSize bool
 	cb := syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if msg == wmClose && !dw.forceQuit.Load() {
 			_, _, _ = procShowWindow.Call(hwnd, swHide)
 			return 0
 		}
 		ret, _, _ := procCallWindowProcW.Call(origProc, hwnd, uintptr(msg), wParam, lParam)
+		if msg == wmSize && wParam != sizeMinimized && !adjustingSize {
+			var rect winRect
+			if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect))); r != 0 {
+				w := rect.Right - rect.Left
+				h := rect.Bottom - rect.Top
+				if w > 0 && h > 0 && (w < minWindowWidth || h < minWindowHeight) {
+					targetW := w
+					targetH := h
+					if targetW < minWindowWidth {
+						targetW = minWindowWidth
+					}
+					if targetH < minWindowHeight {
+						targetH = minWindowHeight
+					}
+					adjustingSize = true
+					_, _, _ = procSetWindowPos.Call(
+						hwnd,
+						0,
+						uintptr(rect.Left),
+						uintptr(rect.Top),
+						uintptr(targetW),
+						uintptr(targetH),
+						swpNoMove|swpNoZOrder|swpNoActivate,
+					)
+					adjustingSize = false
+				}
+			}
+		}
 		return ret
 	})
 	origProc, _, _ = procSetWindowLongPtrW.Call(dw.hwnd, gwlpWndProc, cb)

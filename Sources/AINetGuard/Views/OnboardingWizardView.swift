@@ -73,8 +73,6 @@ struct OnboardingWizardView: View {
 
     // Step 4: Verify state
     @State private var isVerifying: Bool = false
-    @State private var verifySpinAngle: Double = 0
-    @State private var verifyPulsePhase: Bool = false
 
     private let pollTimer = Timer.publish(every: 2.5, on: .main, in: .common).autoconnect()
 
@@ -97,7 +95,7 @@ struct OnboardingWizardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: step)
+            .animation(AppMotion.smooth, value: step)
 
             PanelDivider()
             bottomActionBar
@@ -162,7 +160,7 @@ struct OnboardingWizardView: View {
                                 : (isActive ? palette.tunnel : (palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10)))
                         )
                         .frame(height: 4.5)
-                        .animation(.spring(response: 0.32, dampingFraction: 0.85), value: step)
+                        .animation(AppMotion.snappy, value: step)
                         .onTapGesture {
                             if item.rawValue < step.rawValue {
                                 navigate(to: item)
@@ -913,7 +911,7 @@ struct OnboardingWizardView: View {
         let report = engine.healthReport
         let score = report?.score ?? 0
         let corePending = (report?.items ?? []).filter { !$0.isAdvisory && !$0.passed }
-        let hasLeak = engine.snapshots.contains(where: {
+        let hasLeak = engine.overallStatus == .leak || engine.snapshots.contains(where: {
             $0.hasDirectLeak || $0.hasWebRTCLeak || $0.geoViolationMessage != nil || $0.exitIPDriftMessage != nil
         })
         let isReady = !isVerifying && report != nil && corePending.isEmpty && score >= 85 && !hasLeak
@@ -925,45 +923,54 @@ struct OnboardingWizardView: View {
 
             ZStack {
                 if isVerifying {
-                    Circle()
-                        .stroke(palette.tunnel.opacity(verifyPulsePhase ? 0.0 : 0.42), lineWidth: 1.5)
-                        .frame(width: 92, height: 92)
-                        .scaleEffect(verifyPulsePhase ? 1.38 : 0.90)
+                    TimelineView(.animation) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        let spinAngle = (t.truncatingRemainder(dividingBy: 1.15) / 1.15) * 360.0
+                        let p1 = t.truncatingRemainder(dividingBy: 1.5) / 1.5
+                        let p2 = (t + 0.75).truncatingRemainder(dividingBy: 1.5) / 1.5
+                        ZStack {
+                            Circle()
+                                .stroke(palette.tunnel.opacity((1.0 - p1) * 0.40), lineWidth: 1.5)
+                                .frame(width: 92, height: 92)
+                                .scaleEffect(0.92 + p1 * 0.46)
 
-                    Circle()
-                        .stroke(palette.safe.opacity(verifyPulsePhase ? 0.0 : 0.28), lineWidth: 1.2)
-                        .frame(width: 92, height: 92)
-                        .scaleEffect(verifyPulsePhase ? 1.22 : 0.86)
-                }
+                            Circle()
+                                .stroke(palette.safe.opacity((1.0 - p2) * 0.28), lineWidth: 1.2)
+                                .frame(width: 92, height: 92)
+                                .scaleEffect(0.92 + p2 * 0.46)
 
-                Circle()
-                    .stroke(palette.pillBg, lineWidth: 6)
-                    .frame(width: 92, height: 92)
+                            Circle()
+                                .stroke(palette.pillBg, lineWidth: 6)
+                                .frame(width: 92, height: 92)
 
-                if isVerifying {
-                    Circle()
-                        .trim(from: 0.06, to: 0.72)
-                        .stroke(
-                            AngularGradient(
-                                colors: [palette.tunnel.opacity(0.06), palette.tunnel, palette.safe],
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 6, lineCap: .round)
-                        )
-                        .frame(width: 92, height: 92)
-                        .rotationEffect(.degrees(verifySpinAngle))
+                            Circle()
+                                .trim(from: 0.06, to: 0.72)
+                                .stroke(
+                                    AngularGradient(
+                                        colors: [palette.tunnel.opacity(0.06), palette.tunnel, palette.safe],
+                                        center: .center
+                                    ),
+                                    style: StrokeStyle(lineWidth: 6, lineCap: .round)
+                                )
+                                .frame(width: 92, height: 92)
+                                .rotationEffect(.degrees(spinAngle))
+                        }
+                    }
                 } else {
+                    Circle()
+                        .stroke(palette.pillBg, lineWidth: 6)
+                        .frame(width: 92, height: 92)
+
                     Circle()
                         .trim(from: 0, to: CGFloat(score) / 100.0)
                         .stroke(isReady ? palette.safe : palette.warning, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .frame(width: 92, height: 92)
-                        .animation(.spring(response: 0.55, dampingFraction: 0.82), value: score)
+                        .animation(AppMotion.gentle, value: score)
                 }
 
                 SelfAppIconView(size: 50, isAlert: false)
-                    .scaleEffect(isVerifying ? (verifyPulsePhase ? 1.06 : 0.96) : 1.0)
-                    .shadow(color: (isReady ? palette.safe : palette.tunnel).opacity(0.28), radius: isVerifying ? 10 : 6, y: 2)
+                    .shadow(color: (isReady ? palette.safe : palette.tunnel).opacity(0.24), radius: 6, y: 2)
                     .overlay(alignment: .bottomTrailing) {
                         if !isVerifying {
                             Image(systemName: isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -971,17 +978,12 @@ struct OnboardingWizardView: View {
                                 .foregroundStyle(isReady ? palette.safe : palette.warning)
                                 .background(Circle().fill(palette.isDark ? Color.black.opacity(0.85) : Color.white).padding(1))
                                 .offset(x: 6, y: 6)
-                                .transition(.scale.combined(with: .opacity))
+                                .transition(.scale(scale: 0.55).combined(with: .opacity))
                         }
                     }
             }
             .frame(width: 118, height: 118)
-            .onAppear {
-                updateVerifyAnimations(active: isVerifying)
-            }
-            .onChange(of: isVerifying) { _, active in
-                updateVerifyAnimations(active: active)
-            }
+            .animation(AppMotion.gentle, value: isVerifying)
 
             VStack(spacing: 6) {
                 if !isVerifying {
@@ -1286,24 +1288,6 @@ struct OnboardingWizardView: View {
         isVerifying = false
     }
 
-    private func updateVerifyAnimations(active: Bool) {
-        if active {
-            verifySpinAngle = 0
-            verifyPulsePhase = false
-            withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) {
-                verifySpinAngle = 360
-            }
-            withAnimation(.easeOut(duration: 1.45).repeatForever(autoreverses: false)) {
-                verifyPulsePhase = true
-            }
-        } else {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                verifySpinAngle = 0
-                verifyPulsePhase = false
-            }
-        }
-    }
-
     private func toggleAppEnabled(_ id: String) {
         var s = engine.settings
         guard let idx = s.monitoredApps.firstIndex(where: { $0.id == id }) else { return }
@@ -1492,7 +1476,7 @@ struct OnboardingStatusStrip: View {
         }
 
         if let rep = engine.healthReport {
-            let pendingCount = rep.items.filter { !$0.isAdvisory && (!$0.passed || $0.points < $0.maxPoints) }.count
+            let pendingCount = rep.items.filter { !$0.isAdvisory && !$0.passed }.count
             if pendingCount > 0 {
                 return ("还有 \(pendingCount) 项防护待补齐", "去处理 →", .checklist, palette.tunnel)
             }

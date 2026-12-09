@@ -53,11 +53,18 @@ struct ConnectionsTabView: View {
             filterHeader
             Divider().opacity(0.20)
 
-            if subTab == .live {
-                liveConnectionsBody
-            } else {
-                sessionsBody
+            ZStack {
+                if subTab == .live {
+                    liveConnectionsBody
+                        .transition(.opacity)
+                } else {
+                    sessionsBody
+                        .transition(.opacity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(AppMotion.tabFade, value: subTab)
         }
         .padding(.top, 8)
     }
