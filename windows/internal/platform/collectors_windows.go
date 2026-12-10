@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -20,6 +21,33 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/classifier"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 )
+
+type cachedProcessEntry struct {
+	ppid     int32
+	exeLower string
+	cachedAt time.Time
+	entry    ProcessEntry
+}
+
+type cachedListenerEntry struct {
+	name      string
+	appPath   string
+	found     bool
+	expiresAt time.Time
+}
+
+var (
+	procCacheMu     sync.Mutex
+	procCache       = map[int32]cachedProcessEntry{}
+	listenerCacheMu sync.Mutex
+	listenerCache   = map[int]cachedListenerEntry{}
+)
+
+func InvalidateNetworkCaches() {
+	listenerCacheMu.Lock()
+	listenerCache = map[int]cachedListenerEntry{}
+	listenerCacheMu.Unlock()
+}
 
 var (
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
@@ -142,6 +170,12 @@ func CollectProcesses() map[int32]ProcessEntry {
 	}
 	defer procCloseHandle.Call(snap)
 
+	now := time.Now()
+	procCacheMu.Lock()
+	prevCache := procCache
+	procCacheMu.Unlock()
+	nextCache := make(map[int32]cachedProcessEntry, len(prevCache)+32)
+
 	var pe processEntry32W
 	pe.Size = uint32(unsafe.Sizeof(pe))
 	r, _, _ := procProcess32FirstW.Call(snap, uintptr(unsafe.Pointer(&pe)))
@@ -150,29 +184,46 @@ func CollectProcesses() map[int32]ProcessEntry {
 		ppid := int32(pe.ParentProcessID)
 		exeName := syscall.UTF16ToString(pe.ExeFile[:])
 		if pid > 0 {
-			exePath := queryProcessImagePath(uint32(pid))
-			cmdLine := queryProcessCommandLine(uint32(pid))
-			if cmdLine == "" {
-				cmdLine = exePath
-			}
-			if cmdLine == "" {
-				cmdLine = exeName
-			}
-			base := strings.ToLower(exeName)
-			if base == "" && exePath != "" {
-				base = strings.ToLower(filepath.Base(exePath))
-			}
-			result[pid] = ProcessEntry{
-				PID:                pid,
-				PPID:               ppid,
-				Args:               cmdLine,
-				ExecutablePath:     exePath,
-				ExecutableBasename: base,
+			exeLower := strings.ToLower(exeName)
+			if prev, ok := prevCache[pid]; ok && prev.ppid == ppid && prev.exeLower == exeLower && now.Sub(prev.cachedAt) < 60*time.Second {
+				result[pid] = prev.entry
+				nextCache[pid] = prev
+			} else {
+				exePath := queryProcessImagePath(uint32(pid))
+				cmdLine := queryProcessCommandLine(uint32(pid))
+				if cmdLine == "" {
+					cmdLine = exePath
+				}
+				if cmdLine == "" {
+					cmdLine = exeName
+				}
+				base := exeLower
+				if base == "" && exePath != "" {
+					base = strings.ToLower(filepath.Base(exePath))
+				}
+				entry := ProcessEntry{
+					PID:                pid,
+					PPID:               ppid,
+					Args:               cmdLine,
+					ExecutablePath:     exePath,
+					ExecutableBasename: base,
+				}
+				result[pid] = entry
+				nextCache[pid] = cachedProcessEntry{
+					ppid:     ppid,
+					exeLower: exeLower,
+					cachedAt: now,
+					entry:    entry,
+				}
 			}
 		}
 		pe.Size = uint32(unsafe.Sizeof(pe))
 		r, _, _ = procProcess32NextW.Call(snap, uintptr(unsafe.Pointer(&pe)))
 	}
+
+	procCacheMu.Lock()
+	procCache = nextCache
+	procCacheMu.Unlock()
 	return result
 }
 
@@ -247,6 +298,9 @@ func readRemoteBytes(hProcess, addr uintptr, dst *byte, size uintptr) bool {
 }
 
 func CollectSockets(pids map[int32]bool) []RawSocket {
+	if len(pids) == 0 {
+		return nil
+	}
 	var out []RawSocket
 	out = append(out, collectTCP4(pids)...)
 	out = append(out, collectTCP6(pids)...)
@@ -431,6 +485,14 @@ func IdentifyListener(port int) (name string, appPath string, ok bool) {
 	if port <= 0 || port > 65535 {
 		return "", "", false
 	}
+	now := time.Now()
+	listenerCacheMu.Lock()
+	if cached, hit := listenerCache[port]; hit && cached.expiresAt.After(now) {
+		listenerCacheMu.Unlock()
+		return cached.name, cached.appPath, cached.found
+	}
+	listenerCacheMu.Unlock()
+
 	check := func(buf []byte, rowSize, portOff, stateOff, pidOff int) (int32, bool) {
 		if len(buf) < 4 {
 			return 0, false
@@ -465,6 +527,9 @@ func IdentifyListener(port int) (name string, appPath string, ok bool) {
 		}
 	}
 	if !found || pid <= 0 {
+		listenerCacheMu.Lock()
+		listenerCache[port] = cachedListenerEntry{expiresAt: now.Add(5 * time.Second)}
+		listenerCacheMu.Unlock()
 		return "", "", false
 	}
 	exePath := queryProcessImagePath(uint32(pid))
@@ -489,6 +554,14 @@ func IdentifyListener(port int) (name string, appPath string, ok bool) {
 			exePath = p
 		}
 	}
+	listenerCacheMu.Lock()
+	listenerCache[port] = cachedListenerEntry{
+		name:      canon,
+		appPath:   exePath,
+		found:     true,
+		expiresAt: now.Add(30 * time.Second),
+	}
+	listenerCacheMu.Unlock()
 	return canon, exePath, true
 }
 

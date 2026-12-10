@@ -1,7 +1,20 @@
 import Darwin
 import Foundation
+import SystemConfiguration
 
 enum SystemCollectors {
+    private static let cacheLock = NSLock()
+    private static var listenerCache: [Int: (result: (name: String, bundlePath: String?)?, expiresAt: Date)] = [:]
+    private static var routesCache: (routes: [String: [IPv4Subnet]], expiresAt: Date)?
+    private static var processEntryCache: [Int32: (startSec: UInt64, entry: ProcessInfoEntry)] = [:]
+
+    static func invalidateNetworkCaches() {
+        cacheLock.lock()
+        listenerCache.removeAll()
+        routesCache = nil
+        cacheLock.unlock()
+    }
+
     private static let shellNames: Set<String> = [
         "zsh", "-zsh", "bash", "-bash", "sh", "-sh", "fish", "-fish",
         "dash", "csh", "tcsh", "login", "tmux", "screen"
@@ -100,30 +113,48 @@ enum SystemCollectors {
     }
 
     static func identifyListener(port: Int) -> (name: String, bundlePath: String?)? {
-        let out = runTool("/usr/sbin/lsof", args: ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN"], timeout: 2.0)
-        for rawLine in out.split(separator: "\n") {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty, !line.hasPrefix("COMMAND") else { continue }
-            let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard let first = cols.first else { continue }
-            let cmd = String(first).replacingOccurrences(of: "\\x20", with: " ")
-            let pid: Int32? = cols.count > 1 ? Int32(cols[1]) : nil
-
-            let name = canonicalProxyName(forCommand: cmd)
-            var bundlePath: String? = nil
-            if let pid {
-                let psOut = runTool("/bin/ps", args: ["-p", "\(pid)", "-o", "args="], timeout: 1.5)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                bundlePath = extractAppBundlePath(fromExecArgs: psOut)
-            }
-            if bundlePath == nil {
-                bundlePath = resolveProxyAppPath(forName: name)
-            }
-            return (name, bundlePath)
+        let now = Date()
+        cacheLock.lock()
+        if let cached = listenerCache[port], cached.expiresAt > now {
+            cacheLock.unlock()
+            return cached.result
         }
-        // lsof 看不到其他用户（root）进程的端口：Clash Verge 服务模式 / TUN 模式下内核以 root 运行，
-        // 这时退回从正在运行的进程里找代理客户端。
-        return identifyRunningProxyApp(portHint: port)
+        cacheLock.unlock()
+
+        let resolved: (name: String, bundlePath: String?)? = {
+            let out = runTool("/usr/sbin/lsof", args: ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN"], timeout: 2.0)
+            for rawLine in out.split(separator: "\n") {
+                let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+                guard !line.isEmpty, !line.hasPrefix("COMMAND") else { continue }
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard let first = cols.first else { continue }
+                let cmd = String(first).replacingOccurrences(of: "\\x20", with: " ")
+                let pid: Int32? = cols.count > 1 ? Int32(cols[1]) : nil
+
+                let name = canonicalProxyName(forCommand: cmd)
+                var bundlePath: String? = nil
+                if let pid {
+                    let pidPath = readProcessPath(pid: pid) ?? ""
+                    bundlePath = extractAppBundlePath(fromExecArgs: pidPath)
+                    if bundlePath == nil {
+                        let args = readProcessArgsViaSysctl(pid: pid) ?? ""
+                        bundlePath = extractAppBundlePath(fromExecArgs: args)
+                    }
+                }
+                if bundlePath == nil {
+                    bundlePath = resolveProxyAppPath(forName: name)
+                }
+                return (name, bundlePath)
+            }
+            // lsof 看不到其他用户（root）进程的端口：Clash Verge 服务模式 / TUN 模式下内核以 root 运行，
+            // 这时退回从正在运行的进程里找代理客户端。
+            return identifyRunningProxyApp(portHint: port)
+        }()
+
+        cacheLock.lock()
+        listenerCache[port] = (result: resolved, expiresAt: now.addingTimeInterval(resolved != nil ? 30.0 : 5.0))
+        cacheLock.unlock()
+        return resolved
     }
 
     /// 代理客户端默认监听端口，只在同时运行了多个客户端时用来挑出最可能占用该端口的那个。
@@ -141,8 +172,8 @@ enum SystemCollectors {
 
     /// 从所有用户的进程里识别正在运行的代理客户端（`ps` 能看到 root 进程，lsof 不能）。
     static func identifyRunningProxyApp(portHint: Int? = nil) -> (name: String, bundlePath: String?)? {
-        let out = runTool("/bin/ps", args: ["-axo", "args="], timeout: 2.0)
-        return pickRunningProxyApp(psArgsLines: out.split(separator: "\n").map(String.init), portHint: portHint)
+        let lines = listAllProcessEntriesNative().values.map(\.args)
+        return pickRunningProxyApp(psArgsLines: lines, portHint: portHint)
     }
 
     static func pickRunningProxyApp(psArgsLines: [String], portHint: Int?) -> (name: String, bundlePath: String?)? {
@@ -257,30 +288,14 @@ enum SystemCollectors {
             return (settings.proxyHost, settings.proxyPort, isOpen, src, listener?.name, listener?.bundlePath)
         }
 
-        // 1. Check macOS system proxy via scutil --proxy
-        let scOut = runTool("/usr/sbin/scutil", args: ["--proxy"], timeout: 2.0)
-        var httpEnable = false
-        var httpHost: String?
-        var httpPort: Int?
-        var socksEnable = false
-        var socksHost: String?
-        var socksPort: Int?
-
-        for rawLine in scOut.split(separator: "\n") {
-            let parts = rawLine.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let key = parts[0].trimmingCharacters(in: .whitespaces)
-            let val = parts[1].trimmingCharacters(in: .whitespaces)
-            switch key {
-            case "HTTPEnable": httpEnable = (val == "1")
-            case "HTTPProxy": httpHost = val
-            case "HTTPPort": httpPort = Int(val)
-            case "SOCKSEnable": socksEnable = (val == "1")
-            case "SOCKSProxy": socksHost = val
-            case "SOCKSPort": socksPort = Int(val)
-            default: break
-            }
-        }
+        // 1. Check macOS system proxy natively via SystemConfiguration (zero subprocesses)
+        let proxyDict = (SCDynamicStoreCopyProxies(nil) as? [String: Any]) ?? [:]
+        let httpEnable = ((proxyDict[kSCPropNetProxiesHTTPEnable as String] as? NSNumber)?.intValue ?? 0) != 0
+        let httpHost = proxyDict[kSCPropNetProxiesHTTPProxy as String] as? String
+        let httpPort = (proxyDict[kSCPropNetProxiesHTTPPort as String] as? NSNumber)?.intValue
+        let socksEnable = ((proxyDict[kSCPropNetProxiesSOCKSEnable as String] as? NSNumber)?.intValue ?? 0) != 0
+        let socksHost = proxyDict[kSCPropNetProxiesSOCKSProxy as String] as? String
+        let socksPort = (proxyDict[kSCPropNetProxiesSOCKSPort as String] as? NSNumber)?.intValue
 
         if httpEnable, let host = httpHost, let port = httpPort, port != skipPort, checkTCPPort(host: host, port: port) {
             let listener = identifyListener(port: port)
@@ -309,6 +324,9 @@ enum SystemCollectors {
             }
         }
 
+        cacheLock.lock()
+        listenerCache.removeValue(forKey: settings.proxyPort)
+        cacheLock.unlock()
         return (settings.proxyHost, settings.proxyPort, false, "未检测到本地代理", nil, nil)
     }
 
@@ -339,46 +357,83 @@ enum SystemCollectors {
         return nil
     }
 
-    /// 由 ifconfig 与 netstat 的输出推导每张网卡的角色与隧道信息（纯函数，便于用真实快照测试）。
-    static func applyInterfaceRoles(ifconfigOut: String, routesOut: String, to health: inout TunnelHealth) {
-        let routes = parseRoutingTable(routesOut)
-        var currentIface: String?
+    static func collectInterfaceAddressesNative() -> (
+        ipv4s: [String: [String]],
+        allIPs: [String: Set<String>],
+        subnets: [String: [IPv4Subnet]]
+    ) {
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else {
+            return ([:], [:], [:])
+        }
+        defer { freeifaddrs(first) }
+
         var ifaceIPv4s: [String: [String]] = [:]
         var ifaceAllIPs: [String: Set<String>] = [:]
         var ifaceSubnets: [String: [IPv4Subnet]] = [:]
+        var addrBuf = [CChar](repeating: 0, count: Int(max(INET_ADDRSTRLEN, INET6_ADDRSTRLEN)) + 16)
 
-        for rawLine in ifconfigOut.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine)
-            if !line.hasPrefix("\t") && !line.hasPrefix(" "), let colonIdx = line.firstIndex(of: ":") {
-                let name = String(line[..<colonIdx])
-                currentIface = name.hasPrefix("lo") ? nil : name
-                continue
-            }
-            guard let iface = currentIface else { continue }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("inet ") {
-                let tokens = trimmed.split(separator: " ").map(String.init)
-                if tokens.count >= 2 {
-                    let ip = tokens[1]
-                    ifaceIPv4s[iface, default: []].append(ip)
-                    ifaceAllIPs[iface, default: []].insert(ip)
-                    if let maskIdx = tokens.firstIndex(of: "netmask"), maskIdx + 1 < tokens.count,
-                       let prefix = netmaskPrefixLength(tokens[maskIdx + 1]),
-                       let v4 = NetworkClassifier.parseIPv4(ip) {
-                        ifaceSubnets[iface, default: []].append(IPv4Subnet(network: v4, prefixLength: prefix))
+        var cur: UnsafeMutablePointer<ifaddrs>? = first
+        while let ptr = cur {
+            let ifa = ptr.pointee
+            cur = ifa.ifa_next
+            let name = String(cString: ifa.ifa_name)
+            guard !name.hasPrefix("lo"), let sa = ifa.ifa_addr else { continue }
+
+            let family = Int32(sa.pointee.sa_family)
+            if family == AF_INET {
+                let sin = UnsafeRawPointer(sa).assumingMemoryBound(to: sockaddr_in.self).pointee
+                var addr = sin.sin_addr
+                guard inet_ntop(AF_INET, &addr, &addrBuf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+                let ip = String(cString: addrBuf)
+                ifaceIPv4s[name, default: []].append(ip)
+                ifaceAllIPs[name, default: []].insert(ip)
+
+                if let maskPtr = ifa.ifa_netmask {
+                    let maskSin = UnsafeRawPointer(maskPtr).assumingMemoryBound(to: sockaddr_in.self).pointee
+                    let prefix = UInt32(bigEndian: maskSin.sin_addr.s_addr).nonzeroBitCount
+                    if let v4 = NetworkClassifier.parseIPv4(ip) {
+                        ifaceSubnets[name, default: []].append(IPv4Subnet(network: v4, prefixLength: prefix))
                     }
                 }
-            } else if trimmed.hasPrefix("inet6 ") {
-                let tokens = trimmed.split(separator: " ")
-                if tokens.count >= 2 {
-                    let ip = NetworkClassifier.stripIPv6Scope(String(tokens[1]))
-                    if !ip.lowercased().hasPrefix("fe80:") {
-                        ifaceAllIPs[iface, default: []].insert(ip)
-                    }
+            } else if family == AF_INET6 {
+                let sin6 = UnsafeRawPointer(sa).assumingMemoryBound(to: sockaddr_in6.self).pointee
+                var addr6 = sin6.sin6_addr
+                guard inet_ntop(AF_INET6, &addr6, &addrBuf, socklen_t(INET6_ADDRSTRLEN)) != nil else { continue }
+                let ip = NetworkClassifier.stripIPv6Scope(String(cString: addrBuf))
+                if !ip.lowercased().hasPrefix("fe80:") {
+                    ifaceAllIPs[name, default: []].insert(ip)
                 }
             }
         }
+        return (ifaceIPv4s, ifaceAllIPs, ifaceSubnets)
+    }
 
+    private static func cachedRoutingTable() -> [String: [IPv4Subnet]] {
+        let now = Date()
+        cacheLock.lock()
+        if let cached = routesCache, cached.expiresAt > now {
+            cacheLock.unlock()
+            return cached.routes
+        }
+        cacheLock.unlock()
+
+        let routesOut = runTool("/usr/sbin/netstat", args: ["-rn", "-f", "inet"], timeout: 2.5)
+        let parsed = parseRoutingTable(routesOut)
+
+        cacheLock.lock()
+        routesCache = (routes: parsed, expiresAt: now.addingTimeInterval(30.0))
+        cacheLock.unlock()
+        return parsed
+    }
+
+    private static func classifyInterfaces(
+        ifaceIPv4s: [String: [String]],
+        ifaceAllIPs: [String: Set<String>],
+        ifaceSubnets: [String: [IPv4Subnet]],
+        routes: [String: [IPv4Subnet]],
+        to health: inout TunnelHealth
+    ) {
         // 每张网卡的角色由它在路由表里接管了什么决定，不看它的地址长什么样。
         var tunnels: [TunnelInfo] = []
         for (iface, v4s) in ifaceIPv4s.sorted(by: { $0.key < $1.key }) {
@@ -431,6 +486,55 @@ enum SystemCollectors {
         health.activeTunnels = tunnels
     }
 
+    /// 由 ifconfig 与 netstat 的输出推导每张网卡的角色与隧道信息（纯函数，便于用真实快照测试）。
+    static func applyInterfaceRoles(ifconfigOut: String, routesOut: String, to health: inout TunnelHealth) {
+        let routes = parseRoutingTable(routesOut)
+        var currentIface: String?
+        var ifaceIPv4s: [String: [String]] = [:]
+        var ifaceAllIPs: [String: Set<String>] = [:]
+        var ifaceSubnets: [String: [IPv4Subnet]] = [:]
+
+        for rawLine in ifconfigOut.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if !line.hasPrefix("\t") && !line.hasPrefix(" "), let colonIdx = line.firstIndex(of: ":") {
+                let name = String(line[..<colonIdx])
+                currentIface = name.hasPrefix("lo") ? nil : name
+                continue
+            }
+            guard let iface = currentIface else { continue }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("inet ") {
+                let tokens = trimmed.split(separator: " ").map(String.init)
+                if tokens.count >= 2 {
+                    let ip = tokens[1]
+                    ifaceIPv4s[iface, default: []].append(ip)
+                    ifaceAllIPs[iface, default: []].insert(ip)
+                    if let maskIdx = tokens.firstIndex(of: "netmask"), maskIdx + 1 < tokens.count,
+                       let prefix = netmaskPrefixLength(tokens[maskIdx + 1]),
+                       let v4 = NetworkClassifier.parseIPv4(ip) {
+                        ifaceSubnets[iface, default: []].append(IPv4Subnet(network: v4, prefixLength: prefix))
+                    }
+                }
+            } else if trimmed.hasPrefix("inet6 ") {
+                let tokens = trimmed.split(separator: " ")
+                if tokens.count >= 2 {
+                    let ip = NetworkClassifier.stripIPv6Scope(String(tokens[1]))
+                    if !ip.lowercased().hasPrefix("fe80:") {
+                        ifaceAllIPs[iface, default: []].insert(ip)
+                    }
+                }
+            }
+        }
+
+        classifyInterfaces(
+            ifaceIPv4s: ifaceIPv4s,
+            ifaceAllIPs: ifaceAllIPs,
+            ifaceSubnets: ifaceSubnets,
+            routes: routes,
+            to: &health
+        )
+    }
+
     static func collectTunnelHealth(settings: AppSettings) -> TunnelHealth {
         var health = TunnelHealth()
         let proxyInfo = detectActiveProxy(settings: settings)
@@ -441,9 +545,13 @@ enum SystemCollectors {
         health.detectedProxyAppName = proxyInfo.appName
         health.detectedProxyAppPath = proxyInfo.appPath
 
-        applyInterfaceRoles(
-            ifconfigOut: runTool("/sbin/ifconfig", args: []),
-            routesOut: runTool("/usr/sbin/netstat", args: ["-rn", "-f", "inet"], timeout: 2.5),
+        let addrs = collectInterfaceAddressesNative()
+        let routes = cachedRoutingTable()
+        classifyInterfaces(
+            ifaceIPv4s: addrs.ipv4s,
+            ifaceAllIPs: addrs.allIPs,
+            ifaceSubnets: addrs.subnets,
+            routes: routes,
             to: &health
         )
         let tunnels = health.activeTunnels
@@ -559,11 +667,114 @@ enum SystemCollectors {
         return entries
     }
 
+    private static func readProcessPath(pid: Int32) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096) // MAXPATHLEN * 4
+        let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard len > 0 else { return nil }
+        return String(cString: buf)
+    }
+
+    private static func readProcessArgsViaSysctl(pid: Int32) -> String? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size: size_t = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size,
+              size <= 262_144 else {
+            return nil
+        }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+        buf[size - 1] = 0
+        var argc: Int32 = 0
+        memcpy(&argc, &buf, MemoryLayout<Int32>.size)
+        var idx = MemoryLayout<Int32>.size
+        while idx < size && buf[idx] != 0 { idx += 1 }
+        while idx < size && buf[idx] == 0 { idx += 1 }
+        guard idx < size else { return nil }
+
+        var parts: [String] = []
+        let limit = max(1, min(Int(argc), 24))
+        buf.withUnsafeBufferPointer { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            while idx < size && parts.count < limit {
+                let start = idx
+                while idx < size && rawBuf[idx] != 0 { idx += 1 }
+                if idx > start {
+                    let s = String(cString: base + start)
+                    if !s.isEmpty { parts.append(s) }
+                }
+                idx += 1
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private static func listAllProcessEntriesNative() -> [Int32: ProcessInfoEntry] {
+        let estimated = proc_listallpids(nil, 0)
+        let cap = max(512, Int(estimated) + 128)
+        var pids = [Int32](repeating: 0, count: cap)
+        let byteCount = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        guard byteCount > 0 else { return [:] }
+        let count = Int(byteCount) / MemoryLayout<Int32>.size
+
+        cacheLock.lock()
+        let prevCache = processEntryCache
+        cacheLock.unlock()
+
+        var entries: [Int32: ProcessInfoEntry] = Dictionary(minimumCapacity: count)
+        var nextCache: [Int32: (startSec: UInt64, entry: ProcessInfoEntry)] = Dictionary(minimumCapacity: count)
+        var bsdInfo = proc_bsdinfo()
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+
+        for i in 0..<count {
+            let pid = pids[i]
+            guard pid > 0 else { continue }
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, bsdSize) == bsdSize else { continue }
+
+            let startSec = bsdInfo.pbi_start_tvsec
+            if let cached = prevCache[pid], cached.startSec == startSec {
+                entries[pid] = cached.entry
+                nextCache[pid] = cached
+                continue
+            }
+
+            let ppid = Int32(bsdInfo.pbi_ppid)
+            let pbiName = withUnsafePointer(to: bsdInfo.pbi_name) { ptr -> String in
+                ptr.withMemoryRebound(to: CChar.self, capacity: 2 * Int(MAXCOMLEN)) { String(cString: $0) }
+            }
+            let pbiComm = withUnsafePointer(to: bsdInfo.pbi_comm) { ptr -> String in
+                ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN)) { String(cString: $0) }
+            }
+            let path = readProcessPath(pid: pid)
+            let args = readProcessArgsViaSysctl(pid: pid) ?? path ?? (pbiName.isEmpty ? pbiComm : pbiName)
+
+            let pathLast = path.map { URL(fileURLWithPath: $0).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let fallbackName = pbiName.isEmpty ? pbiComm : pbiName
+            let displayName = pathLast.isEmpty ? fallbackName : pathLast
+
+            let entry = ProcessInfoEntry(
+                pid: pid,
+                ppid: ppid,
+                args: args,
+                executableDisplayName: displayName,
+                executableBasename: displayName.lowercased()
+            )
+            entries[pid] = entry
+            nextCache[pid] = (startSec: startSec, entry: entry)
+        }
+
+        cacheLock.lock()
+        processEntryCache = nextCache
+        cacheLock.unlock()
+        return entries
+    }
+
     static func collectProcessMap(apps: [MonitoredAppConfig]) -> (pidToAppId: [Int32: String], pidToName: [Int32: String]) {
         let enabledApps = apps.filter { $0.enabled }
-        let commOut = runTool("/bin/ps", args: ["-axo", "pid=,ppid=,comm="])
-        let argsOut = runTool("/bin/ps", args: ["-axo", "pid=,args="])
-        let entries = parseProcessTable(commOut: commOut, argsOut: argsOut)
+        let entries = listAllProcessEntriesNative()
 
         var pidToAppId: [Int32: String] = [:]
         var pidToName: [Int32: String] = [:]
@@ -621,6 +832,57 @@ enum SystemCollectors {
         return nil
     }
 
+    private static func tcpStateName(_ state: Int32) -> String {
+        switch state {
+        case TSI_S_ESTABLISHED: return "ESTABLISHED"
+        case TSI_S_SYN_SENT: return "SYN_SENT"
+        case TSI_S_SYN_RECEIVED: return "SYN_RECEIVED"
+        case TSI_S__CLOSE_WAIT: return "CLOSE_WAIT"
+        case TSI_S_FIN_WAIT_1: return "FIN_WAIT_1"
+        case TSI_S_FIN_WAIT_2: return "FIN_WAIT_2"
+        case TSI_S_CLOSING: return "CLOSING"
+        case TSI_S_LAST_ACK: return "LAST_ACK"
+        case TSI_S_TIME_WAIT: return "TIME_WAIT"
+        case TSI_S_LISTEN: return "LISTEN"
+        case TSI_S_CLOSED: return "CLOSED"
+        default: return "TCP"
+        }
+    }
+
+    private static func extractSocketEndpoints(from inSock: in_sockinfo) -> (localIP: String, localPort: Int, remoteIP: String, remotePort: Int)? {
+        let localPort = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: inSock.insi_lport)))
+        let remotePort = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: inSock.insi_fport)))
+        guard remotePort > 0 else { return nil }
+
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN) + 16)
+
+        if (inSock.insi_vflag & UInt8(INI_IPV4)) != 0 {
+            var lAddr = inSock.insi_laddr.ina_46.i46a_addr4
+            var fAddr = inSock.insi_faddr.ina_46.i46a_addr4
+            guard fAddr.s_addr != 0 else { return nil }
+            guard inet_ntop(AF_INET, &lAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            let localIP = String(cString: buf)
+            guard inet_ntop(AF_INET, &fAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            let remoteIP = String(cString: buf)
+            return (localIP, localPort, remoteIP, remotePort)
+        }
+
+        if (inSock.insi_vflag & UInt8(INI_IPV6)) != 0 {
+            var lAddr6 = inSock.insi_laddr.ina_6
+            var fAddr6 = inSock.insi_faddr.ina_6
+            guard inet_ntop(AF_INET6, &lAddr6, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+            var localIP = NetworkClassifier.stripIPv6Scope(String(cString: buf))
+            guard inet_ntop(AF_INET6, &fAddr6, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+            var remoteIP = NetworkClassifier.stripIPv6Scope(String(cString: buf))
+            if localIP.hasPrefix("::ffff:") { localIP = String(localIP.dropFirst(7)) }
+            if remoteIP.hasPrefix("::ffff:") { remoteIP = String(remoteIP.dropFirst(7)) }
+            guard remoteIP != "::" && remoteIP != "0.0.0.0" else { return nil }
+            return (localIP, localPort, remoteIP, remotePort)
+        }
+
+        return nil
+    }
+
     static func collectConnections(
         pidToAppId: [Int32: String],
         pidToName: [Int32: String],
@@ -629,64 +891,87 @@ enum SystemCollectors {
         tunnelHealth: TunnelHealth,
         customProxyByApp: [String: (host: String, port: Int)] = [:]
     ) -> [String: [ConnectionRecord]] {
-        let pids = pidToAppId.keys.sorted()
-        guard !pids.isEmpty else { return [:] }
-        let pidArg = pids.map(String.init).joined(separator: ",")
-        let lsofOut = runTool("/usr/sbin/lsof", args: ["-nP", "-a", "-p", pidArg, "-iTCP", "-iUDP"], timeout: 5.0)
+        guard !pidToAppId.isEmpty else { return [:] }
         var byApp: [String: [ConnectionRecord]] = [:]
         var seenIds: Set<String> = []
 
-        for rawLine in lsofOut.split(separator: "\n") {
-            let line = String(rawLine)
-            guard line.contains("->") else { continue }
-            let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard fields.count >= 9, let pid = Int32(fields[1]) else { continue }
-            guard let appId = pidToAppId[pid] else { continue }
+        let fdStride = Int32(MemoryLayout<proc_fdinfo>.size)
+        let sockSize = Int32(MemoryLayout<socket_fdinfo>.size)
 
-            guard let nodeIdx = fields.firstIndex(where: { $0 == "TCP" || $0 == "UDP" }),
-                  nodeIdx + 1 < fields.count else { continue }
-            let proto = String(fields[nodeIdx])
-            let endpointStr = String(fields[nodeIdx + 1])
-            let rawState = (nodeIdx + 2 < fields.count) ? String(fields[nodeIdx + 2]) : ""
-            let state = rawState.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+        for (pid, appId) in pidToAppId {
+            let neededBytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard neededBytes > 0 else { continue }
+            let maxFds = Int(neededBytes / fdStride) + 16
+            var fdInfos = [proc_fdinfo](repeating: proc_fdinfo(), count: maxFds)
+            let actualBytes = fdInfos.withUnsafeMutableBufferPointer { buf in
+                proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf.baseAddress, Int32(buf.count) * fdStride)
+            }
+            guard actualBytes > 0 else { continue }
+            let fdCount = Int(actualBytes / fdStride)
 
-            let arrowParts = endpointStr.components(separatedBy: "->")
-            guard arrowParts.count == 2,
-                  let local = parseEndpoint(arrowParts[0]),
-                  let remote = parseEndpoint(arrowParts[1]) else { continue }
+            var sockInfo = socket_fdinfo()
+            for idx in 0..<fdCount {
+                let fdEntry = fdInfos[idx]
+                guard fdEntry.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { continue }
+                guard proc_pidfdinfo(pid, fdEntry.proc_fd, PROC_PIDFDSOCKETINFO, &sockInfo, sockSize) == sockSize else {
+                    continue
+                }
 
-            let effectiveProxy = customProxyByApp[appId] ?? (host: proxyHost, port: proxyPort)
-            guard let routeKind = NetworkClassifier.classify(
-                localIP: local.ip,
-                remoteIP: remote.ip,
-                remotePort: remote.port,
-                proxyHost: effectiveProxy.host,
-                proxyPort: effectiveProxy.port,
-                tunnelHealth: tunnelHealth
-            ) else { continue }
+                let psi = sockInfo.psi
+                let proto: String
+                let state: String
+                let endpoints: (localIP: String, localPort: Int, remoteIP: String, remotePort: Int)?
 
-            let recId = "\(pid)-\(proto)-\(local.ip):\(local.port)-\(remote.ip):\(remote.port)"
-            guard seenIds.insert(recId).inserted else { continue }
-            let isWebRTC = NetworkClassifier.isWebRTCLeakConnection(
-                proto: proto,
-                remotePort: remote.port,
-                routeKind: routeKind
-            )
+                switch psi.soi_kind {
+                case Int32(SOCKINFO_TCP):
+                    let tcp = psi.soi_proto.pri_tcp
+                    guard tcp.tcpsi_state != TSI_S_LISTEN else { continue }
+                    proto = "TCP"
+                    state = tcpStateName(tcp.tcpsi_state)
+                    endpoints = extractSocketEndpoints(from: tcp.tcpsi_ini)
+                case Int32(SOCKINFO_IN):
+                    guard psi.soi_protocol == IPPROTO_UDP else { continue }
+                    proto = "UDP"
+                    state = "UDP"
+                    endpoints = extractSocketEndpoints(from: psi.soi_proto.pri_in)
+                default:
+                    continue
+                }
 
-            let record = ConnectionRecord(
-                id: recId,
-                pid: pid,
-                processName: pidToName[pid] ?? String(fields[0]),
-                proto: proto,
-                localIP: local.ip,
-                localPort: local.port,
-                remoteIP: remote.ip,
-                remotePort: remote.port,
-                state: state.isEmpty ? proto : state,
-                routeKind: routeKind,
-                isWebRTCLeak: isWebRTC
-            )
-            byApp[appId, default: []].append(record)
+                guard let ep = endpoints else { continue }
+                let effectiveProxy = customProxyByApp[appId] ?? (host: proxyHost, port: proxyPort)
+                guard let routeKind = NetworkClassifier.classify(
+                    localIP: ep.localIP,
+                    remoteIP: ep.remoteIP,
+                    remotePort: ep.remotePort,
+                    proxyHost: effectiveProxy.host,
+                    proxyPort: effectiveProxy.port,
+                    tunnelHealth: tunnelHealth
+                ) else { continue }
+
+                let recId = "\(pid)-\(proto)-\(ep.localIP):\(ep.localPort)-\(ep.remoteIP):\(ep.remotePort)"
+                guard seenIds.insert(recId).inserted else { continue }
+                let isWebRTC = NetworkClassifier.isWebRTCLeakConnection(
+                    proto: proto,
+                    remotePort: ep.remotePort,
+                    routeKind: routeKind
+                )
+
+                let record = ConnectionRecord(
+                    id: recId,
+                    pid: pid,
+                    processName: pidToName[pid] ?? "pid-\(pid)",
+                    proto: proto,
+                    localIP: ep.localIP,
+                    localPort: ep.localPort,
+                    remoteIP: ep.remoteIP,
+                    remotePort: ep.remotePort,
+                    state: state,
+                    routeKind: routeKind,
+                    isWebRTCLeak: isWebRTC
+                )
+                byApp[appId, default: []].append(record)
+            }
         }
 
         return byApp

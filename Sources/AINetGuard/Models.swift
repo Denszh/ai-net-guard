@@ -23,6 +23,10 @@ enum MenuBarDisplayMode: String, Codable, CaseIterable, Identifiable {
     var isAnimated: Bool {
         self == .spinningGlobe || self == .spinningGlobeWithSpeed
     }
+
+    var showsSpeed: Bool {
+        self == .globeWithUpDown || self == .spinningGlobeWithSpeed
+    }
 }
 
 enum SettingsLayoutStyle: String, Codable, CaseIterable, Identifiable {
@@ -837,7 +841,7 @@ enum CountryFlag {
     }
 }
 
-struct AppNetworkSnapshot: Identifiable {
+struct AppNetworkSnapshot: Identifiable, Equatable {
     let config: MonitoredAppConfig
     let isRunning: Bool
     let pids: [Int32]

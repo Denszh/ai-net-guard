@@ -458,6 +458,7 @@ func (e *MonitorEngine) ResumeKillSwitchFromPause() {
 }
 
 func (e *MonitorEngine) TriggerWakeOrNetworkGuard(reason string) {
+	platform.InvalidateNetworkCaches()
 	e.mu.Lock()
 	e.isGuardEscorting = true
 	e.guardNotice = fmt.Sprintf("检测到%s，正在复检代理与出口...", reason)

@@ -311,7 +311,7 @@ struct SettingsSectionsContent: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Image(nsImage: MenuBarIconRenderer.image(
-                        frameIndex: engine.settings.menuBarDisplayMode.isAnimated ? engine.globeFrameIndex : 2,
+                        frameIndex: engine.settings.menuBarDisplayMode.isAnimated ? 4 : 2,
                         isAlert: false
                     ))
                     .renderingMode(.template)

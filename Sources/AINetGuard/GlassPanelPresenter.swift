@@ -306,6 +306,7 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
     private var panelSize: NSSize
     var previousApp: NSRunningApplication?
     var onHidden: (() -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
     var isPinned: Bool = false {
         didSet {
             panel.level = isPinned ? .floating : .popUpMenu
@@ -413,6 +414,7 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
 
     func present(from button: NSStatusBarButton) {
         anchor = button
+        onVisibilityChanged?(true)
         layout(animate: false)
         generation += 1
         panel.alphaValue = 0
@@ -474,6 +476,7 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
     func tearDown() {
         previousApp = nil
         removeEventMonitors()
+        onVisibilityChanged?(false)
         panel.orderOut(nil)
         panel.contentViewController = nil
     }
@@ -482,6 +485,7 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
         isResizing = false
         removeEventMonitors()
         anchor = nil
+        onVisibilityChanged?(false)
         let currentGen = generation
         if restoringActivation {
             DispatchQueue.main.async { [weak self] in

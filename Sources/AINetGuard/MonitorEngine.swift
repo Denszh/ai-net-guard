@@ -25,8 +25,9 @@ final class MonitorEngine: ObservableObject {
     @Published var claudeSetupFeedback: String? = nil
     @Published var isRunningClaudeSetup: Bool = false
     @Published var isPanelPinned: Bool = false
+    @Published var isPanelVisible: Bool = false
+    @Published var isDashboardVisible: Bool = false
     @Published var aiSessionSummary: AISessionSummary = .empty
-    @Published var globeFrameIndex: Int = 2
     @Published var lastUpdated: Date = Date()
     @Published var isProbing: Bool = false
     @Published var killSwitchPausedUntil: Date? = nil
@@ -64,15 +65,21 @@ final class MonitorEngine: ObservableObject {
 
     private var fastTask: Task<Void, Never>?
     private var slowTask: Task<Void, Never>?
-    private var spinTask: Task<Void, Never>?
     private var guardNodeWatchTask: Task<Void, Never>?
     private var settingsGeneration: UInt64 = 0
     private var pendingExitProbeAfterCurrent: Bool = false
     private var probeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var dailyStatsBuffer: [String: DailyStatsRecord] = [:]
+    private var globalHistoryBuffer: [TrafficPoint] = []
+    private var lastNettopAt: Date?
+    private var lastNettopBytes: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+
+    var isUIVisible: Bool { isPanelVisible || isDashboardVisible }
 
     init(startLoops: Bool = true) {
         self.settings = ConfigStore.load()
         self.lastKnownConfigModDate = ConfigStore.configModificationDate()
+        self.dailyStatsBuffer = self.dailyStats
         MonitorEngine.activeShared = self
         self.guardProxyServer.setBlockHandler { [weak self] event in
             Task { @MainActor [weak self] in
@@ -82,29 +89,38 @@ final class MonitorEngine: ObservableObject {
         if startLoops {
             requestNotificationPermissionIfNeeded()
             startMonitoring()
-            syncGlobeSpinner()
         }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        if visible {
+            syncUIStateOnVisible()
+        }
+    }
+
+    func setDashboardVisible(_ visible: Bool) {
+        guard isDashboardVisible != visible else { return }
+        isDashboardVisible = visible
+        if visible {
+            syncUIStateOnVisible()
+        }
+    }
+
+    private func syncUIStateOnVisible() {
+        if globalHistory != globalHistoryBuffer {
+            globalHistory = globalHistoryBuffer
+        }
+        if dailyStats != dailyStatsBuffer {
+            dailyStats = dailyStatsBuffer
+        }
+        lastUpdated = Date()
     }
 
     func requestNotificationPermissionIfNeeded() {
         guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
-
-    func syncGlobeSpinner() {
-        spinTask?.cancel()
-        spinTask = nil
-        guard settings.menuBarDisplayMode.isAnimated else {
-            globeFrameIndex = 2
-            return
-        }
-        spinTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                if Task.isCancelled { break }
-                self.globeFrameIndex = (self.globeFrameIndex + 1) % MenuBarIconRenderer.frameCount
-            }
-        }
     }
 
     func startMonitoring() {
@@ -173,7 +189,6 @@ final class MonitorEngine: ObservableObject {
     func stopMonitoring() {
         fastTask?.cancel()
         slowTask?.cancel()
-        spinTask?.cancel()
         guardNodeWatchTask?.cancel()
         pathDebounceTask?.cancel()
         wakeEscortTask?.cancel()
@@ -185,7 +200,6 @@ final class MonitorEngine: ObservableObject {
         }
         fastTask = nil
         slowTask = nil
-        spinTask = nil
         guardNodeWatchTask = nil
         pathDebounceTask = nil
         wakeEscortTask = nil
@@ -230,7 +244,6 @@ final class MonitorEngine: ObservableObject {
             || newSettings.guardProxyCacheTTLSeconds != old.guardProxyCacheTTLSeconds
             || newSettings.guardProxyStrictNoCache != old.guardProxyStrictNoCache
             || newSettings.monitoredApps != old.monitoredApps
-        let modeChanged = newSettings.menuBarDisplayMode != old.menuBarDisplayMode
 
         if !onlyVisualChange || newSettings.monitoredApps != old.monitoredApps {
             settingsGeneration &+= 1
@@ -316,10 +329,6 @@ final class MonitorEngine: ObservableObject {
         lastKnownConfigModDate = ConfigStore.configModificationDate()
         syncGuardProxy()
 
-        if modeChanged {
-            syncGlobeSpinner()
-        }
-
         if newSettings.autoCheckUpdates != old.autoCheckUpdates {
             UpdateManager.shared.rescheduleBackgroundChecks(engine: self)
         }
@@ -361,9 +370,7 @@ final class MonitorEngine: ObservableObject {
             let reloaded = ConfigStore.load()
             lastKnownConfigModDate = diskModDate
             if reloaded != settings {
-                let modeChanged = reloaded.menuBarDisplayMode != settings.menuBarDisplayMode
                 settings = reloaded
-                if modeChanged { syncGlobeSpinner() }
                 didHotReloadConfig = true
             }
         }
@@ -371,6 +378,12 @@ final class MonitorEngine: ObservableObject {
         let currentSettings = settings
         let sampleGen = settingsGeneration
         let sampleTime = Date()
+        let uiVisible = isUIVisible
+        let shouldPollNettopNow = uiVisible
+            || currentSettings.menuBarDisplayMode.showsSpeed
+            || prevSampleTime == nil
+            || sampleTime.timeIntervalSince(lastNettopAt ?? .distantPast) >= 15.0
+        let cachedNettop = lastNettopBytes
 
         let collected = await Task.detached(priority: .utility) { () -> (
             TunnelHealth,
@@ -378,15 +391,21 @@ final class MonitorEngine: ObservableObject {
             [Int32: String],
             [String: [ConnectionRecord]],
             [Int32: (bytesIn: UInt64, bytesOut: UInt64)],
+            Bool,
             [String: Bool]
         ) in
             async let healthTask = SystemCollectors.collectTunnelHealth(settings: currentSettings)
             async let procTask = SystemCollectors.collectProcessMap(apps: currentSettings.monitoredApps)
-            async let nettopTask = SystemCollectors.collectNettopBytes()
 
             let health = await healthTask
             let (pidToAppId, pidToName) = await procTask
-            let nettop = await nettopTask
+
+            let didSampleNettop = !pidToAppId.isEmpty && shouldPollNettopNow
+            let nettop: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = {
+                if pidToAppId.isEmpty { return [:] }
+                if didSampleNettop { return SystemCollectors.collectNettopBytes() }
+                return cachedNettop
+            }()
 
             var customProxyByApp: [String: (host: String, port: Int)] = [:]
             var customPortStatus: [String: Bool] = [:]
@@ -407,12 +426,16 @@ final class MonitorEngine: ObservableObject {
                 tunnelHealth: health,
                 customProxyByApp: customProxyByApp
             )
-            return (health, pidToAppId, pidToName, conns, nettop, customPortStatus)
+            return (health, pidToAppId, pidToName, conns, nettop, didSampleNettop, customPortStatus)
         }.value
 
-        let (health, pidToAppId, _, connectionsByApp, nettopBytes, customPortStatus) = collected
+        let (health, pidToAppId, _, connectionsByApp, nettopBytes, didSampleNettop, customPortStatus) = collected
         if sampleGen != settingsGeneration {
             return
+        }
+        if didSampleNettop {
+            lastNettopBytes = nettopBytes
+            lastNettopAt = sampleTime
         }
 
         let hasChannel = health.proxyPortOpen || health.shadowrocketTunnelUp
@@ -421,7 +444,9 @@ final class MonitorEngine: ObservableObject {
             lastProxyReconnectAt = sampleTime
         }
         wasProxyOpen = hasChannel
-        tunnelHealth = health
+        if tunnelHealth != health {
+            tunnelHealth = health
+        }
 
         let dt = prevSampleTime.map { max(0.5, sampleTime.timeIntervalSince($0)) } ?? currentSettings.refreshIntervalSeconds
 
@@ -526,17 +551,19 @@ final class MonitorEngine: ObservableObject {
             }
 
             var hist = historyByApp[appConfig.id] ?? []
-            hist.append(TrafficPoint(
-                timestamp: sampleTime,
-                bytesInPerSec: speedIn,
-                bytesOutPerSec: speedOut,
-                safeBytesPerSec: hasDirectLeak ? 0 : (speedIn + speedOut),
-                leakBytesPerSec: hasDirectLeak ? (speedIn + speedOut) : 0
-            ))
-            if hist.count > 60 {
-                hist.removeFirst(hist.count - 60)
+            if uiVisible || speedIn > 0 || speedOut > 0 || hist.isEmpty || (hist.last?.bytesInPerSec ?? 0) > 0 || (hist.last?.bytesOutPerSec ?? 0) > 0 {
+                hist.append(TrafficPoint(
+                    timestamp: sampleTime,
+                    bytesInPerSec: speedIn,
+                    bytesOutPerSec: speedOut,
+                    safeBytesPerSec: hasDirectLeak ? 0 : (speedIn + speedOut),
+                    leakBytesPerSec: hasDirectLeak ? (speedIn + speedOut) : 0
+                ))
+                if hist.count > 60 {
+                    hist.removeFirst(hist.count - 60)
+                }
+                historyByApp[appConfig.id] = hist
             }
-            historyByApp[appConfig.id] = hist
             let tunWarnings = AppNetworkSnapshot.computeTunnelWarnings(
                 requireExplicitProxy: appConfig.requireExplicitProxy,
                 proxyPortOpen: health.proxyPortOpen,
@@ -702,21 +729,25 @@ final class MonitorEngine: ObservableObject {
             return lhs.config.name < rhs.config.name
         }
 
-        globalHistory.append(TrafficPoint(
-            timestamp: sampleTime,
-            bytesInPerSec: aggSpeedIn,
-            bytesOutPerSec: aggSpeedOut,
-            safeBytesPerSec: aggSafeSpeed,
-            leakBytesPerSec: aggLeakSpeed
-        ))
-        if globalHistory.count > 60 {
-            globalHistory.removeFirst(globalHistory.count - 60)
+        if uiVisible || aggSpeedIn > 0 || aggSpeedOut > 0 || globalHistoryBuffer.isEmpty || (globalHistoryBuffer.last?.bytesInPerSec ?? 0) > 0 || (globalHistoryBuffer.last?.bytesOutPerSec ?? 0) > 0 {
+            globalHistoryBuffer.append(TrafficPoint(
+                timestamp: sampleTime,
+                bytesInPerSec: aggSpeedIn,
+                bytesOutPerSec: aggSpeedOut,
+                safeBytesPerSec: aggSafeSpeed,
+                leakBytesPerSec: aggLeakSpeed
+            ))
+            if globalHistoryBuffer.count > 60 {
+                globalHistoryBuffer.removeFirst(globalHistoryBuffer.count - 60)
+            }
+            if uiVisible {
+                globalHistory = globalHistoryBuffer
+            }
         }
 
         if prevSampleTime != nil {
-            var updatedStats = dailyStats
             StatsStore.recordSample(
-                in: &updatedStats,
+                in: &dailyStatsBuffer,
                 date: sampleTime,
                 deltaInByApp: deltaInByApp,
                 deltaOutByApp: deltaOutByApp,
@@ -726,9 +757,11 @@ final class MonitorEngine: ObservableObject {
                 leakEventsCount: newLeakEvents,
                 durationSeconds: dt
             )
-            dailyStats = updatedStats
+            if uiVisible {
+                dailyStats = dailyStatsBuffer
+            }
             if sampleTime.timeIntervalSince(lastStatsFlush) >= 30 {
-                StatsStore.save(updatedStats)
+                StatsStore.save(dailyStatsBuffer)
                 lastStatsFlush = sampleTime
             }
         }
@@ -737,18 +770,28 @@ final class MonitorEngine: ObservableObject {
             if $0.isActive != $1.isActive { return $0.isActive }
             return $0.lastSeen > $1.lastSeen
         }
+        let finalSessions: [NetworkSessionRecord]
         if sortedSessions.count > 300 {
             let trimmed = Array(sortedSessions.prefix(300))
             sessionMap = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.id, $0) })
-            sessions = trimmed
+            finalSessions = trimmed
         } else {
-            sessions = sortedSessions
+            finalSessions = sortedSessions
+        }
+        if (uiVisible || finalSessions != sessions) && sessions != finalSessions {
+            sessions = finalSessions
         }
 
-        prevPidBytes = nettopBytes
+        if didSampleNettop {
+            prevPidBytes = nettopBytes
+        }
         prevSampleTime = sampleTime
-        snapshots = newSnapshots
-        lastUpdated = sampleTime
+        if snapshots != newSnapshots {
+            snapshots = newSnapshots
+        }
+        if uiVisible {
+            lastUpdated = sampleTime
+        }
 
         if !detectedAlerts.isEmpty {
             prependAlerts(detectedAlerts)
@@ -978,11 +1021,12 @@ final class MonitorEngine: ObservableObject {
     }
 
     func flushStats() {
-        StatsStore.save(dailyStats)
+        StatsStore.save(dailyStatsBuffer)
         lastStatsFlush = Date()
     }
 
     func resetStats() {
+        dailyStatsBuffer.removeAll()
         dailyStats.removeAll()
         StatsStore.save([:])
     }
@@ -1284,9 +1328,10 @@ final class MonitorEngine: ObservableObject {
         }
 
         if let ms = cProbe?.latencyMs ?? gProbe?.latencyMs {
-            var updatedStats = dailyStats
-            StatsStore.recordProbeLatency(in: &updatedStats, latencyMs: ms)
-            dailyStats = updatedStats
+            StatsStore.recordProbeLatency(in: &dailyStatsBuffer, latencyMs: ms)
+            if isUIVisible {
+                dailyStats = dailyStatsBuffer
+            }
         }
 
         if (tunnelHealth.proxyPortOpen || tunnelHealth.shadowrocketTunnelUp), let actualIP = cProbe?.ip, !actualIP.isEmpty {
@@ -1513,6 +1558,7 @@ final class MonitorEngine: ObservableObject {
     }
 
     func triggerWakeOrNetworkGuard(reason: String) {
+        SystemCollectors.invalidateNetworkCaches()
         guardProxyServer.invalidateCache(reason: reason)
         wakeEscortTask?.cancel()
         isGuardEscorting = true

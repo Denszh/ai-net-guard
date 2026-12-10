@@ -747,6 +747,7 @@
 
 <script>
 let STATE = null;
+let ACTIVE_TAB = 'overview';
 let selectedAppId = '';
 let draftSettings = null;
 let pendingRestartAppId = '';
@@ -777,6 +778,7 @@ function fmtTok(n) {
 }
 
 function switchTab(id, btn) {
+  ACTIVE_TAB = id;
   ['overview','stats','sessions','tools','alerts'].forEach(t => {
     document.getElementById('tab-' + t).style.display = t === id ? 'block' : 'none';
   });
@@ -786,6 +788,7 @@ function switchTab(id, btn) {
   if (id === 'tools' && document.getElementById('ruleOutput').textContent === '加载中...') {
     generateRules(false);
   }
+  if (STATE) renderActiveTab(STATE);
 }
 
 async function api(path, method='GET', body=null) {
@@ -872,14 +875,29 @@ function render(state) {
   document.getElementById('kpiAuditHint').textContent = (wp && wp.status === 'leaked') || (rep && rep.score < 85)
     ? '⚠ 点击直达体检与一键修复 →' : '✓ 防护达标 · 点击查看明细 →';
 
-  renderRouteMap(snaps, h, cp);
-  renderGuardGate(state);
-  renderTrafficChart(state.globalHistory || []);
-  renderAppsList(snaps);
-  renderStats(state);
-  renderSessions();
-  renderAudit(rep);
-  renderAlerts(state.alerts || []);
+  renderActiveTab(state);
+}
+
+function renderActiveTab(state) {
+  const s = state.settings || {};
+  const h = state.tunnelHealth || {};
+  const snaps = state.snapshots || [];
+  const cp = state.claudeProbe;
+  const rep = state.healthReport;
+  if (ACTIVE_TAB === 'overview') {
+    renderRouteMap(snaps, h, cp);
+    renderGuardGate(state);
+    renderTrafficChart(state.globalHistory || []);
+    renderAppsList(snaps);
+  } else if (ACTIVE_TAB === 'stats') {
+    renderStats(state);
+  } else if (ACTIVE_TAB === 'sessions') {
+    renderSessions();
+  } else if (ACTIVE_TAB === 'tools') {
+    renderAudit(rep);
+  } else if (ACTIVE_TAB === 'alerts') {
+    renderAlerts(state.alerts || []);
+  }
 }
 
 function renderRouteMap(snaps, h, cp) {
@@ -2356,11 +2374,33 @@ function syncStaticIpToRules() {
 initStarButtonVisibility();
 renderStaticIpYaml();
 
-const es = new EventSource('/api/events');
-es.onmessage = (ev) => {
-  try { render(JSON.parse(ev.data)); } catch {}
-};
-api('/api/state').then(render).catch(() => {});
+let activeES = null;
+function connectSSE() {
+  if (activeES || document.hidden) return;
+  const es = new EventSource('/api/events');
+  es.onmessage = (ev) => {
+    try { render(JSON.parse(ev.data)); } catch {}
+  };
+  activeES = es;
+}
+function disconnectSSE() {
+  if (!activeES) return;
+  activeES.close();
+  activeES = null;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    disconnectSSE();
+  } else {
+    connectSSE();
+  }
+});
+
+if (!document.hidden) {
+  connectSSE();
+  api('/api/state').then(render).catch(() => {});
+}
 </script>
 </body>
 </html>

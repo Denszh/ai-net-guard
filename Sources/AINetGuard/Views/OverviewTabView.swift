@@ -303,6 +303,7 @@ struct OverviewTabView: View {
                 webRTCProbe: engine.webRTCProbe,
                 highlightedAppId: $highlightedRouteAppId,
                 compact: true,
+                isVisible: engine.isPanelVisible,
                 onSelectApp: { appId in
                     withAnimation(.easeInOut(duration: 0.16)) {
                         selectedRouteAppId = appId

@@ -444,6 +444,7 @@ struct DashboardWindowView: View {
                     webRTCProbe: engine.webRTCProbe,
                     highlightedAppId: $highlightedRouteAppId,
                     compact: false,
+                    isVisible: engine.isDashboardVisible,
                     onSelectApp: { appId in
                         withAnimation(.easeInOut(duration: 0.16)) {
                             selectedRouteAppId = appId

@@ -1112,6 +1112,36 @@ enum SelfTest {
             ok = false
         }
 
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        let selfCfg = MonitoredAppConfig(
+            id: "self-test-proc",
+            name: "SelfTestProc",
+            bundlePath: nil,
+            processPatterns: [ProcessInfo.processInfo.processName],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            iconSymbol: "sparkles"
+        )
+        let nativeProc = SystemCollectors.collectProcessMap(apps: [selfCfg])
+        let nativeIfaces = SystemCollectors.collectInterfaceAddressesNative()
+        let nativeConns = SystemCollectors.collectConnections(
+            pidToAppId: [selfPid: "self-test-proc"],
+            pidToName: [selfPid: ProcessInfo.processInfo.processName],
+            proxyHost: "127.0.0.1",
+            proxyPort: 1087,
+            tunnelHealth: TunnelHealth()
+        )
+        if nativeProc.pidToAppId[selfPid] == "self-test-proc"
+            && nativeProc.pidToName[selfPid] != nil
+            && !nativeIfaces.ipv4s.isEmpty
+            && nativeConns.count >= 0 {
+            print("PASS [native-collectors]: selfPid=\(selfPid) ifaces=\(nativeIfaces.ipv4s.count)")
+        } else {
+            print("FAIL [native-collectors]: pidFound=\(nativeProc.pidToAppId[selfPid] ?? "nil") ifaces=\(nativeIfaces.ipv4s.count)")
+            ok = false
+        }
+
         if !runRouteAndGuardTests() {
             ok = false
         }

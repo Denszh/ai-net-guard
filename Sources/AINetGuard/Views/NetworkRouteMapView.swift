@@ -12,6 +12,7 @@ struct NetworkRouteMapView: View {
     let webRTCProbe: WebRTCProbeResult?
     @Binding var highlightedAppId: String?
     var compact: Bool = true
+    var isVisible: Bool = true
     var onSelectApp: ((String) -> Void)? = nil
     let onProbeNow: () -> Void
 
@@ -324,7 +325,7 @@ struct NetworkRouteMapView: View {
             }
         }()
 
-        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !anyLaneAnimated)) { context in
+        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isVisible || !anyLaneAnimated)) { context in
             let now = context.date.timeIntervalSinceReferenceDate
 
             let states: [RouteLaneRuntime] = list.enumerated().map { idx, snap in

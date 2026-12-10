@@ -3,11 +3,12 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class DashboardWindowController {
+final class DashboardWindowController: NSObject, NSWindowDelegate {
     static let shared = DashboardWindowController()
 
     private var window: NSWindow?
     private var host: NSHostingController<AnyView>?
+    private weak var engine: MonitorEngine?
     private var cancellables: Set<AnyCancellable> = []
 
     func showFromPopover(engine: MonitorEngine) {
@@ -19,6 +20,7 @@ final class DashboardWindowController {
     }
 
     func show(engine: MonitorEngine, from anchorRect: NSRect? = nil) {
+        self.engine = engine
         let isNew = (self.window == nil)
         let win = self.window ?? makeWindow(engine: engine)
         self.window = win
@@ -32,7 +34,20 @@ final class DashboardWindowController {
         if !win.isVisible {
             center(win)
         }
+        engine.setDashboardVisible(true)
         WindowMotion.presentSpring(win, from: anchorRect)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        engine?.setDashboardVisible(false)
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        engine?.setDashboardVisible(false)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        engine?.setDashboardVisible(true)
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
@@ -41,6 +56,7 @@ final class DashboardWindowController {
         self.host = host
 
         let win = NSWindow(contentViewController: host)
+        win.delegate = self
         win.setContentSize(NSSize(width: 920, height: 660))
         win.minSize = NSSize(width: 820, height: 600)
         win.contentMinSize = NSSize(width: 820, height: 600)

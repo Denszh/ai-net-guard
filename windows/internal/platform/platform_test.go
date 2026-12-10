@@ -85,3 +85,13 @@ func TestFindRunningProxyGUI(t *testing.T) {
 		t.Fatalf("expected sibling Crown GUI, got name=%q path=%q ok=%v", name, path, ok)
 	}
 }
+
+func TestInvalidateCachesAndEmptySocketShortCircuit(t *testing.T) {
+	InvalidateNetworkCaches()
+	if got := CollectSockets(nil); len(got) != 0 {
+		t.Fatalf("expected empty sockets for nil pids, got %d", len(got))
+	}
+	if got := CollectSockets(map[int32]bool{}); len(got) != 0 {
+		t.Fatalf("expected empty sockets for empty pids, got %d", len(got))
+	}
+}

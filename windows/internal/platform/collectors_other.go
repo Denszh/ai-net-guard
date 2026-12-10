@@ -16,6 +16,8 @@ import (
 
 func EnableVirtualTerminal() {}
 
+func InvalidateNetworkCaches() {}
+
 func CollectProcesses() map[int32]ProcessEntry {
 	return map[int32]ProcessEntry{}
 }

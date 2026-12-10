@@ -29,6 +29,8 @@ final class StatusItemController: NSObject {
     private var host: NSHostingController<AnyView>?
     private var cancellables: Set<AnyCancellable> = []
     private var lastStatusKey: String = ""
+    private var globeFrameIndex: Int = 2
+    private var spinTask: Task<Void, Never>?
 
     init(engine: MonitorEngine) {
         self.engine = engine
@@ -49,6 +51,10 @@ final class StatusItemController: NSObject {
             let presenter = GlassPanelPresenter(contentViewController: host)
             presenter.onHidden = { [weak engine] in
                 engine?.isPanelPinned = false
+                engine?.setPanelVisible(false)
+            }
+            presenter.onVisibilityChanged = { [weak engine] visible in
+                engine?.setPanelVisible(visible)
             }
             self.glassPanel = presenter
             statusItem.expandedInterfaceDelegate = self
@@ -60,6 +66,7 @@ final class StatusItemController: NSObject {
 #endif
 
         syncAppearance(engine.settings.themeMode)
+        syncGlobeSpinner(animated: engine.settings.menuBarDisplayMode.isAnimated)
         updateStatusItemVisuals()
 
         engine.$settings
@@ -67,6 +74,15 @@ final class StatusItemController: NSObject {
             .removeDuplicates()
             .sink { [weak self] mode in
                 self?.syncAppearance(mode)
+            }
+            .store(in: &cancellables)
+
+        engine.$settings
+            .map(\.menuBarDisplayMode)
+            .removeDuplicates()
+            .sink { [weak self] mode in
+                self?.syncGlobeSpinner(animated: mode.isAnimated)
+                self?.updateStatusItemVisuals()
             }
             .store(in: &cancellables)
 
@@ -78,12 +94,19 @@ final class StatusItemController: NSObject {
             }
             .store(in: &cancellables)
 
-        engine.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateStatusItemVisuals()
-            }
-            .store(in: &cancellables)
+        Publishers.MergeMany(
+            engine.$tunnelHealth.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            engine.$frozenApps.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            engine.$claudeProbe.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            engine.$generalProbe.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            engine.$snapshots.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            engine.$webRTCProbe.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        )
+        .debounce(for: .milliseconds(40), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.updateStatusItemVisuals()
+        }
+        .store(in: &cancellables)
     }
 
     private func setupLegacyPopover() {
@@ -94,9 +117,30 @@ final class StatusItemController: NSObject {
 
         popover.contentSize = NSSize(width: GlassPanelStyle.width, height: GlassPanelStyle.height)
         popover.contentViewController = host
+        popover.delegate = self
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(toggleLegacyPopover(_:))
+        }
+    }
+
+    private func syncGlobeSpinner(animated: Bool) {
+        spinTask?.cancel()
+        spinTask = nil
+        guard animated else {
+            if globeFrameIndex != 2 {
+                globeFrameIndex = 2
+                updateStatusItemVisuals()
+            }
+            return
+        }
+        spinTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if Task.isCancelled { break }
+                self.globeFrameIndex = (self.globeFrameIndex + 1) % MenuBarIconRenderer.frameCount
+                self.updateStatusItemVisuals()
+            }
         }
     }
 
@@ -153,7 +197,7 @@ final class StatusItemController: NSObject {
 
     private func updateStatusItemVisuals() {
         guard let button = statusItem.button else { return }
-        let frameIndex = engine.settings.menuBarDisplayMode.isAnimated ? engine.globeFrameIndex : 2
+        let frameIndex = engine.settings.menuBarDisplayMode.isAnimated ? globeFrameIndex : 2
         let isAlert = engine.overallStatus == .leak || !engine.frozenApps.isEmpty
         let rawText = engine.menuBarLabelText
         let key = "\(frameIndex)|\(isAlert)|\(rawText)"
@@ -184,6 +228,16 @@ final class StatusItemController: NSObject {
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
+    }
+}
+
+extension StatusItemController: NSPopoverDelegate {
+    func popoverWillShow(_ notification: Notification) {
+        engine.setPanelVisible(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        engine.setPanelVisible(false)
     }
 }
 
