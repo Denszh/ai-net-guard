@@ -17,7 +17,7 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/Denszh/ai-net-guard/main/install.sh | bash -s -- [options]
 
 Options:
-  --version <tag>   Install a specific release tag (e.g. v1.3.16). Default: latest
+  --version <tag>   Install a specific release tag (e.g. v1.3.18). Default: latest
   --dir <path>      Target Applications directory (default: /Applications if writable, else ~/Applications)
   --no-cli          Skip installing the `ai-netguard` CLI symlink
   --no-launch       Do not launch AINetGuard.app after installation

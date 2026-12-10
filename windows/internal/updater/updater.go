@@ -447,6 +447,10 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.18": {
+		{Category: "改进", Text: "优化进程与代理监听端口采集缓存，无监控应用运行时跳过连接表扫描，显著降低后台轮询 CPU 占用。", Version: "1.3.18"},
+		{Category: "改进", Text: "最小化到系统托盘或窗口隐藏时自动暂停前端事件流与离屏重绘，仅渲染当前激活标签页。", Version: "1.3.18"},
+	},
 	"1.3.17": {
 		{Category: "修复", Text: "修复「AI 会话统计」在较大的 Claude / Codex 会话记录下持续占用 CPU、内存升高的问题。", Version: "1.3.17"},
 		{Category: "改进", Text: "优化会话统计的刷新方式：只处理新增内容，记录未变化时不再重复读取；刷新间隔调整为 60 秒。", Version: "1.3.17"},

@@ -669,6 +669,11 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.18": [
+            (.improvement, "大幅降低后台驻留 CPU 与能耗占用：将系统代理、网卡、进程与连接采集全面升级为 macOS 原生内核 API，替代高频外部命令行轮询。"),
+            (.improvement, "面板与大看板隐藏时自动暂停后台动画与冗余重绘，状态栏地球图标改由轻量原生定时切换，空闲 CPU 占用降至约 1% 以内。"),
+            (.improvement, "无监控应用运行或界面隐藏时自动按需节流流量采样，网络切换或系统唤醒时即时刷新缓存。")
+        ],
         "1.3.17": [
             (.fix, "修复「AI 会话统计」在较大的 Claude / Codex 会话记录下持续占用 CPU、内存升高的问题。"),
             (.improvement, "优化会话统计的刷新方式：只处理新增内容，记录未变化时不再重复读取；刷新间隔调整为 60 秒。")
