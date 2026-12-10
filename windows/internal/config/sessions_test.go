@@ -73,7 +73,7 @@ func scanForTest(t *testing.T, root string, now time.Time, forceFull, useCache b
 }
 
 func TestScanAISessionsIncremental(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	todayStamp := now.Format(time.RFC3339Nano)
 	earlierStamp := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
 
@@ -122,7 +122,7 @@ func TestScanAISessionsIncremental(t *testing.T) {
 }
 
 func TestScanAISessionsPartialLine(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	stamp := now.Format(time.RFC3339Nano)
 
 	root := t.TempDir()
@@ -145,7 +145,7 @@ func TestScanAISessionsPartialLine(t *testing.T) {
 }
 
 func TestScanAISessionsRewrite(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	todayStamp := now.Format(time.RFC3339Nano)
 	earlierStamp := now.Add(-48 * time.Hour).Format(time.RFC3339Nano)
 
