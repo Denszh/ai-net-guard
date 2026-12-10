@@ -43,6 +43,7 @@ final class MonitorEngine: ObservableObject {
     private var prevPidBytes: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
     private var prevSampleTime: Date?
     private var lastStatsFlush: Date = Date()
+    private var lastAISessionScanAt: Date = .distantPast
     private var historyByApp: [String: [TrafficPoint]] = [:]
     private var sessionMap: [String: NetworkSessionRecord] = [:]
     private var lastAlertCooldown: [String: Date] = [:]
@@ -773,10 +774,18 @@ final class MonitorEngine: ObservableObject {
 
     func runSlowDiagnostics() async {
         await runExitProbes()
-        let summary = await Task.detached(priority: .utility) {
-            AISessionLogScanner.scan()
-        }.value
-        aiSessionSummary = summary
+
+        // Session logs only need a minute-level refresh; the old code re-read
+        // every recent transcript on the 15 s probe cadence.
+        let now = Date()
+        if now.timeIntervalSince(lastAISessionScanAt) >= AISessionLogScanner.defaultSessionScanInterval {
+            lastAISessionScanAt = now
+            let summary = await Task.detached(priority: .utility) {
+                AISessionLogScanner.scan()
+            }.value
+            aiSessionSummary = summary
+        }
+
         await runHealthAudit()
     }
 

@@ -20,77 +20,78 @@ import (
 )
 
 type EngineState struct {
-	Version                   string                          `json:"version"`
-	Settings                  models.AppSettings              `json:"settings"`
-	UpdateStatus              updater.Status                  `json:"updateStatus"`
-	GuardProxy                models.GuardProxyStatus         `json:"guardProxy"`
-	Snapshots                 []models.AppNetworkSnapshot     `json:"snapshots"`
-	TunnelHealth              models.TunnelHealth             `json:"tunnelHealth"`
-	ClaudeProbe               *models.ExitProbeResult         `json:"claudeProbe,omitempty"`
-	GeneralProbe              *models.ExitProbeResult         `json:"generalProbe,omitempty"`
-	ExitProbesByApp           map[string]models.ExitProbeResult `json:"exitProbesByApp"`
-	Alerts                    []models.LeakAlert              `json:"alerts"`
-	Sessions                  []models.NetworkSessionRecord   `json:"sessions"`
-	GlobalHistory             []models.TrafficPoint           `json:"globalHistory"`
-	FrozenApps                map[string]models.FrozenAppInfo `json:"frozenApps"`
-	DailyStats                map[string]models.DailyStatsRecord `json:"dailyStats"`
-	HealthReport              *models.HealthAuditReport       `json:"healthReport,omitempty"`
-	DryRunReport              *models.DryRunReport            `json:"dryRunReport,omitempty"`
-	AISessionSummary          models.AISessionSummary         `json:"aiSessionSummary"`
-	WebRTCProbe               *models.WebRTCProbeResult       `json:"webRTCProbe,omitempty"`
-	DNSLeakProbe              *models.DNSLeakProbeResult      `json:"dnsLeakProbe,omitempty"`
-	ExitIPQuality             *models.ExitIPQuality           `json:"exitIPQuality,omitempty"`
-	LastUpdated               time.Time                       `json:"lastUpdated"`
-	IsProbing                 bool                            `json:"isProbing"`
-	KillSwitchPausedUntil     *time.Time                      `json:"killSwitchPausedUntil,omitempty"`
-	KillSwitchPauseRemainSec  int                             `json:"killSwitchPauseRemainingSec"`
-	KillSwitchEffectivelyOn   bool                            `json:"killSwitchEffectivelyActive"`
-	IsGuardEscorting          bool                            `json:"isGuardEscorting"`
-	NetworkGuardNotice        string                          `json:"networkGuardNotice,omitempty"`
-	LaunchAtLoginEnabled      bool                            `json:"launchAtLoginEnabled"`
+	Version                  string                             `json:"version"`
+	Settings                 models.AppSettings                 `json:"settings"`
+	UpdateStatus             updater.Status                     `json:"updateStatus"`
+	GuardProxy               models.GuardProxyStatus            `json:"guardProxy"`
+	Snapshots                []models.AppNetworkSnapshot        `json:"snapshots"`
+	TunnelHealth             models.TunnelHealth                `json:"tunnelHealth"`
+	ClaudeProbe              *models.ExitProbeResult            `json:"claudeProbe,omitempty"`
+	GeneralProbe             *models.ExitProbeResult            `json:"generalProbe,omitempty"`
+	ExitProbesByApp          map[string]models.ExitProbeResult  `json:"exitProbesByApp"`
+	Alerts                   []models.LeakAlert                 `json:"alerts"`
+	Sessions                 []models.NetworkSessionRecord      `json:"sessions"`
+	GlobalHistory            []models.TrafficPoint              `json:"globalHistory"`
+	FrozenApps               map[string]models.FrozenAppInfo    `json:"frozenApps"`
+	DailyStats               map[string]models.DailyStatsRecord `json:"dailyStats"`
+	HealthReport             *models.HealthAuditReport          `json:"healthReport,omitempty"`
+	DryRunReport             *models.DryRunReport               `json:"dryRunReport,omitempty"`
+	AISessionSummary         models.AISessionSummary            `json:"aiSessionSummary"`
+	WebRTCProbe              *models.WebRTCProbeResult          `json:"webRTCProbe,omitempty"`
+	DNSLeakProbe             *models.DNSLeakProbeResult         `json:"dnsLeakProbe,omitempty"`
+	ExitIPQuality            *models.ExitIPQuality              `json:"exitIPQuality,omitempty"`
+	LastUpdated              time.Time                          `json:"lastUpdated"`
+	IsProbing                bool                               `json:"isProbing"`
+	KillSwitchPausedUntil    *time.Time                         `json:"killSwitchPausedUntil,omitempty"`
+	KillSwitchPauseRemainSec int                                `json:"killSwitchPauseRemainingSec"`
+	KillSwitchEffectivelyOn  bool                               `json:"killSwitchEffectivelyActive"`
+	IsGuardEscorting         bool                               `json:"isGuardEscorting"`
+	NetworkGuardNotice       string                             `json:"networkGuardNotice,omitempty"`
+	LaunchAtLoginEnabled     bool                               `json:"launchAtLoginEnabled"`
 }
 
 type MonitorEngine struct {
 	mu sync.RWMutex
 
-	settings          models.AppSettings
-	snapshots         []models.AppNetworkSnapshot
-	tunnelHealth      models.TunnelHealth
-	claudeProbe       *models.ExitProbeResult
-	generalProbe      *models.ExitProbeResult
-	exitProbesByApp   map[string]models.ExitProbeResult
-	alerts            []models.LeakAlert
-	sessionMap        map[string]models.NetworkSessionRecord
-	sessions          []models.NetworkSessionRecord
-	globalHistory     []models.TrafficPoint
-	historyByApp      map[string][]models.TrafficPoint
-	frozenApps        map[string]models.FrozenAppInfo
-	dailyStats        map[string]models.DailyStatsRecord
-	healthReport      *models.HealthAuditReport
-	dryRunReport      *models.DryRunReport
-	aiSessionSummary  models.AISessionSummary
-	webRTCProbe       *models.WebRTCProbeResult
-	dnsLeakProbe      *models.DNSLeakProbeResult
-	exitIPQuality     *models.ExitIPQuality
-	lastUpdated       time.Time
-	isProbing         bool
-	pausedUntil       *time.Time
-	isGuardEscorting  bool
-	guardNotice       string
+	settings         models.AppSettings
+	snapshots        []models.AppNetworkSnapshot
+	tunnelHealth     models.TunnelHealth
+	claudeProbe      *models.ExitProbeResult
+	generalProbe     *models.ExitProbeResult
+	exitProbesByApp  map[string]models.ExitProbeResult
+	alerts           []models.LeakAlert
+	sessionMap       map[string]models.NetworkSessionRecord
+	sessions         []models.NetworkSessionRecord
+	globalHistory    []models.TrafficPoint
+	historyByApp     map[string][]models.TrafficPoint
+	frozenApps       map[string]models.FrozenAppInfo
+	dailyStats       map[string]models.DailyStatsRecord
+	healthReport     *models.HealthAuditReport
+	dryRunReport     *models.DryRunReport
+	aiSessionSummary models.AISessionSummary
+	webRTCProbe      *models.WebRTCProbeResult
+	dnsLeakProbe     *models.DNSLeakProbeResult
+	exitIPQuality    *models.ExitIPQuality
+	lastUpdated      time.Time
+	isProbing        bool
+	pausedUntil      *time.Time
+	isGuardEscorting bool
+	guardNotice      string
 
-	prevIfBytes         *platform.InterfaceBytes
-	prevSampleTime      *time.Time
-	lastStatsFlush      time.Time
-	lastAlertCooldown   map[string]time.Time
-	wasProxyOpen        bool
-	lastConfigModTime   time.Time
-	settingsGen         uint64
-	lastStableIPByApp   map[string]string
-	lastObservedGlobal  string
-	lastControllerNow   map[string]string
+	prevIfBytes        *platform.InterfaceBytes
+	prevSampleTime     *time.Time
+	lastStatsFlush     time.Time
+	lastAISessionScan  time.Time
+	lastAlertCooldown  map[string]time.Time
+	wasProxyOpen       bool
+	lastConfigModTime  time.Time
+	settingsGen        uint64
+	lastStableIPByApp  map[string]string
+	lastObservedGlobal string
+	lastControllerNow  map[string]string
 
-	guardProxy    *guardproxy.Server
-	guardRunPort  int
+	guardProxy   *guardproxy.Server
+	guardRunPort int
 
 	stopCh       chan struct{}
 	stopOnce     sync.Once
@@ -797,11 +798,11 @@ func (e *MonitorEngine) RefreshSample() {
 
 		_, stillFrozen := e.frozenApps[appCfg.ID]
 		newSnapshots = append(newSnapshots, models.AppNetworkSnapshot{
-			Config:               appCfg,
-			IsRunning:            len(pids) > 0,
-			PIDs:                 pids,
-			Connections:          nonIPC,
-			LocalIPCConnections:  ipc,
+			Config:                  appCfg,
+			IsRunning:               len(pids) > 0,
+			PIDs:                    pids,
+			Connections:             nonIPC,
+			LocalIPCConnections:     ipc,
 			PrimaryRoute:            primaryRoute,
 			HasDirectLeak:           hasDirectLeak,
 			HasWebRTCLeak:           hasWebRTCLeak,
@@ -813,9 +814,9 @@ func (e *MonitorEngine) RefreshSample() {
 			TunProcesses:            tunProcs,
 			DirectLeakProcesses:     leakProcs,
 			IsFrozen:                stillFrozen,
-			AppExitProbe:         appProbe,
-			GeoViolationMessage:  geoViolation,
-			ExitIPDriftMessage:   exitIPDrift,
+			AppExitProbe:            appProbe,
+			GeoViolationMessage:     geoViolation,
+			ExitIPDriftMessage:      exitIPDrift,
 		})
 	}
 
@@ -894,10 +895,14 @@ func (e *MonitorEngine) RefreshSample() {
 
 func (e *MonitorEngine) RunSlowDiagnostics() {
 	e.RunExitProbes()
-	summary := config.ScanAISessions()
-	e.mu.Lock()
-	e.aiSessionSummary = summary
-	e.mu.Unlock()
+	// Session logs refresh at minute granularity; the probe cadence stays 15 s.
+	if time.Since(e.lastAISessionScan) >= config.AISessionScanInterval {
+		e.lastAISessionScan = time.Now()
+		summary := config.ScanAISessions()
+		e.mu.Lock()
+		e.aiSessionSummary = summary
+		e.mu.Unlock()
+	}
 	e.RunHealthAudit()
 	e.notifySubscribers()
 }

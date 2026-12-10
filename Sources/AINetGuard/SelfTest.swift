@@ -15,6 +15,7 @@ enum SelfTest {
         allPassed = runCLIMCPTests() && allPassed
         allPassed = runProxyControllerTests() && allPassed
         allPassed = runGuardProxyTests() && allPassed
+        allPassed = runSessionScannerTests() && allPassed
         return allPassed
     }
 
@@ -1682,6 +1683,142 @@ enum SelfTest {
 
         let ok = namesOk && codexCatalogOk && warningsOk && procsOk
         print("\(ok ? "PASS" : "FAIL") [process-partial-tun]: names=\(namesOk) codex=\(codexCatalogOk) warnings=\(warningsOk) procs=\(procsOk)")
+        return ok
+    }
+
+    static func runSessionScannerTests() -> Bool {
+        var allPassed = true
+        func expect(_ label: String, _ ok: Bool, _ detail: String = "") {
+            print(ok ? "PASS [\(label)]\(detail.isEmpty ? "" : ": \(detail)")"
+                     : "FAIL [\(label)]\(detail.isEmpty ? "" : ": \(detail)")")
+            if !ok { allPassed = false }
+        }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ainetguard-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let nowDate = iso.date(from: "2026-12-10T12:00:00.000Z")!
+        let todayStamp = iso.string(from: nowDate)
+        // Two days back is "this week, not today" in every timezone.
+        let earlierStamp = iso.string(from: nowDate.addingTimeInterval(-2 * 86_400))
+
+        func claudeLine(stamp: String, input: Int, output: Int, cacheRead: Int, cacheWrite: Int) -> String {
+            "{\"timestamp\":\"\(stamp)\",\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":\(input),\"output_tokens\":\(output),\"cache_read_input_tokens\":\(cacheRead),\"cache_creation_input_tokens\":\(cacheWrite)}}}\n"
+        }
+        func codexLine(stamp: String, input: Int, output: Int, cached: Int) -> String {
+            "{\"timestamp\":\"\(stamp)\",\"type\":\"token_count\",\"payload\":{\"info\":{\"last_token_usage\":{\"input_tokens\":\(input),\"output_tokens\":\(output),\"cached_input_tokens\":\(cached)}}}}\n"
+        }
+        func append(_ text: String, to url: URL) {
+            guard let handle = try? FileHandle(forWritingTo: url) else { return }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(text.utf8))
+            try? handle.close()
+        }
+        func makeRoot(_ name: String) -> (URL, URL) {
+            let r = root.appendingPathComponent(name, isDirectory: true)
+            let p = r.appendingPathComponent("projects/p1", isDirectory: true)
+            try? fm.createDirectory(at: p, withIntermediateDirectories: true)
+            return (r, p)
+        }
+
+        // 1) Cold scan, unchanged scan, append-only scan, parity with full read.
+        let (root1, proj1) = makeRoot("r1")
+        let fileA = proj1.appendingPathComponent("a.jsonl")
+        let c1 = claudeLine(stamp: todayStamp, input: 10, output: 5, cacheRead: 2, cacheWrite: 1)
+        let x1 = codexLine(stamp: earlierStamp, input: 7, output: 3, cached: 1)
+        try? (c1 + x1).write(to: fileA, atomically: true, encoding: .utf8)
+
+        AISessionLogScanner.resetCacheForTests()
+        let cold = AISessionLogScanner.scan(roots: [root1], now: nowDate, forceFull: true, useCache: false, persist: false)
+        let coldDebug = AISessionLogScanner.lastScanDebug
+        expect("session-cold",
+               cold.todayTurns == 1 && cold.weekTurns == 2
+                && cold.todayTotalTokens == 18 && cold.weekTotalTokens == 29
+                && cold.todaySessions == 1 && cold.weekSessions == 1
+                && cold.lastActiveModel == "claude-sonnet-4-5",
+               "\(cold)")
+        expect("session-cold-parsed", coldDebug.files == 1 && coldDebug.parsedLines == 2, "\(coldDebug)")
+
+        let warm = AISessionLogScanner.scan(roots: [root1], now: nowDate, forceFull: false, useCache: true, persist: false)
+        let warmDebug = AISessionLogScanner.lastScanDebug
+        expect("session-unchanged-zero-io",
+               warm == cold && warmDebug.skipped == 1 && warmDebug.bytesRead == 0 && warmDebug.parsedLines == 0,
+               "\(warmDebug)")
+
+        let c2 = claudeLine(stamp: todayStamp, input: 1, output: 1, cacheRead: 0, cacheWrite: 0)
+        append(c2, to: fileA)
+        let incremental = AISessionLogScanner.scan(roots: [root1], now: nowDate, forceFull: false, useCache: true, persist: false)
+        let incrementalDebug = AISessionLogScanner.lastScanDebug
+        expect("session-append-delta",
+               incremental.todayTurns == 2 && incremental.weekTurns == 3
+                && incremental.todayTotalTokens == 20
+                && incrementalDebug.bytesRead == Int64(c2.utf8.count)
+                && incrementalDebug.parsedLines == 1,
+               "\(incrementalDebug)")
+
+        AISessionLogScanner.resetCacheForTests()
+        let full = AISessionLogScanner.scan(roots: [root1], now: nowDate, forceFull: true, useCache: false, persist: false)
+        expect("session-append-parity", full == incremental, "full=\(full.todayTurns)/\(full.weekTurns) inc=\(incremental.todayTurns)/\(incremental.weekTurns)")
+
+        // 2) A line split across two scans must be counted once, at completion.
+        let (root2, proj2) = makeRoot("r2")
+        let fileB = proj2.appendingPathComponent("b.jsonl")
+        let c3 = claudeLine(stamp: todayStamp, input: 4, output: 2, cacheRead: 0, cacheWrite: 0)
+        let splitAt = c3.index(c3.startIndex, offsetBy: c3.count / 2)
+        try? String(c3[..<splitAt]).write(to: fileB, atomically: true, encoding: .utf8)
+
+        AISessionLogScanner.resetCacheForTests()
+        let partial = AISessionLogScanner.scan(roots: [root2], now: nowDate, forceFull: false, useCache: true, persist: false)
+        expect("session-partial-not-counted", partial.todayTurns == 0 && partial.weekTurns == 0, "\(partial)")
+
+        append(String(c3[splitAt...]), to: fileB)
+        let completed = AISessionLogScanner.scan(roots: [root2], now: nowDate, forceFull: false, useCache: true, persist: false)
+        expect("session-partial-counted-once", completed.todayTurns == 1 && completed.todayTotalTokens == 6, "\(completed)")
+
+        // 3) A truncated/rewritten file falls back to a full parse.
+        let (root3, proj3) = makeRoot("r3")
+        let fileC = proj3.appendingPathComponent("c.jsonl")
+        try? (c1 + x1).write(to: fileC, atomically: true, encoding: .utf8)
+        AISessionLogScanner.resetCacheForTests()
+        _ = AISessionLogScanner.scan(roots: [root3], now: nowDate, forceFull: true, useCache: false, persist: false)
+        let rewritten = claudeLine(stamp: todayStamp, input: 4, output: 0, cacheRead: 0, cacheWrite: 0)
+        try? rewritten.write(to: fileC, atomically: true, encoding: .utf8)
+        let afterRewrite = AISessionLogScanner.scan(roots: [root3], now: nowDate, forceFull: false, useCache: true, persist: false)
+        expect("session-rewrite-full-reparse",
+               afterRewrite.todayTurns == 1 && afterRewrite.weekTurns == 1 && afterRewrite.todayTotalTokens == 4,
+               "\(afterRewrite)")
+
+        return allPassed
+    }
+
+    static func runSessionScanBenchmark(roots: [String]) -> Bool {
+        let urls = roots.isEmpty
+            ? AISessionLogScanner.defaultRoots()
+            : roots.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        AISessionLogScanner.resetCacheForTests()
+
+        func measure(_ label: String, forceFull: Bool, useCache: Bool) -> (AISessionSummary, SessionScanDebug, Int) {
+            let started = Date()
+            let summary = AISessionLogScanner.scan(
+                roots: urls, now: Date(), forceFull: forceFull, useCache: useCache, persist: false
+            )
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            let debug = AISessionLogScanner.lastScanDebug
+            print(String(format: "%-10s %6d ms  files=%d skipped=%d read=%d bytes=%lld parsed=%d budget=%d",
+                         (label as NSString).utf8String!, ms, debug.files, debug.skipped,
+                         debug.readFiles, debug.bytesRead, debug.parsedLines, debug.budgetHit ? 1 : 0))
+            return (summary, debug, ms)
+        }
+
+        let (cold, _, coldMs) = measure("cold", forceFull: true, useCache: false)
+        let (warm, warmDebug, warmMs) = measure("warm", forceFull: false, useCache: true)
+        let (idle, idleDebug, idleMs) = measure("unchanged", forceFull: false, useCache: true)
+        let ok = cold == warm && warm == idle
+            && warmDebug.bytesRead == 0 && idleDebug.bytesRead == 0
+        print("\(ok ? "PASS" : "FAIL") [session-benchmark] cold=\(coldMs)ms warm=\(warmMs)ms unchanged=\(idleMs)ms")
         return ok
     }
 
