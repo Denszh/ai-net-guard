@@ -669,6 +669,10 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.17": [
+            (.fix, "修复「AI 会话统计」在较大的 Claude / Codex 会话记录下持续占用 CPU、内存升高的问题。"),
+            (.improvement, "优化会话统计的刷新方式：只处理新增内容，记录未变化时不再重复读取；刷新间隔调整为 60 秒。")
+        ],
         "1.3.16": [
             (.feature, "主界面支持悬停边框与底角拖拽缩放并记忆窗口尺寸（双击边框可一键复位），同时锁定最小尺寸保证界面完整显示。"),
             (.feature, "流量统计新增时间范围选择，支持今日 / 近 7 天 / 近 30 天与自定义起止日期（含昨日、近 14 天、本月、近 90 天快捷筛选），统计记录保留周期扩展至 90 天。"),

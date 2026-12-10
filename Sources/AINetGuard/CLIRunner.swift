@@ -15,7 +15,7 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.16"
+    static let version = "1.3.17"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",
@@ -23,7 +23,7 @@ enum CLIRunner {
         "tui", "watch",
         "setup", "status", "audit", "fix", "app", "rules", "verify", "nodes", "shadowrocket", "dry-run", "update",
         "install-cli", "mcp-config", "mcp",
-        "--self-test", "--dump-snapshot"
+        "--self-test", "--dump-snapshot", "--bench-sessions"
     ]
 
     static func shouldHandle(arguments: [String]) -> Bool {
@@ -60,6 +60,8 @@ enum CLIRunner {
         case "--dump-snapshot":
             SelfTest.runLiveSnapshotDump()
             return 0
+        case "--bench-sessions":
+            return SelfTest.runSessionScanBenchmark(roots: subArgs) ? 0 : 1
         case "help", "-h", "--help":
             print(helpText(style: style))
             return 0

@@ -447,6 +447,10 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.17": {
+		{Category: "修复", Text: "修复「AI 会话统计」在较大的 Claude / Codex 会话记录下持续占用 CPU、内存升高的问题。", Version: "1.3.17"},
+		{Category: "改进", Text: "优化会话统计的刷新方式：只处理新增内容，记录未变化时不再重复读取；刷新间隔调整为 60 秒。", Version: "1.3.17"},
+	},
 	"1.3.16": {
 		{Category: "新功能", Text: "流量统计新增时间范围选择（今日 / 近 7 天 / 近 30 天 / 自定义起止日期），历史统计记录保留周期扩展至 90 天。", Version: "1.3.16"},
 		{Category: "改进", Text: "桌面主窗口新增最小尺寸保护（900×640），防止缩放过小时界面元素挤压错位。", Version: "1.3.16"},
