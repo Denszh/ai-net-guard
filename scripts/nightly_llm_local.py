@@ -101,7 +101,7 @@ def main() -> int:
     if not valid:
         print("模型没有给出有效的错题草稿。"); return 0
     for d in valid:
-        print(f"  + L-{next_no:03d} {d['title']}")
+        print(f"  + L-{next_no+i:03d} {d['title']}")
 
     if a.dry_run:
         print(json.dumps(valid, ensure_ascii=False, indent=2)); return 0
