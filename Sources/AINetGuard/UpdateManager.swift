@@ -703,12 +703,12 @@ final class UpdateManager: ObservableObject {
         "1.3.12": [
             (.feature, "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。"),
             (.feature, "macOS 正式接入 Apple Developer ID 签名与公证，下载后可直接双击打开；打开即自动弹出面板并防止重复多开。"),
-            (.improvement, "新增 Crown (`crown-cli`) 代理识别与体检指引，设置中新增「关于」、白话更新清单与脱敏问题反馈入口。")
+            (.improvement, "新增 Crown (`crown-cli`) 代理识别与体检指引，设置中新增「关于」、更新清单与脱敏问题反馈入口。")
         ],
         "1.3.11": [
             (.feature, "新增「安全闸门代理」，节点换 IP 时提前拦截新请求并断开旧连接，防止漏连。"),
             (.feature, "原生支持纯 TUN 代理模式（如 Surflare、WireGuard），无需再手动开启本地代理端口。"),
-            (.improvement, "安全闸门支持一键「演练跳 IP 拦截」自检与「退出宁断不漏」防漏开关。")
+            (.improvement, "安全闸门支持一键「演练跳 IP 拦截」自检与「退出时保持拦截」防漏开关。")
         ],
         "1.3.10": [
             (.feature, "支持在软件内直接「换节点 / 改道」，不用切去代理软件反复改配置。"),
