@@ -1,3 +1,15 @@
 # 静态守卫白名单 (scripts/repo_guards.py 读取)。
 # 每行一条，格式: `文件路径:行号` 或 完整字面量。行尾可写理由。
 # 只用于"机器无法理解但人已确认合规"的例外；不要用它绕过门禁。
+
+# updater_test.go 的安装路径夹具：故意用带撇号的用户名测试引号处理，不是真实用户
+windows/internal/updater/updater_test.go:166
+windows/internal/updater/updater_test.go:167
+windows/internal/updater/updater_test.go:168
+windows/internal/updater/updater_test.go:169
+windows/internal/updater/updater_test.go:187
+windows/internal/updater/updater_test.go:188
+windows/internal/updater/updater_test.go:189
+windows/internal/updater/updater_test.go:190
+windows/internal/updater/updater_test.go:191
+windows/internal/updater/updater_test.go:192
