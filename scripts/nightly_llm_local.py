@@ -121,7 +121,7 @@ def main() -> int:
     commits = nr.load_commits(a.since or SINCE)
     lessons = nr.load_lessons()
     known = LESSONS.read_text(encoding="utf-8")
-    for ref in git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/nightly/llm-lessons-").split():
+    for ref in git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/nightly/llm-lessons-*").split():
         r = subprocess.run(["git", "show", f"{ref}:LESSONS.md"], cwd=ROOT, capture_output=True, text=True)
         if r.returncode == 0:
             known += "\n" + r.stdout   # 昨天开出的草稿 PR 里的 commit 也算已归档，避免重复编号
