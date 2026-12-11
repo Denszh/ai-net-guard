@@ -57,7 +57,7 @@ RULES = {
 ALLOWLIST_FILE = ROOT / "scripts" / "guards.allowlist"
 
 # ---- G003
-PATH_USER_RE = re.compile(r"/Users/([A-Za-z0-9._-]+)|C:\\\\Users\\\\([A-Za-z0-9._-]+)|/home/([A-Za-z0-9._-]+)")
+PATH_USER_RE = re.compile(r"/Users/([A-Za-z0-9._-]+)|C:\\+Users\\+([A-Za-z0-9._-]+)|/home/([A-Za-z0-9._-]+)")
 PATH_USER_ALLOW = {"x", "test", "example", "user", "username", "you", "foo", "sample", "demo", "alice", "bob"}
 
 # ---- G004: 非测试源码中不得出现 RFC1918 / CGNAT / 链路本地 的裸主机地址 (掩码/CIDR 写法放行)
