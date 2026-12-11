@@ -210,7 +210,7 @@ def guard_g003(report: Report, files: set[str]) -> None:
         # 源码 + 文档都扫：规则写进文档里同样会泄露本机用户名 (L-101 第二次: /Users/dd 出现在 LESSONS.md)
         if not (rel.startswith(("Sources/", "windows/", "docs/")) or rel in ("AGENTS.md", "LESSONS.md", "README.md", "README.zh-CN.md")):
             continue
-        if not rel.endswith((".swift", ".go", ".md")) or TEST_FILE_RE.search(rel):  # 测试夹具可用假用户名
+        if not rel.endswith((".swift", ".go", ".md")):
             continue
         for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if f"{rel}:{i}" in ALLOWLIST or line.strip() in ALLOWLIST:
