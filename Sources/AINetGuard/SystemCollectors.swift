@@ -1510,13 +1510,21 @@ enum SystemCollectors {
         )
     }
 
-    /// 同一通道 3 次采样（随机域名）：任一命中国内 DNS 即判 leaked，resolverIP 列出去重后的解析器 IP。
-    private static func aggregateChannel(_ results: [DNSLeakProbeResult?]) -> DNSLeakProbeResult? {
+    /// 泄露展示 IP：解析器在国内用 resolver，仅 EDNS 在国内用 edns。
+    private static func leakDisplayIP(_ sample: DNSLeakProbeResult) -> String? {
+        if sample.resolverGeo.map(isChinaMainlandDNS) ?? false, let ip = sample.resolverIP, !ip.isEmpty { return ip }
+        if sample.ednsGeo.map(isChinaMainlandDNS) ?? false, let ip = sample.ednsIP, !ip.isEmpty { return ip }
+        return sample.resolverIP ?? sample.ednsIP
+    }
+
+    /// 同一通道 3 次采样（随机域名）：任一采样 status == leaked 即判 leaked（含仅 EDNS 在国内），
+    /// resolverIP 列出去重后的泄露解析器 IP。
+    static func aggregateChannel(_ results: [DNSLeakProbeResult?]) -> DNSLeakProbeResult? {
         let valid = results.compactMap { $0 }
         guard !valid.isEmpty else { return nil }
-        let leaked = valid.filter { $0.resolverGeo.map(isChinaMainlandDNS) ?? false }
+        let leaked = valid.filter { $0.status == .leaked }
         guard !leaked.isEmpty else { return valid[0] }
-        let ips = leaked.compactMap { $0.resolverIP }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let ips = leaked.compactMap { leakDisplayIP($0) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let base = leaked[0]
         let suffix = ips.count > 1 ? "（共 \(ips.count) 个解析器：\(ips.joined(separator: ", "))）" : ""
         var detail = base.detail

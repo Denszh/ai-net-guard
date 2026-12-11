@@ -34,6 +34,13 @@ enum PatchNoResolveCheck {
         let mixed = "[Rule]\nip-cidr,1.2.3.0/24,DIRECT\nIP-ASN,64512,DIRECT,no-resolve\nGEOIP,LAN,DIRECT\n[Host]\nIP-CIDR,9.9.9.0/24,DIRECT\n"
         let r2 = RuleGenerator.patchNoResolve(confText: mixed)
         expect("case-insensitive+host-section-untouched", r2.changedCount == 2 && r2.patched.components(separatedBy: "\n").count == mixed.components(separatedBy: "\n").count)
+        let crlf = sample.replacingOccurrences(of: "\n", with: "\r\n")
+        let r3 = RuleGenerator.patchNoResolve(confText: crlf)
+        expect("crlf-changed", r3.changedCount == 2 && r3.patched.contains("\r\n") && !r3.patched.contains("\r,no-resolve") && r3.patched.contains("DIRECT,no-resolve\r\n"))
+        let safe = DNSLeakProbeResult(status: .safe, resolverIP: "1.1.1.1", resolverGeo: "Taiwan - Google", ednsIP: nil, ednsGeo: nil, detail: "ok", checkedAt: Date())
+        let ednsOnly = DNSLeakProbeResult(status: .leaked, resolverIP: "8.8.8.8", resolverGeo: "United States", ednsIP: "223.5.5.5", ednsGeo: "China - AliDNS", detail: "检测到国内 DNS", checkedAt: Date())
+        let merged = SystemCollectors.aggregateChannel([safe, ednsOnly])
+        expect("edns-only-not-hidden", merged?.status == .leaked && merged?.resolverIP == "223.5.5.5")
         return ok
     }
 }

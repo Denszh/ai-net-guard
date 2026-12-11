@@ -1651,11 +1651,18 @@ async function patchNoResolveFromPrompt() {
   if (!conf || !conf.trim()) return;
   try {
     const r = await api('/api/patch-no-resolve', 'POST', { conf });
+    const patched = r.patched || '';
+    document.getElementById('ruleOutput').textContent = patched;
+    const blob = new Blob([patched], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'shadowrocket.fixed.conf';
+    a.click();
+    URL.revokeObjectURL(a.href);
     const note = r.changed === 0
       ? '未发现需要修改的规则（已全部带 no-resolve）。'
       : `已为 ${r.changed} 条规则追加 no-resolve。`;
-    alert(note + '\n\n' + r.patched.split('\n').filter(l => l.includes(',no-resolve') && /^\s*(IP-CIDR|IP-CIDR6|GEOIP|IP-ASN)/i.test(l)).slice(0, 20).join('\n') +
-      '\n\n注意：直接修改订阅配置会在下次订阅更新时被覆盖。请把结果另存为本地配置并切换使用，或关闭该订阅的自动更新。');
+    alert(note + '\n完整配置已显示在下方，并已下载 shadowrocket.fixed.conf。\n注意：直接修改订阅配置会在下次订阅更新时被覆盖。请把下载的文件作为本地配置使用，或关闭该订阅的自动更新。');
   } catch (e) {
     alert('修补失败：' + (e && e.message ? e.message : e));
   }

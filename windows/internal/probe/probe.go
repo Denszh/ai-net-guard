@@ -897,7 +897,21 @@ func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now ti
 	}
 }
 
-// aggregateChannel 把同一通道的多次采样合并：任一命中国内 DNS 即判 leaked，
+// leakDisplayIP 泄露展示 IP：解析器在国内用 resolver，仅 EDNS 在国内用 edns。
+func leakDisplayIP(s *models.DNSLeakProbeResult) string {
+	if s.ResolverGeo != "" && IsChinaMainlandDNS(s.ResolverGeo) && s.ResolverIP != "" {
+		return s.ResolverIP
+	}
+	if s.EdnsGeo != "" && IsChinaMainlandDNS(s.EdnsGeo) && s.EdnsIP != "" {
+		return s.EdnsIP
+	}
+	if s.ResolverIP != "" {
+		return s.ResolverIP
+	}
+	return s.EdnsIP
+}
+
+// aggregateChannel 把同一通道的多次采样合并：任一采样 Status==leaked 即判 leaked（含仅 EDNS 在国内），
 // Detail 里列出命中的解析器 IP（去重）。
 func aggregateChannel(samples []*models.DNSLeakProbeResult) *models.DNSLeakProbeResult {
 	var valid []*models.DNSLeakProbeResult
@@ -913,12 +927,15 @@ func aggregateChannel(samples []*models.DNSLeakProbeResult) *models.DNSLeakProbe
 	seen := map[string]bool{}
 	var ips []string
 	for _, s := range valid {
-		if s.ResolverGeo != "" && IsChinaMainlandDNS(s.ResolverGeo) {
-			leaked = append(leaked, s)
-			if s.ResolverIP != "" && !seen[s.ResolverIP] {
-				seen[s.ResolverIP] = true
-				ips = append(ips, s.ResolverIP)
-			}
+		// 与 parse 一致：resolver 或仅 EDNS 在国内都是 leaked，不能只看 ResolverGeo
+		if s.Status != models.DNSLeakLeaked {
+			continue
+		}
+		leaked = append(leaked, s)
+		ip := leakDisplayIP(s)
+		if ip != "" && !seen[ip] {
+			seen[ip] = true
+			ips = append(ips, ip)
 		}
 	}
 	if len(leaked) == 0 {

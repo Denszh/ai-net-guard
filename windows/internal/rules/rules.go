@@ -453,7 +453,9 @@ func ParseServiceGroup(raw string) (models.RuleServiceGroup, bool) {
 // 开头且尚未带 no-resolve 的规则行（大小写不敏感）；其他段、空行、注释行原样保留，行数不变。
 func PatchNoResolve(confText string) (string, int) {
 	keywords := []string{"IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"}
-	lines := strings.Split(confText, "\n")
+	usesCRLF := strings.Contains(confText, "\r\n")
+	normalized := strings.ReplaceAll(strings.ReplaceAll(confText, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(normalized, "\n")
 	inRule := false
 	changed := 0
 	for i, line := range lines {
@@ -478,5 +480,9 @@ func PatchNoResolve(confText string) (string, int) {
 		lines[i] = line + ",no-resolve"
 		changed++
 	}
-	return strings.Join(lines, "\n"), changed
+	out := strings.Join(lines, "\n")
+	if usesCRLF {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	return out, changed
 }

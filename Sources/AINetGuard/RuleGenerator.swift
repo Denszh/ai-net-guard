@@ -539,11 +539,12 @@ enum RuleGenerator {
     /// 其他段、空行、注释行原样保留，行数不变。返回补丁后的文本和修改行数。
     static func patchNoResolve(confText: String) -> (patched: String, changedCount: Int) {
         let keywords = ["IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"]
+        let usesCRLF = confText.contains("\r\n")
+        let normalized = confText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var inRuleSection = false
         var count = 0
         var out: [String] = []
-        for rawLine in confText.components(separatedBy: "\n") {
-            let line = rawLine
+        for line in normalized.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
                 inRuleSection = trimmed.caseInsensitiveCompare("[Rule]") == .orderedSame
@@ -562,7 +563,8 @@ enum RuleGenerator {
                 out.append(line)
             }
         }
-        return (out.joined(separator: "\n"), count)
+        let joined = out.joined(separator: "\n")
+        return (usesCRLF ? joined.replacingOccurrences(of: "\n", with: "\r\n") : joined, count)
     }
 
     static func generateSingleApp(

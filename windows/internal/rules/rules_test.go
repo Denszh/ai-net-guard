@@ -59,4 +59,9 @@ func TestPatchNoResolve(t *testing.T) {
 	if changed2 != 2 || strings.Count(out2, "\n") != strings.Count(mixed, "\n") || strings.Contains(out2, "9.9.9.0/24,DIRECT,no-resolve") {
 		t.Fatalf("mixed: changed=%d out=%q", changed2, out2)
 	}
+	crlf := strings.ReplaceAll(sample, "\n", "\r\n")
+	out3, changed3 := PatchNoResolve(crlf)
+	if changed3 != 2 || !strings.Contains(out3, "\r\n") || strings.Contains(out3, "\r,no-resolve") || !strings.Contains(out3, "DIRECT,no-resolve\r\n") {
+		t.Fatalf("crlf: changed=%d out=%q", changed3, out3)
+	}
 }
