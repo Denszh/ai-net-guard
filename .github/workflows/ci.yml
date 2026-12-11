@@ -1,0 +1,127 @@
+name: CI
+
+# 交付快环：每个 push / PR 到 main 必须全绿才能进入 main（STD-08 / STD-09）。
+# 三个 job 的名字是分支保护里的 required status checks，改名必须同步 scripts/setup_branch_protection.sh。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+
+jobs:
+  # ---------------------------------------------------------------- 快速静态门禁（~1 min）
+  repo-guards:
+    name: repo-guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0   # 反假绿需要 merge-base 与完整历史
+      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32  # v5.0.2
+        with:
+          go-version-file: windows/go.mod
+          cache-dependency-path: windows/go.sum
+
+      - name: 静态守卫 (STD-01…08)
+        run: python3 scripts/repo_guards.py
+
+      - name: 外部 PR 零信任守卫 (STD-11)
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/external_pr_guard.py
+
+      - name: Go 测试 + vet（Linux 侧，与 Windows job 互补）
+        working-directory: windows
+        run: |
+          go test ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+
+      - name: 反假绿：Go 修复必须在旧代码上 FAIL (STD-10)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: origin/main
+          HEAD_REF: HEAD
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: bash scripts/verify_fix_first_fail.sh --go
+
+  # ---------------------------------------------------------------- macOS 构建 + 自检 + 反假绿
+  macos:
+    name: macos
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Xcode 版本
+        run: xcodebuild -version | head -1
+
+      - name: 构建（与本地完全相同的 build-app.sh）
+        run: ./build-app.sh
+
+      - name: 内置全量自检 (--self-test)
+        run: .build/release/AINetGuard.app/Contents/MacOS/AINetGuard --self-test
+
+      - name: CLI 冒烟：只读命令必须输出合法 JSON，退出码 ∈ {0, 2}（2 = 体检发现问题，不是崩溃）
+        run: |
+          BIN=.build/release/AINetGuard.app/Contents/MacOS/AINetGuard
+          for c in "audit --json" "dry-run --json" "setup claude --dry-run --json" "nodes --json"; do
+            $BIN $c > out.json && rc=0 || rc=$?
+            [ $rc -le 2 ] || { echo "✗ [$c] 退出码 $rc (崩溃 / 用法错误)"; exit 1; }
+            python3 -c 'import json,sys; d=json.load(open("out.json")); assert isinstance(d, dict); print("  keys:", ",".join(list(d)[:6]))' || { echo "✗ [$c] 不是合法 JSON 对象"; exit 1; }
+            echo "✓ [$c] rc=$rc"
+          done
+
+      - name: 反假绿：Swift 修复必须在旧代码上 FAIL (STD-10)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: origin/main
+          HEAD_REF: HEAD
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: bash scripts/verify_fix_first_fail.sh --swift
+
+  # ---------------------------------------------------------------- Windows 原生测试
+  windows:
+    name: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32  # v5.0.2
+        with:
+          go-version-file: windows/go.mod
+          cache-dependency-path: windows/go.sum
+
+      - name: go test
+        working-directory: windows
+        run: go test ./...
+
+      - name: go vet (amd64 + arm64)
+        working-directory: windows
+        run: |
+          $env:CGO_ENABLED = "0"; $env:GOOS = "windows"
+          $env:GOARCH = "amd64"; go vet ./...
+          $env:GOARCH = "arm64"; go vet ./...
+
+      - name: go build (CLI)
+        working-directory: windows
+        run: |
+          $env:CGO_ENABLED = "0"; $env:GOOS = "windows"; $env:GOARCH = "amd64"
+          go build -o dist/ci-smoke.exe ./cmd/ai-netguard
+          if ($LASTEXITCODE -ne 0) { exit 1 }

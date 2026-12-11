@@ -477,7 +477,7 @@ var curatedChineseNotes = map[string][]ChangelogItem{
 	},
 	"1.3.12": {
 		{Category: "新功能", Text: "新增「每次新建连接实时核验 (0 缓存)」模式，防止代理商后台秒换 IP 漏检，并支持一键经安全闸门重启 Claude 桌面版。", Version: "1.3.12"},
-		{Category: "改进", Text: "新增 Crown (`crown-cli`) 代理识别，设置中新增「关于」、白话更新清单与脱敏问题反馈入口，安全闸门卡片支持折叠。", Version: "1.3.12"},
+		{Category: "改进", Text: "新增 Crown (`crown-cli`) 代理识别，设置中新增「关于」、更新清单与脱敏问题反馈入口，安全闸门卡片支持折叠。", Version: "1.3.12"},
 	},
 	"1.3.11": {
 		{Category: "新功能", Text: "新增「安全闸门代理」，节点换 IP 时提前拦截新请求并断开旧连接，防止漏连。", Version: "1.3.11"},

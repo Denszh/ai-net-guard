@@ -279,7 +279,7 @@ enum HealthAuditEngine {
 
         // Step 1: Classifier direct-leak detection check
         let classified = NetworkClassifier.classify(
-            localIP: "172.16.12.40",
+            localIP: "192.0.2.10",
             remoteIP: "160.79.104.10",
             remotePort: 443,
             proxyHost: tunnelHealth.detectedProxyHost,
@@ -291,7 +291,7 @@ enum HealthAuditEngine {
             id: "dry_classify",
             title: "1. 模拟公网直连包检测",
             detail: step1Pass
-                ? "成功识别 172.16.12.40 → 160.79.104.10:443 为直连泄漏 (directLeak)"
+                ? "成功识别 192.0.2.10 → 160.79.104.10:443 为直连泄漏 (directLeak)"
                 : "分类结果异常: \(classified?.rawValue ?? "nil")",
             passed: step1Pass
         ))
