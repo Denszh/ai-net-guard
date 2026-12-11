@@ -70,10 +70,16 @@ def main() -> int:
     git("fetch", "-q", "origin", "main")
     # 在专用 worktree 里工作，不碰主工作区（那里可能有未提交改动）
     work = ROOT.parent / ".ainetguard-nightly"
-    if (work / ".git").exists():
-        git("-C", str(work), "checkout", "-q", "--detach", "origin/main")
-    else:
+    today = dt.date.today().isoformat()
+    br = f"nightly/llm-lessons-{today}"
+    git("fetch", "-q", "origin", br)   # 同日重跑：接着当天分支继续，编号从该分支的 LESSONS.md 续
+    on_day_branch = subprocess.run(["git", "rev-parse", "-q", "--verify", f"origin/{br}"], cwd=ROOT, capture_output=True).returncode == 0
+    if not (work / ".git").exists():
         git("worktree", "add", "-q", "--detach", str(work), "origin/main")
+    if on_day_branch:
+        git("-C", str(work), "checkout", "-q", "-B", br, f"origin/{br}")
+    else:
+        git("-C", str(work), "checkout", "-q", "--detach", "origin/main")
     ROOT, LESSONS = work, work / "LESSONS.md"
     nr.ROOT, nr.LESSONS = work, work / "LESSONS.md"  # load_commits / load_lessons 都读 worktree，不读主检出
 
@@ -116,11 +122,7 @@ def main() -> int:
                  f"- 事故现场: {d['incident']}\n- 验收用例: {d['acceptance']}\n- 类别: {d.get('source','其他')}\n")
     LESSONS.write_text(text.rstrip("\n") + "\n" + body, encoding="utf-8")
 
-    today = dt.date.today().isoformat()
-    br = f"nightly/llm-lessons-{today}"
-    if git("branch", "--list", br).strip():
-        git("checkout", "-q", br)
-    else:
+    if not on_day_branch:
         git("checkout", "-q", "-b", br)
     git("add", "LESSONS.md")
     git("commit", "-q", "-m", f"docs(lessons): 夜间 LLM 归纳 {today}（{MODEL}）\n\nLesson: new")
