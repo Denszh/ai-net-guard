@@ -23,6 +23,7 @@
 | L-109 | 用国家级兜底掩盖实测地理 | active | 1× |
 | L-110 | 修复不附测试（无法反证） | active | 1× |
 | L-111 | 更新清单拉取无备用路径（GitHub 403） | active | 1× |
+| L-112 | 把 CLI 的"发现问题"退出码当成崩溃 | active | 1× |
 
 ---
 
@@ -103,3 +104,10 @@
 - Seen 1× (2026-12-03)
 - 事故现场: `0709dfe feat(cross-platform): … updater 403 fallback`。
 - 验收用例: `SelfTest.runUpdaterTests`、`windows/internal/updater/updater_test.go`。
+
+## L-112 把 CLI 的"发现问题"退出码当成崩溃
+- 规则: `ai-netguard audit` 的退出码契约是 `0 = 全部通过`、`2 = 体检发现问题`；只有信号退出 / `1` 才是崩溃或用法错误。CI 冒烟与 Agent 判断都要按这个契约解读，不要把 2 当失败重试。
+- 状态: active
+- Seen 1× (2026-12-11)
+- 事故现场: 2026-12-11 `ci.yml` 的 CLI 冒烟步骤最初断言"退出码必须为 0"，在没有代理的干净 runner 上 `audit --json` 正确返回 2，被误判为失败。
+- 验收用例: `ci.yml` macos job 的冒烟步骤：`rc <= 2` 且输出为合法 JSON 对象。
