@@ -95,10 +95,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--model")
-    ap.add_argument("--since", default="24 hours ago")
+    ap.add_argument("--since", default=None, help="默认取 NIGHTLY_SINCE (48 hours ago)")
     a = ap.parse_args()
     global MODEL, ROOT, LESSONS
-    MODEL = a.model or MODEL
+    if a.model:
+        MODELS[:] = [a.model] + [m for m in MODELS if m != a.model]
+    MODEL = MODELS[0]
 
     git("fetch", "-q", "origin", "main")
     # 在专用 worktree 里工作，不碰主工作区（那里可能有未提交改动）
@@ -119,6 +121,10 @@ def main() -> int:
     commits = nr.load_commits(a.since or SINCE)
     lessons = nr.load_lessons()
     known = LESSONS.read_text(encoding="utf-8")
+    for ref in git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/nightly/llm-lessons-").split():
+        r = subprocess.run(["git", "show", f"{ref}:LESSONS.md"], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            known += "\n" + r.stdout   # 昨天开出的草稿 PR 里的 commit 也算已归档，避免重复编号
     targets = [c for c in commits if c["is_fix"] and (not c["lessons"] or "new" in c["lessons"])
                and f"`{c['short']}`" not in known]   # 已归档过的 commit 不重复归纳
     if not targets:
