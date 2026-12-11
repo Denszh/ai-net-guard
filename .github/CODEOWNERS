@@ -1,0 +1,15 @@
+# 受保护路径的所有者（零信任入口 STD-11）。
+# 外部 PR 触碰这些路径会被 ci.yml 直接拦下；即便将来开启"需要评审"，这些路径也必须由所有者评审。
+.github/              @Denszh
+scripts/              @Denszh
+build-app.sh          @Denszh
+install.sh            @Denszh
+Package.swift         @Denszh
+windows/build.sh      @Denszh
+windows/go.mod        @Denszh
+windows/go.sum        @Denszh
+windows/installer/    @Denszh
+docs/install.sh       @Denszh
+docs/install.ps1      @Denszh
+AGENTS.md             @Denszh
+docs/code-standards.md @Denszh

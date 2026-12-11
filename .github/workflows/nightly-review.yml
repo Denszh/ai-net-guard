@@ -1,0 +1,61 @@
+name: Nightly review
+
+# 进化慢环（STD-12）：每天凌晨复盘过去 24h 合入 main 的提交，机械完成：
+#   返工打捞 → 错题 Seen 计数（开 PR 更新 LESSONS.md）→ 三振晋升（开 Issue）→ 垃圾回收候选 → 每日追踪 Issue。
+# 可选：仓库设置了 ANTHROPIC_API_KEY secret 时，再让 Claude 把「Lesson: new / 未标注」的修复归纳成新错题并提交到同一个 PR。
+on:
+  schedule:
+    - cron: '30 19 * * *'   # 19:30 UTC = 北京 03:30
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: nightly-review
+  cancel-in-progress: false
+
+env:
+  CHECKOUT: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+  CLAUDE_ACTION: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f   # v1
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: ${{ env.CHECKOUT }}
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 机械复盘（返工 / Seen / 晋升 / GC）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create nightly-review --color C5DEF5 --description "夜间复盘自动创建" || true
+          gh label create lesson-promotion --color D93F0B --description "错题三振，待晋升为规范 + 自动化检查" || true
+          python3 scripts/nightly_review.py --since 24h --apply
+
+      - name: 是否配置了 LLM 归纳
+        id: llm
+        run: echo "enabled=$([[ -n '${{ secrets.ANTHROPIC_API_KEY }}' ]] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+
+      - name: 用 Claude 归纳新错题（可选）
+        if: steps.llm.outputs.enabled == '1'
+        uses: ${{ env.CLAUDE_ACTION }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: --allowedTools "Bash(git:*),Bash(gh:*),Read,Edit,Write"
+          prompt: |
+            你在 AI NetGuard 仓库执行夜间复盘的"归纳"步骤。只做文档工作，不改代码。
+            1. 运行 `python3 scripts/nightly_review.py --since 24h`，阅读报告中「Lesson: new（待归档）」与「未标注的 fix 提交」。
+            2. 对每一条：阅读对应 commit 的 diff，按 LESSONS.md 顶部格式归纳成新错题（规则 + 事故现场 commit + 验收用例，三者缺一不可；不要臆造验收用例，写不出来就写"待写"）。ID 接续 LESSONS.md 现有最大编号。
+            3. 把新条目追加到 LESSONS.md，并更新顶部表格。提交到分支 nightly/lessons-<今天日期>（若已存在则追加一个 commit），commit message 以 `docs(lessons):` 开头并带 trailer `Lesson: new`。
+            4. 若夜间复盘已为该分支开了 PR，不要重复开 PR；若没有变化，什么都不做。
+            不要修改 docs/code-standards.md、scripts/ 或 .github/。
