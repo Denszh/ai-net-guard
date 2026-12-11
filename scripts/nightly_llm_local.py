@@ -72,7 +72,7 @@ def main() -> int:
     work = ROOT.parent / ".ainetguard-nightly"
     today = dt.date.today().isoformat()
     br = f"nightly/llm-lessons-{today}"
-    git("fetch", "-q", "origin", br)   # 同日重跑：接着当天分支继续，编号从该分支的 LESSONS.md 续
+    subprocess.run(["git", "fetch", "-q", "origin", br], cwd=ROOT, capture_output=True)  # 当天首次运行分支不存在，忽略错误
     on_day_branch = subprocess.run(["git", "rev-parse", "-q", "--verify", f"origin/{br}"], cwd=ROOT, capture_output=True).returncode == 0
     if not (work / ".git").exists():
         git("worktree", "add", "-q", "--detach", str(work), "origin/main")
