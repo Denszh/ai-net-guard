@@ -78,7 +78,7 @@ jobs:
         run: |
           BIN=.build/release/AINetGuard.app/Contents/MacOS/AINetGuard
           for c in "audit --json" "dry-run --json" "setup claude --dry-run --json" "nodes --json"; do
-            $BIN $c > out.json; rc=$?
+            $BIN $c > out.json && rc=0 || rc=$?
             [ $rc -le 2 ] || { echo "✗ [$c] 退出码 $rc (崩溃 / 用法错误)"; exit 1; }
             python3 -c 'import json,sys; d=json.load(open("out.json")); assert isinstance(d, dict); print("  keys:", ",".join(list(d)[:6]))' || { echo "✗ [$c] 不是合法 JSON 对象"; exit 1; }
             echo "✓ [$c] rc=$rc"
