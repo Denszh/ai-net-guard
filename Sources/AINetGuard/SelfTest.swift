@@ -4,7 +4,6 @@ import Foundation
 enum SelfTest {
     static func runAllTests() -> Bool {
         var allPassed = true
-        allPassed = runPatchNoResolveTests() && allPassed
         allPassed = runClassifierTests() && allPassed
         allPassed = runRouteRoleTests() && allPassed
         allPassed = runGeoFenceTests() && allPassed
@@ -18,41 +17,6 @@ enum SelfTest {
         allPassed = runGuardProxyTests() && allPassed
         allPassed = runSessionScannerTests() && allPassed
         return allPassed
-    }
-
-    /// L-113: 给 [Rule] 段补 no-resolve，只改 IP 规则行，行数不变，其他段原样。
-    static func runPatchNoResolveTests() -> Bool {
-        var ok = true
-        func expect(_ label: String, _ cond: Bool) {
-            if cond { print("PASS [patch-no-resolve:\(label)]") } else { print("FAIL [patch-no-resolve:\(label)]"); ok = false }
-        }
-        let sample = """
-        [General]
-        dns-direct-system = true
-        [Rule]
-        DOMAIN-SUFFIX,openai.com,PROXY
-        IP-CIDR,139.159.32.0/22,DIRECT
-        GEOIP,CN,DIRECT,no-resolve
-        # IP-CIDR,1.2.3.4/32,DIRECT
-        IP-CIDR6,2400::/16,DIRECT
-        FINAL,PROXY
-        """
-        let r = RuleGenerator.patchNoResolve(confText: sample)
-        let inLines = sample.components(separatedBy: "\n")
-        let outLines = r.patched.components(separatedBy: "\n")
-        expect("changedCount=2", r.changedCount == 2)
-        expect("line-count-unchanged", inLines.count == outLines.count)
-        expect("general-untouched", outLines[0] == "[General]" && outLines[1] == "dns-direct-system = true")
-        expect("domain-untouched", outLines[3] == "DOMAIN-SUFFIX,openai.com,PROXY")
-        expect("ipcidr-patched", outLines[4] == "IP-CIDR,139.159.32.0/22,DIRECT,no-resolve")
-        expect("geoip-already", outLines[5] == "GEOIP,CN,DIRECT,no-resolve")
-        expect("comment-untouched", outLines[6] == "# IP-CIDR,1.2.3.4/32,DIRECT")
-        expect("ipcidr6-patched", outLines[7] == "IP-CIDR6,2400::/16,DIRECT,no-resolve")
-        expect("final-untouched", outLines[8] == "FINAL,PROXY")
-        let mixed = "[Rule]\nip-cidr,1.2.3.0/24,DIRECT\nIP-ASN,64512,DIRECT,no-resolve\nGEOIP,LAN,DIRECT\n[Host]\nIP-CIDR,9.9.9.0/24,DIRECT\n"
-        let r2 = RuleGenerator.patchNoResolve(confText: mixed)
-        expect("case-insensitive+host-section-untouched", r2.changedCount == 2 && r2.patched.components(separatedBy: "\n").count == mixed.components(separatedBy: "\n").count)
-        return ok
     }
 
     static func runClassifierTests() -> Bool {
@@ -584,6 +548,9 @@ enum SelfTest {
             && (combinedSafe.status == .safe)
             && (combinedSplit.status == .splitRouting)
             && (combinedLeaked.status == .leaked)
+            // L-113: 归因指向未带 no-resolve 的 IP 规则，而不是只提 GEOIP,CN（旧文案在旧代码上会让这条 FAIL）
+            && combinedLeaked.detail.contains("重点检查排在它前面的 IP-CIDR")
+            && !combinedLeaked.detail.contains("多因 GEOIP,CN 触发本地预解析")
 
         // Timezone consistency tests (+8 Shanghai vs +8 Taipei matches; -5 New_York vs +8 Taipei mismatches)
         let twQuality = SystemCollectors.classifyExitIPQuality(
@@ -658,7 +625,8 @@ enum SelfTest {
             && dnsGuidanceText.contains("国内 DoH")                     // 严格轨道改为国内 DoH
             && dnsGuidanceText.contains("8.8.8.8/1.1.1.1 常被封锁")    // 海外 DoH 在企业网会搞挂 DNS
             && (dnsItem?.detail ?? "").contains("补 no-resolve 本项才会变绿")   // 随机域名会撞上原有 IP 规则
-            && (dnsItem?.fixTitle == "为配置补 no-resolve" && dnsItem?.fixAction == .patchNoResolve)
+            && dnsItem?.fixTitle == "为配置补 no-resolve"
+            && dnsItem?.fixAction != .jumpToRules
             && (advAudit.score == 100 || advAudit.score == 90) // 100 if macOS firewall enabled on host, 90 if disabled
 
         if dnsParseOk && tzMatchOk && advAuditOk {

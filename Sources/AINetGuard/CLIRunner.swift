@@ -56,7 +56,8 @@ enum CLIRunner {
 
         switch cmd {
         case "--self-test":
-            return SelfTest.runAllTests() ? 0 : 1
+            let patchOk = PatchNoResolveCheck.run()
+            return (SelfTest.runAllTests() && patchOk) ? 0 : 1
         case "--dump-snapshot":
             SelfTest.runLiveSnapshotDump()
             return 0
