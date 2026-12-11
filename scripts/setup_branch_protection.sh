@@ -4,8 +4,8 @@
 #   scripts/setup_branch_protection.sh          # 开启
 #   scripts/setup_branch_protection.sh --off    # 临时关闭（紧急发版用），事后务必重新开启
 #
-# 开启后：main 只能通过 PR 进入；三个门禁 job 全绿；分支必须与 main 同步；禁止 force push / 删除；
-# 评审对话必须全部解决；管理员也不例外（关闭"在 main 上也挂"这个后门）。
+# 开启后：main 只能通过 PR 进入（直接 push 被 required checks 拒绝；已知边界见下方注释）；三个门禁 job 全绿；分支必须与 main 同步；
+# 禁止 force push / 删除；评审对话必须全部解决；管理员也不例外（关闭"在 main 上也挂"这个后门）。
 set -euo pipefail
 
 REPO="${GITHUB_REPOSITORY:-Denszh/ai-net-guard}"
@@ -29,12 +29,16 @@ if [ "$OFF" -eq 1 ]; then
   exit 0
 fi
 
-# 先尝试"要求 PR 但不要求批准数"（单人仓库无法批准自己的 PR）
+# 个人仓库的两条限制：required_approving_review_count=0 仍会 BLOCK；旁路名单 (bypass allowances) 只支持组织仓库。
+# 可靠做法：不设评审要求，只靠 required status checks + enforce_admins —— 直接 push 的 commit 不可能带有通过的检查，
+# 因此同样被拒 (GH006)。已实测。
+# 已知边界 (GitHub 个人仓库无法再收紧)：一个已经全绿的 PR 头提交可以被 fast-forward 直接推到 main，
+# 绕过"对话须解决"。这是所有者权限才能做的事；Agent 不得使用这种方式，发现即按 STD-09 违规处理。
 BODY=$(cat <<JSON
 {
   "required_status_checks": { "strict": true, "contexts": ["macos", "windows", "repo-guards"] },
   "enforce_admins": true,
-  "required_pull_request_reviews": { "required_approving_review_count": 0, "dismiss_stale_reviews": true },
+  "required_pull_request_reviews": null,
   "restrictions": null,
   "required_linear_history": false,
   "allow_force_pushes": false,
@@ -43,25 +47,7 @@ BODY=$(cat <<JSON
 }
 JSON
 )
-if ! gh api -X PUT "repos/$REPO/branches/$BRANCH/protection" --input - <<<"$BODY" >/dev/null 2>/tmp/bp_err.txt; then
-  echo "(0 批准数不被接受，改为 1 + 所有者旁路名单: $(head -c 200 /tmp/bp_err.txt))"
-  OWNER_LOGIN="$(gh api "repos/$REPO" --jq .owner.login)"
-  BODY=$(cat <<JSON
-{
-  "required_status_checks": { "strict": true, "contexts": ["macos", "windows", "repo-guards"] },
-  "enforce_admins": true,
-  "required_pull_request_reviews": { "required_approving_review_count": 1, "dismiss_stale_reviews": true,
-    "bypass_pull_request_allowances": { "users": ["$OWNER_LOGIN"] } },
-  "restrictions": null,
-  "required_linear_history": false,
-  "allow_force_pushes": false,
-  "allow_deletion": false,
-  "required_conversation_resolution": true
-}
-JSON
-)
-  gh api -X PUT "repos/$REPO/branches/$BRANCH/protection" --input - <<<"$BODY" >/dev/null
-fi
+gh api -X PUT "repos/$REPO/branches/$BRANCH/protection" --input - <<<"$BODY" >/dev/null
 
 gh api "repos/$REPO/branches/$BRANCH/protection" --jq '
   "✓ 分支保护已开启: required checks = " + (.required_status_checks.contexts | join(", ")) +

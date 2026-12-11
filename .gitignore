@@ -7,3 +7,7 @@ dist/
 *.zip
 *.dmg
 *.syso
+
+# Python
+__pycache__/
+*.pyc

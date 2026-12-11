@@ -70,7 +70,8 @@
 ## 3. 流程
 
 ### STD-09 `main` 只能通过 PR 进入
-`main` 受分支保护：必须开 PR、三个门禁 job 全绿、分支与 main 同步（strict）、无 force push、对话全部解决。管理员也不例外。紧急情况可临时关闭：
+`main` 受分支保护：三个门禁 job 全绿、分支与 main 同步（strict）、无 force push、对话全部解决；直接 push 因没有通过的检查而被拒。管理员也不例外。
+> 已知边界：GitHub 个人仓库不允许"0 批准数"或"旁路名单"，因此无法在 API 层强制"必须经 PR 合并按钮"——一个已全绿的 PR 头提交技术上可以被 fast-forward 推到 main。这是所有者才有的权限，**Agent 不得使用**；发现 main 上出现非 merge commit 的直接推送，按违规处理并回退。紧急情况可临时关闭：
 `gh api -X PATCH repos/Denszh/ai-net-guard/branches/main/protection -f enforce_admins=false`，事后务必恢复（`scripts/setup_branch_protection.sh`）。
 
 ### STD-11 零信任入口
