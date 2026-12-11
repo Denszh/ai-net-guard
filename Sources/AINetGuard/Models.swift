@@ -1205,6 +1205,7 @@ enum HealthFixAction: String, Equatable {
     case launchDetectedProxyApp
     case jumpToLeakSessions
     case jumpToRules
+    case patchNoResolve
 }
 
 struct HealthCheckItem: Identifiable, Equatable {

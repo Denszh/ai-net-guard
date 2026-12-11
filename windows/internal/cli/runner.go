@@ -1201,7 +1201,35 @@ func ExecuteClaudeSetup(policy, countries, actionStr string, dryRun, force, prob
 	}
 }
 
+// runPatchNoResolveCommand: rules --patch-no-resolve <.conf> → 同目录 *.fixed.conf，不覆盖原文件。
+func runPatchNoResolveCommand(confPath string, style TerminalStyle) ExecutionResult {
+	confPath = strings.TrimSpace(confPath)
+	if confPath == "" {
+		return ExecutionResult{ExitCode: 1, Output: "✖ 缺少 --patch-no-resolve 的文件路径"}
+	}
+	lower := strings.ToLower(confPath)
+	if strings.HasSuffix(lower, ".db") || strings.Contains(confPath, "Mobile Documents") {
+		return ExecutionResult{ExitCode: 1, Output: "✖ 安全拦截：不要直接处理 iCloud 托管的 .db，请先在 Shadowrocket 导出纯文本 .conf"}
+	}
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return ExecutionResult{ExitCode: 1, Output: "✖ 无法读取配置文件: " + err.Error()}
+	}
+	patched, changed := rules.PatchNoResolve(string(raw))
+	outPath := filepath.Join(filepath.Dir(confPath), strings.TrimSuffix(filepath.Base(confPath), filepath.Ext(confPath))+".fixed.conf")
+	if err := os.WriteFile(outPath, []byte(patched), 0o644); err != nil {
+		return ExecutionResult{ExitCode: 1, Output: "✖ 写入失败: " + err.Error()}
+	}
+	return ExecutionResult{ExitCode: 0, Output: fmt.Sprintf(`%s 已为 %d 条规则追加 no-resolve（行数不变，其他段原样保留）
+原文件：%s
+结果：%s
+注意：若原文件来自订阅，订阅更新会覆盖修改；请把 .fixed.conf 作为本地配置使用，或关闭订阅自动更新。`, style.Green("✓"), changed, confPath, outPath)}
+}
+
 func RunRulesCommand(args []string, style TerminalStyle) ExecutionResult {
+	if p := ValueAfter("--patch-no-resolve", args); p != "" {
+		return runPatchNoResolveCommand(p, style)
+	}
 	fmtStr := ValueAfter("--format", args)
 	if fmtStr == "" {
 		fmtStr = "clash"

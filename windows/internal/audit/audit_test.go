@@ -178,6 +178,10 @@ func TestRunAuditAdvisoryDoesNotReduceScore(t *testing.T) {
 			if !strings.Contains(it.Guidance, "no-resolve") || !strings.Contains(it.Guidance, "内网") {
 				t.Fatalf("expected two-track guidance mentioning no-resolve and 内网, got %q", it.Guidance)
 			}
+			// L-113: 海外 DoH 风险提示 + 随机域名说明 + Shadowrocket 下的补 no-resolve 修复动作
+			if !strings.Contains(it.Guidance, "8.8.8.8/1.1.1.1 常被封锁") || !strings.Contains(it.Detail, "补 no-resolve 本项才会变绿") {
+				t.Fatalf("expected overseas-DoH warning in guidance and random-domain note in detail, got guidance=%q detail=%q", it.Guidance, it.Detail)
+			}
 		case "timezone_match":
 			foundTZ = true
 			if !it.IsAdvisory || it.MaxPoints != 0 || it.Passed {

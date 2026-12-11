@@ -1340,7 +1340,7 @@ struct OnboardingWizardView: View {
 
     private func performFix(_ action: HealthFixAction) {
         switch action {
-        case .jumpToRules:
+        case .jumpToRules, .patchNoResolve:
             navigate(to: .rules)
         case .jumpToLeakSessions:
             markCompletedAndClose(openDashboard: true)

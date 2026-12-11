@@ -791,7 +791,7 @@ func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now ti
 				DirectResolverIP:  directRes.ResolverIP,
 				DirectResolverGeo: directRes.ResolverGeo,
 				ProbeScope:        "dual",
-				Detail:            fmt.Sprintf("随机未知域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix),
+				Detail:            fmt.Sprintf("随机未知域名命中了国内 DNS %s%s——若开启规则分流，多因未带 no-resolve 的 IP-CIDR / GEOIP 规则触发本地预解析（GEOIP 常常已带 no-resolve，重点检查排在它前面的 IP-CIDR），已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix),
 				CheckedAt:         now,
 			}
 		}
@@ -837,7 +837,7 @@ func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now ti
 				}
 			}
 			leakSuffix := formattedGeoSuffix(rawGeo)
-			detail = fmt.Sprintf("代理通道对随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析", leakIP, leakSuffix)
+			detail = fmt.Sprintf("代理通道对随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因未带 no-resolve 的 IP-CIDR / GEOIP 规则触发本地预解析（GEOIP 常常已带 no-resolve，重点检查排在它前面的 IP-CIDR）", leakIP, leakSuffix)
 		}
 		return models.DNSLeakProbeResult{
 			Status:           proxyRes.Status,
@@ -874,7 +874,7 @@ func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now ti
 				}
 			}
 			leakSuffix := formattedGeoSuffix(rawGeo)
-			detail = fmt.Sprintf("随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因 GEOIP,CN 触发本地预解析，已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix)
+			detail = fmt.Sprintf("随机测试域名命中了国内 DNS %s%s——若开启规则分流，多因未带 no-resolve 的 IP-CIDR / GEOIP 规则触发本地预解析（GEOIP 常常已带 no-resolve，重点检查排在它前面的 IP-CIDR），已配代理规则的 AI 域名仍由远端解析", leakIP, leakSuffix)
 		}
 		return models.DNSLeakProbeResult{
 			Status:            directRes.Status,
@@ -897,8 +897,65 @@ func CombineDNSLeakProbes(proxyRes, directRes *models.DNSLeakProbeResult, now ti
 	}
 }
 
+// leakDisplayIP 泄露展示 IP：解析器在国内用 resolver，仅 EDNS 在国内用 edns。
+func leakDisplayIP(s *models.DNSLeakProbeResult) string {
+	if s.ResolverGeo != "" && IsChinaMainlandDNS(s.ResolverGeo) && s.ResolverIP != "" {
+		return s.ResolverIP
+	}
+	if s.EdnsGeo != "" && IsChinaMainlandDNS(s.EdnsGeo) && s.EdnsIP != "" {
+		return s.EdnsIP
+	}
+	if s.ResolverIP != "" {
+		return s.ResolverIP
+	}
+	return s.EdnsIP
+}
+
+// aggregateChannel 把同一通道的多次采样合并：任一采样 Status==leaked 即判 leaked（含仅 EDNS 在国内），
+// Detail 里列出命中的解析器 IP（去重）。
+func aggregateChannel(samples []*models.DNSLeakProbeResult) *models.DNSLeakProbeResult {
+	var valid []*models.DNSLeakProbeResult
+	for _, s := range samples {
+		if s != nil {
+			valid = append(valid, s)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	var leaked []*models.DNSLeakProbeResult
+	seen := map[string]bool{}
+	var ips []string
+	for _, s := range valid {
+		// 与 parse 一致：resolver 或仅 EDNS 在国内都是 leaked，不能只看 ResolverGeo
+		if s.Status != models.DNSLeakLeaked {
+			continue
+		}
+		leaked = append(leaked, s)
+		ip := leakDisplayIP(s)
+		if ip != "" && !seen[ip] {
+			seen[ip] = true
+			ips = append(ips, ip)
+		}
+	}
+	if len(leaked) == 0 {
+		return valid[0]
+	}
+	base := leaked[0]
+	out := *base
+	if len(ips) > 1 {
+		marker := "——若开启规则分流"
+		if idx := strings.Index(out.Detail, marker); idx >= 0 {
+			out.Detail = out.Detail[:idx] + fmt.Sprintf("（共 %d 个解析器：%s）", len(ips), strings.Join(ips, ", ")) + out.Detail[idx:]
+		}
+	}
+	return &out
+}
+
+// ProbeDNSLeak 每条通道并发采样 3 次（每次新的随机域名），整体在 8 秒内。
 func ProbeDNSLeak(proxyHost string, proxyPort int, exitCountry string) models.DNSLeakProbeResult {
 	now := time.Now()
+	const samples = 3
 
 	fetch := func(client *http.Client) (*models.DNSLeakProbeResult, bool) {
 		u := fmt.Sprintf("http://%s.edns.ip-api.com/json", randomDNSToken(32))
@@ -926,33 +983,47 @@ func ProbeDNSLeak(proxyHost string, proxyPort int, exitCountry string) models.DN
 		},
 	}
 
-	var proxyRes *models.DNSLeakProbeResult
-	var directRes *models.DNSLeakProbeResult
-
-	if proxyHost != "" && proxyPort > 0 {
-		proxiedClient := newProxiedClient(proxyHost, proxyPort, 4500*time.Millisecond)
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			if res, ok := fetch(proxiedClient); ok {
-				proxyRes = res
-			}
-		}()
-		go func() {
+	var proxySamples, directSamples [samples]*models.DNSLeakProbeResult
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	hasProxy := proxyHost != "" && proxyPort > 0
+	var proxiedClient *http.Client
+	if hasProxy {
+		proxiedClient = newProxiedClient(proxyHost, proxyPort, 4500*time.Millisecond)
+	}
+	for i := 0; i < samples; i++ {
+		if hasProxy {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if res, ok := fetch(proxiedClient); ok {
+					mu.Lock()
+					proxySamples[i] = res
+					mu.Unlock()
+				}
+			}(i)
+		}
+		wg.Add(1)
+		go func(i int) {
 			defer wg.Done()
 			if res, ok := fetch(directClient); ok {
-				directRes = res
+				mu.Lock()
+				directSamples[i] = res
+				mu.Unlock()
 			}
-		}()
+		}(i)
+	}
+	done := make(chan struct{})
+	go func() {
 		wg.Wait()
-		return CombineDNSLeakProbes(proxyRes, directRes, now)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
 	}
 
-	if res, ok := fetch(directClient); ok {
-		directRes = res
-	}
-	return CombineDNSLeakProbes(nil, directRes, now)
+	return CombineDNSLeakProbes(aggregateChannel(proxySamples[:]), aggregateChannel(directSamples[:]), now)
 }
 
 func formatUTCOffset(seconds int) string {

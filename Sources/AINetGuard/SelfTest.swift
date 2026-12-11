@@ -548,6 +548,9 @@ enum SelfTest {
             && (combinedSafe.status == .safe)
             && (combinedSplit.status == .splitRouting)
             && (combinedLeaked.status == .leaked)
+            // L-113: 归因指向未带 no-resolve 的 IP 规则，而不是只提 GEOIP,CN（旧文案在旧代码上会让这条 FAIL）
+            && combinedLeaked.detail.contains("重点检查排在它前面的 IP-CIDR")
+            && !combinedLeaked.detail.contains("多因 GEOIP,CN 触发本地预解析")
 
         // Timezone consistency tests (+8 Shanghai vs +8 Taipei matches; -5 New_York vs +8 Taipei mismatches)
         let twQuality = SystemCollectors.classifyExitIPQuality(
@@ -618,6 +621,12 @@ enum SelfTest {
             && dnsGuidanceText.contains("Shadowrocket")
             && dnsGuidanceText.contains("no-resolve")
             && dnsGuidanceText.contains("内网")
+            && dnsGuidanceText.contains("dns-direct-system")           // L-113: dns-direct-system 绕过 direct-dns-server
+            && dnsGuidanceText.contains("国内 DoH")                     // 严格轨道改为国内 DoH
+            && dnsGuidanceText.contains("8.8.8.8/1.1.1.1 常被封锁")    // 海外 DoH 在企业网会搞挂 DNS
+            && (dnsItem?.detail ?? "").contains("补 no-resolve 本项才会变绿")   // 随机域名会撞上原有 IP 规则
+            && dnsItem?.fixTitle == "为配置补 no-resolve"
+            && dnsItem?.fixAction != .jumpToRules
             && (advAudit.score == 100 || advAudit.score == 90) // 100 if macOS firewall enabled on host, 90 if disabled
 
         if dnsParseOk && tzMatchOk && advAuditOk {

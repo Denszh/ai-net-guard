@@ -71,6 +71,18 @@ func TestCombineDNSLeakProbes(t *testing.T) {
 	}
 }
 
+func TestAggregateChannelKeepsEDNSLeak(t *testing.T) {
+	safe := &models.DNSLeakProbeResult{Status: models.DNSLeakSafe, ResolverIP: "1.1.1.1", ResolverGeo: "Taiwan - Google", Detail: "ok"}
+	ednsOnly := &models.DNSLeakProbeResult{
+		Status: models.DNSLeakLeaked, ResolverIP: "8.8.8.8", ResolverGeo: "United States",
+		EdnsIP: "223.5.5.5", EdnsGeo: "China - AliDNS", Detail: "检测到国内 DNS",
+	}
+	got := aggregateChannel([]*models.DNSLeakProbeResult{safe, ednsOnly})
+	if got == nil || got.Status != models.DNSLeakLeaked || got.ResolverIP != "8.8.8.8" || got.ResolverGeo != "United States" {
+		t.Fatalf("edns-only leak hidden or geo mismatched: %+v", got)
+	}
+}
+
 func TestEvaluateTimezoneMatch(t *testing.T) {
 	twOffset := 8 * 3600
 	twQuality := &models.ExitIPQuality{
