@@ -75,6 +75,7 @@ def main() -> int:
     else:
         git("worktree", "add", "-q", "--detach", str(work), "origin/main")
     ROOT, LESSONS = work, work / "LESSONS.md"
+    nr.ROOT, nr.LESSONS = work, work / "LESSONS.md"  # load_commits / load_lessons 都读 worktree，不读主检出
 
     commits = nr.load_commits(a.since)
     targets = [c for c in commits if c["is_fix"] and (not c["lessons"] or "new" in c["lessons"])]
@@ -100,7 +101,7 @@ def main() -> int:
     valid = [d for d in drafts if all(d.get(k) for k in ("title", "rule", "incident", "acceptance"))]
     if not valid:
         print("模型没有给出有效的错题草稿。"); return 0
-    for d in valid:
+    for i, d in enumerate(valid):
         print(f"  + L-{next_no+i:03d} {d['title']}")
 
     if a.dry_run:
@@ -117,10 +118,16 @@ def main() -> int:
 
     today = dt.date.today().isoformat()
     br = f"nightly/llm-lessons-{today}"
-    git("checkout", "-q", "-b", br)
+    if git("branch", "--list", br).strip():
+        git("checkout", "-q", br)
+    else:
+        git("checkout", "-q", "-b", br)
     git("add", "LESSONS.md")
     git("commit", "-q", "-m", f"docs(lessons): 夜间 LLM 归纳 {today}（{MODEL}）\n\nLesson: new")
     git("push", "-q", "-u", "origin", br)
+    existing = gh("pr", "list", "--head", br, "--state", "open", "--json", "number", "--jq", ".[].number").strip()
+    if existing:
+        git("checkout", "-q", "--detach"); print(f"已追加到现有 PR #{existing}"); return 0
     gh("pr", "create", "--base", "main", "--head", br, "--title", f"docs(lessons): 夜间 LLM 归纳 {today}",
        "--body", "由 `scripts/nightly_llm_local.py` 经 magpie gateway 生成。每条为草稿，合并前请人工确认规则与验收用例。\n"
        + "\n".join(f"- L-{next_no+i:03d} {d['title']}" for i, d in enumerate(valid)), "--label", "nightly-review")
