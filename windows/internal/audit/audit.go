@@ -509,7 +509,7 @@ func RunKillSwitchDryRun(settings models.AppSettings, health models.TunnelHealth
 
 	// Step 1: Classifier direct-leak detection
 	rk := classifier.Classify(
-		"172.16.12.40",
+		"192.0.2.10",
 		"160.79.104.10",
 		443,
 		health.DetectedProxyHost,
@@ -519,7 +519,7 @@ func RunKillSwitchDryRun(settings models.AppSettings, health models.TunnelHealth
 	step1Pass := rk == models.RouteDirectLeak
 	step1Detail := fmt.Sprintf("分类结果异常: %s", rk)
 	if step1Pass {
-		step1Detail = "成功识别 172.16.12.40 → 160.79.104.10:443 为直连泄漏 (directLeak)"
+		step1Detail = "成功识别 192.0.2.10 → 160.79.104.10:443 为直连泄漏 (directLeak)"
 	}
 	steps = append(steps, models.DryRunStepResult{
 		ID:     "dry_classify",
