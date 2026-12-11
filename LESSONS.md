@@ -33,7 +33,7 @@
 - 状态: active
 - Seen 1× (2026-12-11)
 - 事故现场: `HealthAuditEngine.swift` / `windows/internal/audit/audit.go` 的演练步骤使用 `172.16.12.40` 作为"模拟本机 IP"（公开仓库里的内网样地址），2026-12-11 改为 `192.0.2.10`。`SelfTest.swift` 使用 `/Users/x/` 夹具（合规）。
-- 验收用例: G003 命中 `/Users/dd` → error；G004 命中非测试文件的 `10.x.x.x` → error；`192.0.2.10` 不报。
+- 验收用例: G003 命中 `/Users/<真实用户名>` → error；G004 命中非测试文件的 `10.x.x.x` → error；`192.0.2.10` 不报。
 
 ## L-102 用户端文案混入元描述与内部术语
 - 规则: 应用内更新清单、弹窗、Release Notes 不得出现「白话 / 通俗白话 / 人话版 / 后台 Agent」等元标签，也不得出现 `SIGSTOP`、`scutil`、「死绑」「宁断不漏」等内部术语。详见 `docs/COPYWRITING_GUIDELINES.md`。
