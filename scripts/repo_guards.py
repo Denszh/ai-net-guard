@@ -335,7 +335,8 @@ def guard_g010(report: Report, files: set[str]) -> None:
     for job in required_jobs:
         if not re.search(rf"(?m)^  {re.escape(job)}:\s*$", text):
             report.add(RULES["G010"], ci, f"必跑 job `{job}` 被删除")
-    if not re.search(r"pull_request:\s*\n\s*branches:\s*\n\s*-\s*main", text) or "push:" not in text:
+    if not (re.search(r"(?m)^on:", text) and re.search(r"(?m)^\s+push:", text)
+            and re.search(r"(?m)^\s+pull_request:", text) and re.search(r"branches:\s*\[?\s*main", text)):
         report.add(RULES["G010"], ci, "触发条件被弱化 (必须同时包含 push 与 pull_request→main)")
 
 
