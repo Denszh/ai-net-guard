@@ -581,6 +581,7 @@ const (
 	FixLaunchProxyApp       HealthFixAction = "launchDetectedProxyApp"
 	FixJumpToLeakSessions   HealthFixAction = "jumpToLeakSessions"
 	FixJumpToRules          HealthFixAction = "jumpToRules"
+	FixPatchNoResolve       HealthFixAction = "patchNoResolve"
 )
 
 type HealthCheckItem struct {

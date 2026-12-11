@@ -909,7 +909,7 @@ final class MonitorEngine: ObservableObject {
             var s = settings
             s.killSwitchEnabled = true
             updateSettings(s)
-        case .openProxySettings, .openAppsSettings, .openKillSwitchSettings, .jumpToLeakSessions, .jumpToRules:
+        case .openProxySettings, .openAppsSettings, .openKillSwitchSettings, .jumpToLeakSessions, .jumpToRules, .patchNoResolve:
             break
         }
     }

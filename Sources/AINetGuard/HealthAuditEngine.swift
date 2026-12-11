@@ -227,17 +227,21 @@ enum HealthAuditEngine {
             || tunnelHealth.detectedProxySource.lowercased().contains("shadowrocket")
         let dnsGuidance: String? = !dnsLeaked ? nil : (
             isShadowrocketActive
-                ? "日常开发/需用内网与国内网站（推荐）：保留 system DNS 以免内网、Wi-Fi 认证页失效和国内 CDN 变慢；确保 AI 域名命中 DOMAIN-SUFFIX 代理且 IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在 Shadowrocket「设置 → DNS」改用海外加密 DNS 并关闭系统回退；如需兼顾内网，可在 [Host] 为内网域名单独指定 server:system（如 *.corp.example.com = server:system）。"
-                : "日常开发/需用内网与国内网站（推荐）：无需全局删除系统 DNS，以免内网、Wi-Fi 认证页失效和国内网站变慢；确保 AI 域名走代理规则、IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在代理客户端开启 Fake-IP 或改用海外加密 DNS（DoH），并为公司内网/局域网域名保留本地 DNS 分流（nameserver-policy / [Host]）。"
+                ? "日常开发/需用内网与国内网站（推荐）：保留 system DNS 以免内网、Wi-Fi 认证页失效和国内 CDN 变慢；确保 AI 域名命中 DOMAIN-SUFFIX 代理且 IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n检查 Shadowrocket [General] 中 dns-direct-system，若为 true 则所有直连域名会绕过 direct-dns-server 直接用系统 DNS，公司网络下会明文发给内网 DNS；建议改为 false，并把 direct-dns-server 设为国内 DoH（https://223.5.5.5/dns-query, https://doh.pub/dns-query）。内网域名用 [Host] 的 server:system 单独保留。\n严格防风控：直连域名用国内 DoH（阿里/腾讯），所有 IP-CIDR/GEOIP/IP-ASN 规则加 no-resolve，让国外域名只在代理远端解析；不要在大陆网络/企业网里把 DNS 改成海外 DoH（8.8.8.8/1.1.1.1 常被封锁，会导致 DNS 直接不可用）。"
+                : "日常开发/需用内网与国内网站（推荐）：无需全局删除系统 DNS，以免内网、Wi-Fi 认证页失效和国内网站变慢；确保 AI 域名走代理规则、IP-CIDR 带 no-resolve，并关闭浏览器「安全 DNS（DoH）」。\n严格防风控/全局代理：在代理客户端开启 Fake-IP 或改用海外加密 DNS（DoH），并为公司内网/局域网域名保留本地 DNS 分流（nameserver-policy / [Host]）；注意不要在大陆网络/企业网里把 DNS 改成海外 DoH（8.8.8.8/1.1.1.1 常被封锁，会导致 DNS 直接不可用）。"
         )
-        let dnsFixTitle: String? = !dnsLeaked ? nil : "生成防漏规则"
-        let dnsFixAction: HealthFixAction? = !dnsLeaked ? nil : .jumpToRules
+        let dnsFixTitle: String? = !dnsLeaked ? nil : (isShadowrocketActive ? "为配置补 no-resolve" : "生成防漏规则")
+        let dnsFixAction: HealthFixAction? = !dnsLeaked ? nil : (isShadowrocketActive ? .patchNoResolve : .jumpToRules)
         let dnsSecTitle: String? = !dnsLeaked ? nil : (detectedProxyApp.map { "打开 \($0.name)" } ?? "重新测速")
         let dnsSecAction: HealthFixAction? = !dnsLeaked ? nil : (detectedProxyApp != nil ? .launchDetectedProxyApp : .probeExitNow)
         items.append(HealthCheckItem(
             id: "dns_leak",
             title: "DNS 防泄露",
-            detail: dnsLeakProbe?.detail ?? "等待测速或点击「重新体检」检测 DNS 解析出口",
+            detail: {
+                let base = dnsLeakProbe?.detail ?? "等待测速或点击「重新体检」检测 DNS 解析出口"
+                guard dnsLeaked else { return base }
+                return base + "\n注：本检测使用随机域名，「生成防漏规则」只保护 AI 域名，随机域名仍会撞上你配置里原有的 IP 规则；需先给整份配置补 no-resolve 本项才会变绿。"
+            }(),
             guidance: dnsGuidance,
             points: 0,
             maxPoints: 0,

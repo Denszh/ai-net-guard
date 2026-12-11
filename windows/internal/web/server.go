@@ -3,6 +3,7 @@ package web
 import (
 	"embed"
 	"encoding/json"
+	"io"
 	"fmt"
 	"net"
 	"net/http"
@@ -68,6 +69,7 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/lock-exit", s.handleLockExit)
 	mux.HandleFunc("/api/claude-setup", s.handleClaudeSetup)
 	mux.HandleFunc("/api/rules", s.handleRules)
+	mux.HandleFunc("/api/patch-no-resolve", s.handlePatchNoResolve)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/startup", s.handleStartup)
 	mux.HandleFunc("/api/fix", s.handleFix)
@@ -332,6 +334,23 @@ func (s *Server) handleClaudeSetup(w http.ResponseWriter, r *http.Request) {
 		"structured": out.Structured,
 		"markdown":   out.Markdown,
 	})
+}
+
+// handlePatchNoResolve: 给粘贴的 Shadowrocket .conf 补 no-resolve（与 CLI rules --patch-no-resolve 等价）。
+func (s *Server) handlePatchNoResolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST only"})
+		return
+	}
+	var body struct {
+		Conf string `json:"conf"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	patched, changed := rules.PatchNoResolve(body.Conf)
+	writeJSON(w, http.StatusOK, map[string]any{"patched": patched, "changed": changed})
 }
 
 func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {

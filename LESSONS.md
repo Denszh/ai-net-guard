@@ -24,6 +24,7 @@
 | L-110 | 修复不附测试（无法反证） | active | 1× |
 | L-111 | 更新清单拉取无备用路径（GitHub 403） | active | 1× |
 | L-112 | 把 CLI 的"发现问题"退出码当成崩溃 | active | 1× |
+| L-113 | DNS 预解析泄露归因到 GEOIP | active | 1× |
 
 ---
 
@@ -111,3 +112,10 @@
 - Seen 1× (2026-12-11)
 - 事故现场: 2026-12-11 `ci.yml` 的 CLI 冒烟步骤最初断言"退出码必须为 0"，在没有代理的干净 runner 上 `audit --json` 正确返回 2，被误判为失败。
 - 验收用例: `ci.yml` macos job 的冒烟步骤：`rc <= 2` 且输出为合法 JSON 对象。
+
+## L-113 DNS 预解析泄露归因到 GEOIP
+- 规则: Shadowrocket 规则分流下，国外域名的 DNS 泄露根因是**未带 no-resolve 的 IP 规则**（IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN）触发本地预解析，不一定是 GEOIP——实测某订阅 5088 条 IP-CIDR 中仅 1188 条带 no-resolve，而 GEOIP 本身已带。归因文案与修复动作都要指向"给整份配置补 no-resolve"，不要只提示 "GEOIP,CN"。另外：`dns-direct-system = true` 会让所有直连域名绕过 `direct-dns-server` 直接用系统 DNS（企业网里是明文内网 DNS）；企业网里 8.8.8.8 / 1.1.1.1 的 53 端口常被封锁、海外 DoH 不可用，"改用海外加密 DNS"的建议在这类网络会把 DNS 搞挂，应建议国内 DoH。
+- 状态: active
+- Seen 1× (2026-12-11)
+- 事故现场: `fix/dns-leak-attribution-noreolve`（归因文案 ×6、guidance、`patchNoResolve` / `PatchNoResolve` 修复动作、采样 3 次、scutil 回退降级为 splitRouting）。
+- 验收用例: `SelfTest.runPatchNoResolveTests`、`windows/internal/rules/rules_test.go TestPatchNoResolve`（样例 changedCount = 2，行数不变，[General] 原样）；`runDryRunTests`/`audit_test.go` 断言 guidance 含 `dns-direct-system`、`国内 DoH`、`8.8.8.8/1.1.1.1 常被封锁`。

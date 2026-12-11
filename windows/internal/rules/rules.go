@@ -448,3 +448,35 @@ func ParseServiceGroup(raw string) (models.RuleServiceGroup, bool) {
 		return "", false
 	}
 }
+
+// PatchNoResolve 给 Shadowrocket 配置的 [Rule] 段补 no-resolve：仅处理 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN
+// 开头且尚未带 no-resolve 的规则行（大小写不敏感）；其他段、空行、注释行原样保留，行数不变。
+func PatchNoResolve(confText string) (string, int) {
+	keywords := []string{"IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"}
+	lines := strings.Split(confText, "\n")
+	inRule := false
+	changed := 0
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inRule = strings.EqualFold(trimmed, "[Rule]")
+			continue
+		}
+		if !inRule || trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		candidate := false
+		for _, k := range keywords {
+			if len(trimmed) >= len(k) && strings.EqualFold(trimmed[:len(k)], k) {
+				candidate = true
+				break
+			}
+		}
+		if !candidate || strings.Contains(strings.ToLower(trimmed), "no-resolve") {
+			continue
+		}
+		lines[i] = line + ",no-resolve"
+		changed++
+	}
+	return strings.Join(lines, "\n"), changed
+}

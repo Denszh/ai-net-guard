@@ -76,6 +76,7 @@ struct ToolsTabView: View {
     @State private var showApplyGuide: Bool = false
     @State private var lastExportedURL: URL? = nil
     @State private var showStaticIpGen: Bool = false
+    @State private var showPatchNoResolve: Bool = false
     @State private var sipQuick: String = ""
     @State private var sipName: String = "静态住宅IP"
     @State private var sipProto: String = "socks5"
@@ -119,6 +120,9 @@ struct ToolsTabView: View {
             .animation(AppMotion.tabFade, value: subTab)
         }
         .padding(.top, 8)
+        .sheet(isPresented: $showPatchNoResolve) {
+            PatchNoResolveSheet()
+        }
     }
 
     private var auditView: some View {
@@ -345,6 +349,10 @@ struct ToolsTabView: View {
                 subTab = .rules
                 showApplyGuide = true
             }
+        case .patchNoResolve:
+            auditFeedback = "已切换到「规则」：请粘贴或选择当前 .conf，为所有 IP 规则补 no-resolve"
+            withAnimation(.easeOut(duration: 0.16)) { subTab = .rules }
+            showPatchNoResolve = true
         case .openFirewallSettings:
             auditFeedback = "正在打开「系统设置 → 防火墙」"
             engine.applyHealthFix(action)
@@ -1175,6 +1183,112 @@ struct ToolsTabView: View {
             sipPort = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
             if parts.count >= 3 { sipUser = parts[2].trimmingCharacters(in: .whitespacesAndNewlines) }
             if parts.count >= 4 { sipPass = parts[3...].joined(separator: ":").trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+    }
+}
+
+
+/// 「为配置补 no-resolve」：粘贴或选择当前 Shadowrocket .conf，展示补丁结果并可另存为 *.fixed.conf。
+struct PatchNoResolveSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var input: String = ""
+    @State private var output: String = ""
+    @State private var changed: Int = 0
+    @State private var sourceName: String = ""
+    @State private var saveError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("为配置补 no-resolve")
+                .font(.system(size: 14, weight: .semibold))
+            Text("仅在 [Rule] 段为未带 no-resolve 的 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则追加 no-resolve，其他内容原样保留。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Button("选择 .conf 文件…") { pickFile() }
+                Button("修补当前配置") { runPatch(input) }
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Spacer()
+                if !output.isEmpty {
+                    Button("另存为 .fixed.conf") { saveAs() }
+                }
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(sourceName.isEmpty ? "当前配置（粘贴）" : sourceName).font(.system(size: 10, weight: .semibold))
+                    TextEditor(text: $input)
+                        .font(.system(size: 10, design: .monospaced))
+                        .frame(minWidth: 260, minHeight: 220)
+                        .border(.secondary.opacity(0.3))
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("修补结果").font(.system(size: 10, weight: .semibold))
+                    Text(output.isEmpty ? "— 点击「修补当前配置」后显示 —" : output)
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(minWidth: 260, maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
+                        .padding(6)
+                        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            if !output.isEmpty {
+                Text(changed == 0
+                     ? "未发现需要修改的规则（已全部带 no-resolve）。"
+                     : "已为 \(changed) 条规则追加 no-resolve。")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            if let saveError {
+                Text(saveError).font(.system(size: 10)).foregroundStyle(.red)
+            }
+
+            Text("注意：直接修改订阅配置会在下次订阅更新时被覆盖。请把结果另存为本地配置并切换使用，或关闭该订阅的自动更新。")
+                .font(.system(size: 10))
+                .foregroundStyle(.orange)
+
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 640)
+    }
+
+    private func runPatch(_ text: String) {
+        let r = RuleGenerator.patchNoResolve(confText: text)
+        output = r.patched
+        changed = r.changedCount
+    }
+
+    private func pickFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = []
+        panel.allowsOtherFileTypes = true
+        panel.message = "选择 Shadowrocket 导出的 .conf（不要选择 iCloud 托管的 .db）"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            input = try String(contentsOf: url, encoding: .utf8)
+            sourceName = url.lastPathComponent
+            runPatch(input)
+        } catch {
+            saveError = "读取失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func saveAs() {
+        let panel = NSSavePanel()
+        let base = sourceName.isEmpty ? "shadowrocket.conf" : sourceName
+        panel.nameFieldStringValue = base.hasSuffix(".fixed.conf") ? base : base.replacingOccurrences(of: ".conf", with: "") + ".fixed.conf"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try output.write(to: url, atomically: true, encoding: .utf8)
+            saveError = nil
+        } catch {
+            saveError = "保存失败：\(error.localizedDescription)"
         }
     }
 }

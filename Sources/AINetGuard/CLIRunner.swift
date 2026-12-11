@@ -1827,6 +1827,35 @@ enum CLIRunner {
 
     // MARK: - Rules & Dry-Run Output
 
+    /// `ai-netguard rules --patch-no-resolve <.conf>`：为 [Rule] 段的 IP 规则补 no-resolve，输出到同目录 *.fixed.conf。
+    static func runPatchNoResolveCommand(confPath: String, style: TerminalStyle = .plain()) -> CLIExecutionResult {
+        let url = URL(fileURLWithPath: confPath)
+        guard !confPath.isEmpty, FileManager.default.fileExists(atPath: confPath),
+              let input = try? String(contentsOf: url, encoding: .utf8) else {
+            return CLIExecutionResult(exitCode: 1, output: "✖ 无法读取配置文件：\(confPath)")
+        }
+        if confPath.lowercased().hasSuffix(".db") || confPath.contains("Mobile Documents") {
+            return CLIExecutionResult(exitCode: 1, output: "✖ 安全拦截：不要直接处理 iCloud 托管的 .db，请先在 Shadowrocket 导出纯文本 .conf")
+        }
+        let r = RuleGenerator.patchNoResolve(confText: input)
+        let outPath = url.deletingPathExtension().lastPathComponent + ".fixed.conf"
+        let outURL = url.deletingLastPathComponent().appendingPathComponent(outPath)
+        do {
+            try r.patched.write(to: outURL, atomically: true, encoding: .utf8)
+        } catch {
+            return CLIExecutionResult(exitCode: 1, output: "✖ 写入失败：\(error.localizedDescription)")
+        }
+        return CLIExecutionResult(
+            exitCode: 0,
+            output: """
+            ✓ 已为 \(r.changedCount) 条规则追加 no-resolve（行数不变，其他段原样保留）
+            原文件：\(url.path)
+            结果：\(outURL.path)
+            注意：若原文件来自订阅，订阅更新会覆盖修改；请把 .fixed.conf 作为本地配置使用，或关闭订阅自动更新。
+            """
+        )
+    }
+
     static func runRulesCommand(args: [String], style: TerminalStyle = .plain()) -> CLIExecutionResult {
         if args.contains("--help") || args.contains("-h") {
             return CLIExecutionResult(
@@ -1842,8 +1871,14 @@ enum CLIRunner {
                   --include-apps            继承 config.json 中各内置服务及自定义应用的独立节点名与域名
                   --custom-app <规格>       临时追加自定义应用，格式 "Name|Policy|d1,d2|proc1,proc2"
                   --out <文件路径>          导出到指定文件
+                  --patch-no-resolve <.conf>  为现有 Shadowrocket .conf 的 [Rule] 段补 no-resolve，
+                                            结果写到同目录 *.fixed.conf（不覆盖原文件）
                 """
             )
+        }
+
+        if let confPath = value(after: "--patch-no-resolve", in: args)?.trimmingCharacters(in: .whitespaces) {
+            return runPatchNoResolveCommand(confPath: (confPath as NSString).expandingTildeInPath, style: style)
         }
 
         let formatStr = (value(after: "--format", in: args) ?? "shadowrocket").lowercased()

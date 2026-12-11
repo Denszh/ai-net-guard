@@ -534,6 +534,37 @@ enum RuleGenerator {
     }
 
     /// Generates a standalone single-app rule block (for Shadowrocket/Surge/Loon per-app Modules).
+    /// 给 Shadowrocket 配置的 [Rule] 段补 `no-resolve`：
+    /// 仅处理 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 开头且尚未带 no-resolve 的规则行（大小写不敏感），
+    /// 其他段、空行、注释行原样保留，行数不变。返回补丁后的文本和修改行数。
+    static func patchNoResolve(confText: String) -> (patched: String, changedCount: Int) {
+        let keywords = ["IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN"]
+        var inRuleSection = false
+        var count = 0
+        var out: [String] = []
+        for rawLine in confText.components(separatedBy: "\n") {
+            let line = rawLine
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                inRuleSection = trimmed.caseInsensitiveCompare("[Rule]") == .orderedSame
+                out.append(line)
+                continue
+            }
+            let isCandidate = inRuleSection
+                && !trimmed.isEmpty
+                && !trimmed.hasPrefix("#") && !trimmed.hasPrefix(";")
+                && keywords.contains { trimmed.range(of: $0, options: [.caseInsensitive, .anchored]) != nil }
+                && trimmed.range(of: "no-resolve", options: .caseInsensitive) == nil
+            if isCandidate {
+                out.append(line + ",no-resolve")
+                count += 1
+            } else {
+                out.append(line)
+            }
+        }
+        return (out.joined(separator: "\n"), count)
+    }
+
     static func generateSingleApp(
         format: RuleClientFormat,
         app: MonitoredAppConfig,

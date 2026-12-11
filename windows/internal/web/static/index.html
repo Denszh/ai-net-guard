@@ -1640,6 +1640,24 @@ async function applyAuditFix(act) {
   } else if (act === 'jumpToRules') {
     switchTab('tools');
     generateRules(false);
+  } else if (act === 'patchNoResolve') {
+    switchTab('tools');
+    patchNoResolveFromPrompt();
+  }
+}
+
+async function patchNoResolveFromPrompt() {
+  const conf = prompt('粘贴当前 Shadowrocket .conf 全文（不要选择 iCloud 托管的 .db）：');
+  if (!conf || !conf.trim()) return;
+  try {
+    const r = await api('/api/patch-no-resolve', 'POST', { conf });
+    const note = r.changed === 0
+      ? '未发现需要修改的规则（已全部带 no-resolve）。'
+      : `已为 ${r.changed} 条规则追加 no-resolve。`;
+    alert(note + '\n\n' + r.patched.split('\n').filter(l => l.includes(',no-resolve') && /^\s*(IP-CIDR|IP-CIDR6|GEOIP|IP-ASN)/i.test(l)).slice(0, 20).join('\n') +
+      '\n\n注意：直接修改订阅配置会在下次订阅更新时被覆盖。请把结果另存为本地配置并切换使用，或关闭该订阅的自动更新。');
+  } catch (e) {
+    alert('修补失败：' + (e && e.message ? e.message : e));
   }
 }
 
