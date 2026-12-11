@@ -37,7 +37,7 @@ RULES = {
     "G002": Rule("G002", "STD-02 MCP stdout 纯 JSON-RPC", "—", "error",
                  "MCP Server 的 stdout 只允许唯一出口写 JSON-RPC，禁止 print / fmt.Print"),
     "G003": Rule("G003", "STD-03 零个人硬编码", "L-101", "error",
-                 "源码中不得出现真实用户名路径 (/Users/<name>, C:\\\\Users\\\\<name>)"),
+                 "源码与文档中不得出现真实用户名路径 (/Users/<name>, C:\\Users\\<name>)"),
     "G004": Rule("G004", "STD-03 零个人硬编码", "L-101", "error",
                  "源码 (非测试) 中不得出现内网样主机地址 (RFC1918 / CGNAT / 链路本地)"),
     "G005": Rule("G005", "STD-04 用户端文案规范", "L-102", "error",
@@ -207,9 +207,10 @@ def guard_g002(report: Report, files: set[str]) -> None:
 
 def guard_g003(report: Report, files: set[str]) -> None:
     for rel in sorted(files):
-        if not (rel.startswith("Sources/") or rel.startswith("windows/")):
+        # 源码 + 文档都扫：规则写进文档里同样会泄露本机用户名 (L-101 第二次: /Users/dd 出现在 LESSONS.md)
+        if not (rel.startswith(("Sources/", "windows/", "docs/")) or rel in ("AGENTS.md", "LESSONS.md", "README.md", "README.zh-CN.md")):
             continue
-        if not rel.endswith((".swift", ".go")):
+        if not rel.endswith((".swift", ".go", ".md")):
             continue
         for i, line in enumerate((ROOT / rel).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if f"{rel}:{i}" in ALLOWLIST or line.strip() in ALLOWLIST:
