@@ -16,10 +16,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # 供应链：所有 action 钉死到 commit SHA（STD-07）
-  CHECKOUT: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
-  SETUP_GO: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32    # v5.0.2
 
 jobs:
   # ---------------------------------------------------------------- 快速静态门禁（~1 min）
@@ -28,10 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: ${{ env.CHECKOUT }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0   # 反假绿需要 merge-base 与完整历史
-      - uses: ${{ env.SETUP_GO }}
+      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32  # v5.0.2
         with:
           go-version-file: windows/go.mod
           cache-dependency-path: windows/go.sum
@@ -65,7 +61,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: ${{ env.CHECKOUT }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
 
@@ -105,8 +101,8 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: ${{ env.CHECKOUT }}
-      - uses: ${{ env.SETUP_GO }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32  # v5.0.2
         with:
           go-version-file: windows/go.mod
           cache-dependency-path: windows/go.sum
