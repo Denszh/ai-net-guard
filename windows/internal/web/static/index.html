@@ -1646,19 +1646,27 @@ async function applyAuditFix(act) {
   }
 }
 
+let ruleGenToken = 0;
+
 async function patchNoResolveFromPrompt() {
+  const myToken = ++ruleGenToken;
   const conf = prompt('粘贴当前 Shadowrocket .conf 全文（不要选择 iCloud 托管的 .db）：');
-  if (!conf || !conf.trim()) return;
+  if (!conf || !conf.trim()) {
+    if (ruleGenToken === myToken && document.getElementById('ruleOutput').textContent === '加载中...') generateRules(false);
+    return;
+  }
   try {
     const r = await api('/api/patch-no-resolve', 'POST', { conf });
+    if (myToken !== ruleGenToken) return;
     const patched = r.patched || '';
     document.getElementById('ruleOutput').textContent = patched;
     const blob = new Blob([patched], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'shadowrocket.fixed.conf';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
     const note = r.changed === 0
       ? '未发现需要修改的规则（已全部带 no-resolve）。'
       : `已为 ${r.changed} 条规则追加 no-resolve。`;
@@ -1669,11 +1677,13 @@ async function patchNoResolveFromPrompt() {
 }
 
 async function generateRules(doExport) {
+  const token = ++ruleGenToken;
   const format = document.getElementById('ruleFormat').value;
   const policy = document.getElementById('rulePolicy').value || 'PROXY';
   const r = await api('/api/rules', 'POST', {
     format, policy, services: ['claude', 'openai', 'cursor', 'grok', 'gemini'], export: doExport
   });
+  if (token !== ruleGenToken) return;
   document.getElementById('ruleOutput').textContent = r.content || '';
   if (r.guide && r.guide.steps) {
     document.getElementById('ruleGuide').innerHTML = '💡 ' + r.guide.steps.map(esc).join(' → ');

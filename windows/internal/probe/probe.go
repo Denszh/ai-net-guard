@@ -949,9 +949,6 @@ func aggregateChannel(samples []*models.DNSLeakProbeResult) *models.DNSLeakProbe
 			out.Detail = out.Detail[:idx] + fmt.Sprintf("（共 %d 个解析器：%s）", len(ips), strings.Join(ips, ", ")) + out.Detail[idx:]
 		}
 	}
-	if len(ips) > 0 {
-		out.ResolverIP = ips[0]
-	}
 	return &out
 }
 

@@ -1532,7 +1532,7 @@ enum SystemCollectors {
             detail = String(detail[..<idx.lowerBound]) + "\(suffix)" + detail[idx.lowerBound...]
         }
         return DNSLeakProbeResult(
-            status: base.status, resolverIP: ips.first, resolverGeo: base.resolverGeo,
+            status: base.status, resolverIP: base.resolverIP, resolverGeo: base.resolverGeo,
             ednsIP: base.ednsIP, ednsGeo: base.ednsGeo,
             proxyResolverIP: base.proxyResolverIP, proxyResolverGeo: base.proxyResolverGeo,
             directResolverIP: base.directResolverIP, directResolverGeo: base.directResolverGeo,

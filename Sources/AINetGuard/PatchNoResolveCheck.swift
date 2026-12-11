@@ -40,7 +40,7 @@ enum PatchNoResolveCheck {
         let safe = DNSLeakProbeResult(status: .safe, resolverIP: "1.1.1.1", resolverGeo: "Taiwan - Google", ednsIP: nil, ednsGeo: nil, detail: "ok", checkedAt: Date())
         let ednsOnly = DNSLeakProbeResult(status: .leaked, resolverIP: "8.8.8.8", resolverGeo: "United States", ednsIP: "223.5.5.5", ednsGeo: "China - AliDNS", detail: "检测到国内 DNS", checkedAt: Date())
         let merged = SystemCollectors.aggregateChannel([safe, ednsOnly])
-        expect("edns-only-not-hidden", merged?.status == .leaked && merged?.resolverIP == "223.5.5.5")
+        expect("edns-only-not-hidden", merged?.status == .leaked && merged?.resolverIP == "8.8.8.8" && merged?.resolverGeo == "United States")
         return ok
     }
 }

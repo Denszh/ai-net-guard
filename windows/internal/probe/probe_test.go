@@ -78,8 +78,8 @@ func TestAggregateChannelKeepsEDNSLeak(t *testing.T) {
 		EdnsIP: "223.5.5.5", EdnsGeo: "China - AliDNS", Detail: "检测到国内 DNS",
 	}
 	got := aggregateChannel([]*models.DNSLeakProbeResult{safe, ednsOnly})
-	if got == nil || got.Status != models.DNSLeakLeaked || got.ResolverIP != "223.5.5.5" {
-		t.Fatalf("edns-only leak hidden or wrong ip: %+v", got)
+	if got == nil || got.Status != models.DNSLeakLeaked || got.ResolverIP != "8.8.8.8" || got.ResolverGeo != "United States" {
+		t.Fatalf("edns-only leak hidden or geo mismatched: %+v", got)
 	}
 }
 
