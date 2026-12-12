@@ -25,6 +25,8 @@
 | L-111 | 更新清单拉取无备用路径（GitHub 403） | active | 1× |
 | L-112 | 把 CLI 的"发现问题"退出码当成崩溃 | active | 1× |
 | L-113 | DNS 预解析泄露归因到 GEOIP | active | 1× |
+| L-114 | 追加型日志必须增量读取 | active | 0× |
+
 
 ---
 
@@ -119,3 +121,10 @@
 - Seen 1× (2026-12-11)
 - 事故现场: `fix/dns-leak-attribution-noreolve`（归因文案 ×6、guidance、`patchNoResolve` / `PatchNoResolve` 修复动作、采样 3 次、scutil 回退降级为 splitRouting）。
 - 验收用例: `SelfTest.runPatchNoResolveTests`、`windows/internal/rules/rules_test.go TestPatchNoResolve`（样例 changedCount = 2，行数不变，[General] 原样）；`runDryRunTests`/`audit_test.go` 断言 guidance 含 `dns-direct-system`、`国内 DoH`、`8.8.8.8/1.1.1.1 常被封锁`。
+
+## L-114 追加型日志必须增量读取
+- 规则: 轮询扫描追加型（append-only）日志文件时，必须持久化每个文件的读取偏移与指纹（size+mtime），未变化的文件只做 stat 不读内容，增长的部分只读新增字节，严禁每轮全量读入解析。
+- 状态: active (草稿，待人工确认)
+- 事故现场: 0e59607 旧实现每 15 秒把所有近期 .jsonl 整文件读入并逐行 split+JSON 解析，86 MB 的 Codex rollout 日志每轮消耗 5.4 秒 CPU 和 180 MB 峰值内存。
+- 验收用例: 运行 SelfTest.runSessionScannerTests：断言（1）文件未变化时 bytesRead==0 且 parsedLines==0；（2）仅追加写入时 bytesRead 约等于新增字节数；（3）截断重写后全量重扫结果与冷扫描一致；可用 SessionScanDebug 的 bytesRead/skipped 字段机器验证。
+- 类别: 架构
