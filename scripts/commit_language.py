@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""STD-13：提交说明只用中文。
+
+Conventional Commits 类型前缀、git trailer、路径、反引号代码和标识符
+（含连字符、下划线、数字、全大写缩写）不算第二种语言。
+除此之外，标题和正文必须有中文，且不能出现连续的英文句子。
+
+用法:
+  python3 scripts/commit_language.py <base> <head>     # 检查 base..head 里新增的非 merge 提交
+  python3 scripts/commit_language.py --self-test
+  PR_TITLE=... python3 scripts/commit_language.py ...  # squash 用的 PR 标题一并检查
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+PREFIX_RE = re.compile(
+    r"^(?:feat|fix|perf|refactor|test|docs|chore|ci|build|revert|hotfix|bugfix)"
+    r"(?:\([^)\n]+\))?!?:\s*"
+)
+TRAILER_RE = re.compile(
+    r"^(?:Lesson|Co-authored-by|Signed-off-by|Change-Id|Fixes|Refs|Reviewed-by|Acked-by):"
+)
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+TOKEN_RE = re.compile(
+    r"`[^`]*`"
+    r"|https?://\S+"
+    r"|(?<![A-Za-z])[A-Z][A-Z0-9]{1,}\b"
+    r"|(?<![A-Za-z0-9])[A-Za-z0-9_./:+#\\-]*[0-9_\-./][A-Za-z0-9_./:+#\\-]*"
+)
+EN_RUN_RE = re.compile(r"(?:[A-Za-z]{2,})(?:\s+[A-Za-z]{2,}){2,}")
+
+
+def prose(message: str) -> str:
+    lines: list[str] = []
+    for i, raw in enumerate(message.splitlines()):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if TRAILER_RE.match(line):
+            continue
+        if i == 0:
+            line = PREFIX_RE.sub("", line, count=1)
+        lines.append(line)
+    text = "\n".join(lines)
+    return TOKEN_RE.sub(" ", text)
+
+
+def violation(message: str) -> str | None:
+    text = prose(message)
+    if EN_RUN_RE.search(text):
+        return "出现连续英文句子"
+    if text.strip() and not CJK_RE.search(text):
+        return "去掉前缀和标识符后没有中文"
+    if not CJK_RE.search(message):
+        return "整条提交说明没有中文"
+    return None
+
+
+def commits(base: str, head: str) -> list[tuple[str, str]]:
+    out = subprocess.run(
+        ["git", "log", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..{head}"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout
+    found: list[tuple[str, str]] = []
+    for chunk in out.split("\x1e"):
+        chunk = chunk.strip("\n")
+        if not chunk.strip():
+            continue
+        sha, _, body = chunk.partition("\x1f")
+        found.append((sha.strip(), body.strip("\n")))
+    return found
+
+
+def self_test() -> int:
+    ok = True
+
+    def expect(label: str, message: str, bad: bool) -> None:
+        nonlocal ok
+        got = violation(message)
+        if bad == (got is not None):
+            print(f"PASS [commit-lang:{label}]")
+        else:
+            print(f"FAIL [commit-lang:{label}] got={got!r}")
+            ok = False
+
+    expect("chinese-subject", "ci: G003 同时匹配文档与源码两种写法的 Windows 用户路径\n\nLesson: none", False)
+    expect("identifiers", "fix(dns-leak): CRLF 配置按行补 no-resolve，采样合并保留仅 EDNS 泄露\n\n- 补丁先去掉 CR\n\nLesson: L-113", False)
+    expect("english-subject", "fix: keep resolver geo paired with resolver ip", True)
+    expect("mixed-sentence", "fix: 修复 leak and keep the geo fields stable", True)
+    expect("empty-prefix", "chore: release", True)
+    return 0 if ok else 1
+
+
+def main(argv: list[str]) -> int:
+    if argv[1:] == ["--self-test"]:
+        return self_test()
+    if len(argv) != 3:
+        print("usage: commit_language.py <base> <head> | --self-test", file=sys.stderr)
+        return 2
+    failed = 0
+    for sha, message in commits(argv[1], argv[2]):
+        why = violation(message)
+        if why:
+            failed += 1
+            subject = message.splitlines()[0] if message else "(empty)"
+            print(f"FAIL {sha[:10]} {why}: {subject}")
+    title = os.environ.get("PR_TITLE", "").strip()
+    if title:
+        why = violation(title)
+        if why:
+            failed += 1
+            print(f"FAIL PR 标题 {why}: {title}")
+    if failed:
+        print(
+            f"\n{failed} 条不符合 STD-13：提交说明只用中文。"
+            "类型前缀 (fix:/docs:)、Lesson trailer、路径和标识符可以保留，"
+            "标题和正文不要写英文句子，也不要中英混写。"
+        )
+        return 1
+    print("PASS [commit-lang] 范围内的提交说明都是中文")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

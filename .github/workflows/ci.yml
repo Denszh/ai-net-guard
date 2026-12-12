@@ -35,6 +35,17 @@ jobs:
       - name: 静态守卫 (STD-01…08)
         run: python3 scripts/repo_guards.py
 
+      - name: 提交说明只用中文 (STD-13)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 scripts/commit_language.py --self-test
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 scripts/commit_language.py origin/main HEAD
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            python3 scripts/commit_language.py "${{ github.event.before }}" "${{ github.sha }}"
+          fi
+
       - name: 外部 PR 零信任守卫 (STD-11)
         if: github.event_name == 'pull_request'
         run: python3 scripts/external_pr_guard.py
