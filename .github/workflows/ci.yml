@@ -7,6 +7,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # edited：改标题后要重跑，否则英文标题仍带着上次的绿检查被 squash 进 main（STD-13）
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
 concurrency:

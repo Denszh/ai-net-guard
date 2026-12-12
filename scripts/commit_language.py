@@ -34,7 +34,8 @@ TOKEN_RE = re.compile(
     r"|(?<![A-Za-z])[A-Z][A-Z0-9]{1,}\b"
     r"|(?<![A-Za-z0-9])[A-Za-z0-9_./:+#\\-]*[0-9_\-./][A-Za-z0-9_./:+#\\-]*"
 )
-EN_RUN_RE = re.compile(r"(?:[A-Za-z]{2,})(?:\s+[A-Za-z]{2,}){2,}")
+# 只在同一行里数连续英文词，避免把换行分隔的标识符拼成句子。
+EN_RUN_RE = re.compile(r"(?:[A-Za-z]{2,})(?:[ \t]+[A-Za-z]{2,}){2,}")
 
 
 def prose(message: str) -> str:
@@ -94,6 +95,8 @@ def self_test() -> int:
     expect("identifiers", "fix(dns-leak): CRLF 配置按行补 no-resolve，采样合并保留仅 EDNS 泄露\n\n- 补丁先去掉 CR\n\nLesson: L-113", False)
     expect("english-subject", "fix: keep resolver geo paired with resolver ip", True)
     expect("mixed-sentence", "fix: 修复 leak and keep the geo fields stable", True)
+    expect("identifiers-across-lines", "ci: 调整调用\n\nShadowrocket\ndirect\nsystem\n", False)
+    expect("english-on-own-line", "docs: 补充说明\n\nsee also the readme\n", True)
     expect("empty-prefix", "chore: release", True)
     return 0 if ok else 1
 
