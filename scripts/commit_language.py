@@ -61,24 +61,26 @@ def prose(message: str) -> str:
 
 
 def has_english_sentence(text: str) -> bool:
+    """同一行三个英文词，或一段连续的非中文行里既有虚词又凑满三个词。
+
+    一行一个标识符（Shadowrocket / direct）以及并列的命令（git status / git diff）
+    没有虚词，不当成英文句子。折行的英文说明几乎总会带 the/and/see 这类虚词。
+    """
     if EN_RUN_RE.search(text):
         return True
     buf: list[str] = []
+
+    def sentence(words: list[str]) -> bool:
+        return len(words) >= 3 and any(w.lower() in FUNCTION_WORDS for w in words)
+
     for line in text.splitlines():
         if CJK_RE.search(line):
-            if len(buf) >= 3:
+            if sentence(buf):
                 return True
             buf.clear()
             continue
-        words = WORD_RE.findall(line)
-        if len(words) == 1 and words[0].lower() not in FUNCTION_WORDS:
-            continue
-        if not words:
-            continue
-        buf.extend(words)
-        if len(buf) >= 3:
-            return True
-    return len(buf) >= 3
+        buf.extend(WORD_RE.findall(line))
+    return sentence(buf)
 
 
 def violation(message: str) -> str | None:
@@ -126,6 +128,8 @@ def self_test() -> int:
     expect("identifiers-across-lines", "ci: 调整调用\n\nShadowrocket\ndirect\nsystem\n", False)
     expect("english-on-own-line", "docs: 补充说明\n\nsee also the readme\n", True)
     expect("wrapped-english", "docs: 补充说明\n\nsee also\nthe readme\n", True)
+    expect("one-word-wrap", "docs: 补充说明\n\nsee\nalso\nthe\nreadme\n", True)
+    expect("command-lines", "ci: 补充命令\n\ngit status\ngit diff\n", False)
     expect("empty-prefix", "chore: release", True)
     return 0 if ok else 1
 
