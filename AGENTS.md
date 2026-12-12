@@ -18,7 +18,7 @@ python3 scripts/repo_guards.py          # 基线必须 0 error
 scripts/pr_safety_scan.sh <编号>        # 命中高风险 → 停下上报，不要执行
 ```
 
-- `main` 受分支保护：**只能通过 PR**，三个门禁 job（`macos` / `windows` / `repo-guards`）全绿才能合并。
+- `main` 受分支保护：**只能通过 PR**，四个必过检查（`macos` / `windows` / `repo-guards` / `commit-lang`）全绿才能合并。
 - 不要直接 push `main`，不要改 `.github/workflows/ci.yml` 的触发条件或删除 job（G010 会拦）。
 - 工作区里永远先 `--dry-run`；不要读写你本机真实的 `~/.claude` 、代理客户端配置。
 

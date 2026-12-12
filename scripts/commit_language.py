@@ -34,8 +34,15 @@ TOKEN_RE = re.compile(
     r"|(?<![A-Za-z])[A-Z][A-Z0-9]{1,}\b"
     r"|(?<![A-Za-z0-9])[A-Za-z0-9_./:+#\\-]*[0-9_\-./][A-Za-z0-9_./:+#\\-]*"
 )
-# 只在同一行里数连续英文词，避免把换行分隔的标识符拼成句子。
+# 同一行里连续三个英文词算句子。换行隔开的单个标识符不算。
 EN_RUN_RE = re.compile(r"(?:[A-Za-z]{2,})(?:[ \t]+[A-Za-z]{2,}){2,}")
+WORD_RE = re.compile(r"[A-Za-z]{2,}")
+# 单独成行时仍算进英文句子的虚词；普通标识符（Shadowrocket、direct）不算。
+FUNCTION_WORDS = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "see", "also",
+    "are", "was", "were", "not", "but", "when", "then", "than", "via", "per",
+    "only", "same", "other", "keep", "after", "before", "about", "over", "under",
+}
 
 
 def prose(message: str) -> str:
@@ -53,9 +60,30 @@ def prose(message: str) -> str:
     return TOKEN_RE.sub(" ", text)
 
 
+def has_english_sentence(text: str) -> bool:
+    if EN_RUN_RE.search(text):
+        return True
+    buf: list[str] = []
+    for line in text.splitlines():
+        if CJK_RE.search(line):
+            if len(buf) >= 3:
+                return True
+            buf.clear()
+            continue
+        words = WORD_RE.findall(line)
+        if len(words) == 1 and words[0].lower() not in FUNCTION_WORDS:
+            continue
+        if not words:
+            continue
+        buf.extend(words)
+        if len(buf) >= 3:
+            return True
+    return len(buf) >= 3
+
+
 def violation(message: str) -> str | None:
     text = prose(message)
-    if EN_RUN_RE.search(text):
+    if has_english_sentence(text):
         return "出现连续英文句子"
     if text.strip() and not CJK_RE.search(text):
         return "去掉前缀和标识符后没有中文"
@@ -97,6 +125,7 @@ def self_test() -> int:
     expect("mixed-sentence", "fix: 修复 leak and keep the geo fields stable", True)
     expect("identifiers-across-lines", "ci: 调整调用\n\nShadowrocket\ndirect\nsystem\n", False)
     expect("english-on-own-line", "docs: 补充说明\n\nsee also the readme\n", True)
+    expect("wrapped-english", "docs: 补充说明\n\nsee also\nthe readme\n", True)
     expect("empty-prefix", "chore: release", True)
     return 0 if ok else 1
 
