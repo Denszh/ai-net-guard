@@ -22,6 +22,7 @@
 | 10 | 修复必须附带"旧代码上 FAIL"的测试，并标注错题 | 测试 + 流程 | `verify_fix_first_fail.sh` |
 | 11 | 零信任入口：外部 PR 不得触碰受保护路径；Agent 执行外部内容前先扫描 | 流程门禁 | `external_pr_guard.py` / `pr_safety_scan.sh` |
 | 12 | 错题本 → 三振晋升 → 垃圾回收 | 流程 | `nightly_review.py` |
+| 13 | 提交说明只用中文 | 静态检查 | `commit_language.py` |
 
 ## 1. 代码与架构
 
@@ -70,7 +71,7 @@
 ## 3. 流程
 
 ### STD-09 `main` 只能通过 PR 进入
-`main` 受分支保护：三个门禁 job 全绿、分支与 main 同步（strict）、无 force push、对话全部解决；直接 push 因没有通过的检查而被拒。管理员也不例外。
+`main` 受分支保护：`macos` / `windows` / `repo-guards` / `commit-lang` 全绿、分支与 main 同步（strict）、无 force push、对话全部解决；直接 push 因没有通过的检查而被拒。管理员也不例外。`commit-lang` 是提交说明语言检查，单独 workflow，避免改 PR 正文取消另外三项构建。
 > 已知边界：GitHub 个人仓库不允许"0 批准数"或"旁路名单"，因此无法在 API 层强制"必须经 PR 合并按钮"——一个已全绿的 PR 头提交技术上可以被 fast-forward 推到 main。这是所有者才有的权限，**Agent 不得使用**；发现 main 上出现非 merge commit 的直接推送，按违规处理并回退。紧急情况可临时关闭：
 `gh api -X PATCH repos/Denszh/ai-net-guard/branches/main/protection -f enforce_admins=false`，事后务必恢复（`scripts/setup_branch_protection.sh`）。
 
@@ -87,5 +88,6 @@
 
 ## 4. 提交与 PR
 - 标题用 Conventional Commits：`feat` / `fix` / `perf` / `refactor` / `test` / `docs` / `chore(release)` / `ci`。
+- **STD-13**：标题和正文只用中文。类型前缀、`Lesson:` 等 trailer、路径、反引号代码、标识符（`no-resolve`、`CRLF`、`G003`）可以保留；不要写英文句子，也不要中英句子混写。PR 标题同样适用（squash 后它会变成 main 上的提交）。历史提交不回溯。
 - 一次 PR 一个意图；发版提交只改版本号文件。
 - PR 模板（`.github/pull_request_template.md`）的清单必须逐项确认。
