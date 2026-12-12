@@ -41,7 +41,8 @@ WORD_RE = re.compile(r"[A-Za-z]{2,}")
 FUNCTION_WORDS = {
     "the", "and", "for", "with", "from", "into", "that", "this", "see", "also",
     "are", "was", "were", "not", "but", "when", "then", "than", "via", "per",
-    "only", "same", "other", "keep", "after", "before", "about", "over", "under",
+    "to", "of", "in", "on", "is", "at", "by", "as", "if", "or", "be", "it", "an",
+    "we", "you",
 }
 
 
@@ -130,6 +131,8 @@ def self_test() -> int:
     expect("wrapped-english", "docs: 补充说明\n\nsee also\nthe readme\n", True)
     expect("one-word-wrap", "docs: 补充说明\n\nsee\nalso\nthe\nreadme\n", True)
     expect("command-lines", "ci: 补充命令\n\ngit status\ngit diff\n", False)
+    expect("function-wrap", "docs: 补充说明\n\nto\nof\nthe\n", True)
+    expect("ident-only", "ci: 调整标记\n\ndirect\nonly\nsystem\n", False)
     expect("empty-prefix", "chore: release", True)
     return 0 if ok else 1
 
