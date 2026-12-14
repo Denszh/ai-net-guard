@@ -158,7 +158,9 @@ final class GuardProxyServer: @unchecked Sendable {
     private let probeHandler: ProbeHandler
     private var blockHandler: BlockHandler?
     private let acceptQueue = DispatchQueue(label: "ai.netguard.guardproxy.accept", qos: .userInitiated)
-    private let workerQueue = DispatchQueue(label: "ai.netguard.guardproxy.worker", qos: .userInitiated, attributes: .concurrent)
+    // Long-lived blocking sockets must not occupy the shared dispatch worker pool.
+    // Bound both accepted connections and their dedicated relay threads.
+    private let clientSlots = DispatchSemaphore(value: 128)
 
     init(
         probeHandler: ProbeHandler? = nil,
@@ -491,8 +493,14 @@ final class GuardProxyServer: @unchecked Sendable {
                 return
             }
             let client = CloseableFD(cfd)
-            workerQueue.async { [weak self] in
-                self?.handleClient(client)
+            guard clientSlots.wait(timeout: .now()) == .success else {
+                client.closeIfOpen()
+                continue
+            }
+            let slots = clientSlots
+            Thread.detachNewThread { [weak self] in
+                defer { slots.signal() }
+                autoreleasepool { self?.handleClient(client) }
             }
         }
     }
@@ -938,17 +946,14 @@ final class GuardProxyServer: @unchecked Sendable {
             }
         }
 
+        // Use the handler for one direction; only the reverse path needs a second thread.
         let group = DispatchGroup()
         group.enter()
-        workerQueue.async {
-            Self.pump(from: client, to: upstream)
-            group.leave()
-        }
-        group.enter()
-        workerQueue.async {
+        Thread.detachNewThread {
+            defer { group.leave() }
             Self.pump(from: upstream, to: client)
-            group.leave()
         }
+        Self.pump(from: client, to: upstream)
         group.wait()
     }
 
