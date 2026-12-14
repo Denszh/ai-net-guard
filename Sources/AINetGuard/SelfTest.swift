@@ -1317,7 +1317,7 @@ enum SelfTest {
                 }
                 if cfd < 0 { break }
                 let client = CloseableFD(cfd)
-                q.async {
+                Thread.detachNewThread {
                     defer { client.closeIfOpen() }
                     var hdrBuf = [UInt8](repeating: 0, count: 2048)
                     let n = hdrBuf.withUnsafeMutableBytes { p -> Int in
@@ -1628,6 +1628,38 @@ enum SelfTest {
             sk2.fd.closeIfOpen()
         }
 
+        // Keep tunnels open while checking that later clients can still relay data.
+        // The mock upstream must not consume the dispatch workers under test.
+        func checkConcurrentRelay() -> Bool {
+            state.setProbeIP("203.0.113.42")
+            server.invalidateCache(reason: "concurrent relay test")
+            var clients: [CloseableFD] = []
+            defer { clients.forEach { $0.closeIfOpen() } }
+            for _ in 0..<40 {
+                guard let conn = connectGate(target: "claude.ai:443"), conn.status == 200 else { return false }
+                clients.append(conn.fd)
+                let fd = conn.fd.rawFD
+                var byte: UInt8 = 0x41
+                guard Darwin.send(fd, &byte, 1, 0) == 1 else { return false }
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                byte = 0
+                guard Darwin.poll(&pfd, 1, 2500) > 0,
+                      Darwin.recv(fd, &byte, 1, 0) == 1, byte == 0x41 else { return false }
+            }
+            let before = state.snapshot().connects
+            state.setProbeIP("203.0.113.99")
+            server.invalidateCache(reason: "drift under load")
+            guard let blocked = connectGate(target: "claude.ai:443") else { return false }
+            defer { blocked.fd.closeIfOpen() }
+            guard blocked.status == 503, state.snapshot().connects == before else { return false }
+            return clients.allSatisfy { client in
+                var pfd = pollfd(fd: client.rawFD, events: Int16(POLLIN), revents: 0)
+                var byte: UInt8 = 0
+                return Darwin.poll(&pfd, 1, 1500) > 0 && Darwin.recv(client.rawFD, &byte, 1, 0) == 0
+            }
+        }
+        let concurrentRelayOk = checkConcurrentRelay()
+
         server.updateConfig(GuardProxyConfig(
             listenPort: gatePort,
             upstreamHost: "127.0.0.1",
@@ -1649,11 +1681,12 @@ enum SelfTest {
             && strictNoCacheOk
             && socksAllowEchoOk
             && socksDriftBlockedOk
+            && concurrentRelayOk
             && loopFlagOk
             && firedBlocks >= 1
             && st.blockedCount >= 1
             && st.killedTunnelsCount >= 1
-        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk) crownNoWrongApp=\(crownNoWrongApp) strictNoCache=\(strictNoCacheOk) socks5=\(socksAllowEchoOk && socksDriftBlockedOk) loopFlag=\(loopFlagOk)")
+        print("\(ok ? "PASS" : "FAIL") [guard-proxy]: drill=\(drill.passed) echo+cache=\(allowAndEchoOk && probesBeforeDrift == 1) drift0Byte=\(driftBlockedOk && connectsAfterDrift == connectsBeforeDrift) severed=\(activeSeveredOk) bypass=\(nonProtectedOk) pureTunAudit=\(pureTunAuditOk) crownNoWrongApp=\(crownNoWrongApp) strictNoCache=\(strictNoCacheOk) socks5=\(socksAllowEchoOk && socksDriftBlockedOk) concurrentRelay=\(concurrentRelayOk) loopFlag=\(loopFlagOk)")
         return ok
     }
 
