@@ -160,7 +160,9 @@ final class GuardProxyServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "ai.netguard.guardproxy.accept", qos: .userInitiated)
     // Long-lived blocking sockets must not occupy the shared dispatch worker pool.
     // Bound both accepted connections and their dedicated relay threads.
-    private let clientSlots = DispatchSemaphore(value: 128)
+    // 每次 start 换一把新的信号量：stop 后仍在收尾的旧连接只归还旧名额，不能占住下一次启动。
+    private let clientSlotsLock = NSLock()
+    private var clientSlots = DispatchSemaphore(value: 128)
 
     init(
         probeHandler: ProbeHandler? = nil,
@@ -226,6 +228,9 @@ final class GuardProxyServer: @unchecked Sendable {
             throw NSError(domain: "GuardProxy", code: 1, userInfo: [NSLocalizedDescriptionKey: "无效闸门端口: \(port)"])
         }
         stop()
+        clientSlotsLock.lock()
+        clientSlots = DispatchSemaphore(value: 128)
+        clientSlotsLock.unlock()
 
         let rawFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard rawFD >= 0 else {
@@ -493,11 +498,13 @@ final class GuardProxyServer: @unchecked Sendable {
                 return
             }
             let client = CloseableFD(cfd)
-            guard clientSlots.wait(timeout: .now()) == .success else {
+            clientSlotsLock.lock()
+            let slots = clientSlots
+            clientSlotsLock.unlock()
+            guard slots.wait(timeout: .now()) == .success else {
                 client.closeIfOpen()
                 continue
             }
-            let slots = clientSlots
             Thread.detachNewThread { [weak self] in
                 defer { slots.signal() }
                 autoreleasepool { self?.handleClient(client) }
