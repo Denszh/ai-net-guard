@@ -447,6 +447,9 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.19": {
+		{Category: "改进", Text: "可以给现有规则补上 no-resolve，减少 DNS 泄露。", Version: "1.3.19"},
+	},
 	"1.3.18": {
 		{Category: "改进", Text: "优化进程与代理监听端口采集缓存，无监控应用运行时跳过连接表扫描，显著降低后台轮询 CPU 占用。", Version: "1.3.18"},
 		{Category: "改进", Text: "最小化到系统托盘或窗口隐藏时自动暂停前端事件流与离屏重绘，仅渲染当前激活标签页。", Version: "1.3.18"},

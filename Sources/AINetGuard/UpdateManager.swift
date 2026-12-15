@@ -669,6 +669,10 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.19": [
+            (.fix, "连接多时，新连接不再卡住。"),
+            (.improvement, "可以给现有规则补上 no-resolve，减少 DNS 泄露。")
+        ],
         "1.3.18": [
             (.improvement, "大幅降低后台驻留 CPU 与能耗占用：将系统代理、网卡、进程与连接采集全面升级为 macOS 原生内核 API，替代高频外部命令行轮询。"),
             (.improvement, "面板与大看板隐藏时自动暂停后台动画与冗余重绘，状态栏地球图标改由轻量原生定时切换，空闲 CPU 占用降至约 1% 以内。"),
