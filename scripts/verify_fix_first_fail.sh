@@ -64,10 +64,22 @@ esac
 MERGE_BASE="$(git merge-base "$BASE_REF" "$HEAD_REF")"
 CHANGED="$(git diff --name-only "$MERGE_BASE" "$HEAD_REF")"
 
+if [ "${LESSON_CHECK:-on}" = "on" ] && ! git log --format='%(trailers:key=Lesson,valueonly)' "$MERGE_BASE..$HEAD_REF" | grep -qE '^(L-[0-9]{3}|new|none)$'; then
+  fail "修复 commit 缺少错题标注。每条 fix commit 必须带 trailer:
+      Lesson: L-101   (已有错题，见 LESSONS.md)
+      Lesson: new     (新错题，合并后由夜间复盘归档)
+      Lesson: none    (纯重构/文案，确实不属于行为教训)"
+fi
+
 if [ "$MODE" = "swift" ]; then
+  PRODUCT_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^(Sources/|Package\.swift$|build-app\.sh$)' | grep -v 'SelfTest\.swift' || true)"
   TEST_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^Sources/.*/SelfTest\.swift$' || true)"
 else
+  PRODUCT_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^windows/' | grep -vE '_test\.go$|/selftest\.go$' || true)"
   TEST_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^windows/.*(_test\.go|/selftest\.go)$' || true)"
+fi
+if [ -z "$PRODUCT_FILES" ]; then
+  skip "这次修复没有改 $MODE 的产品代码，这一侧不做反假绿"
 fi
 if [ -z "$TEST_FILES" ]; then
   fail "修复类 PR 没有改动任何测试文件。
@@ -75,13 +87,6 @@ if [ -z "$TEST_FILES" ]; then
     → 确实无法测试时，由维护者贴 label '$SKIP_LABEL' 并在 PR 里写明原因。"
 fi
 say "PR 改动的测试文件:"; printf '  %s\n' $TEST_FILES
-
-if [ "${LESSON_CHECK:-on}" = "on" ] && ! git log --format='%(trailers:key=Lesson,valueonly)' "$MERGE_BASE..$HEAD_REF" | grep -qE '^(L-[0-9]{3}|new|none)$'; then
-  fail "修复 commit 缺少错题标注。每条 fix commit 必须带 trailer:
-      Lesson: L-101   (已有错题，见 LESSONS.md)
-      Lesson: new     (新错题，合并后由夜间复盘归档)
-      Lesson: none    (纯重构/文案，确实不属于行为教训)"
-fi
 
 # ---------------------------------------------------------------- 3. 旧代码 + 新测试 必须 FAIL
 WORK="$(mktemp -d /tmp/ainetguard-base.XXXXXX)"
