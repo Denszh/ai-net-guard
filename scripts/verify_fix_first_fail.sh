@@ -64,7 +64,9 @@ esac
 MERGE_BASE="$(git merge-base "$BASE_REF" "$HEAD_REF")"
 CHANGED="$(git diff --name-only "$MERGE_BASE" "$HEAD_REF")"
 
-if [ "${LESSON_CHECK:-on}" = "on" ] && ! git log --format='%(trailers:key=Lesson,valueonly)' "$MERGE_BASE..$HEAD_REF" | grep -qE '^(L-[0-9]{3}|new|none)$'; then
+# 先收齐再匹配。pipefail 下 git log | grep -q 会因为 grep 提前退出变成 SIGPIPE，把本来有的 Lesson 判成缺失。
+LESSON_TRAILERS="$(git log --format='%(trailers:key=Lesson,valueonly)' "$MERGE_BASE..$HEAD_REF" | tr -d '\r')"
+if [ "${LESSON_CHECK:-on}" = "on" ] && ! printf '%s\n' "$LESSON_TRAILERS" | grep -E '^(L-[0-9]{3}|new|none)$' >/dev/null; then
   fail "修复 commit 缺少错题标注。每条 fix commit 必须带 trailer:
       Lesson: L-101   (已有错题，见 LESSONS.md)
       Lesson: new     (新错题，合并后由夜间复盘归档)
