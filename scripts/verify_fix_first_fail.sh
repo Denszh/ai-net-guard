@@ -65,9 +65,14 @@ MERGE_BASE="$(git merge-base "$BASE_REF" "$HEAD_REF")"
 CHANGED="$(git diff --name-only "$MERGE_BASE" "$HEAD_REF")"
 
 if [ "$MODE" = "swift" ]; then
+  PRODUCT_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^Sources/.*\.swift$' | grep -v 'SelfTest\.swift' || true)"
   TEST_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^Sources/.*/SelfTest\.swift$' || true)"
 else
+  PRODUCT_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^windows/.*\.go$' | grep -vE '_test\.go$|/selftest\.go$' || true)"
   TEST_FILES="$(printf '%s\n' "$CHANGED" | grep -E '^windows/.*(_test\.go|/selftest\.go)$' || true)"
+fi
+if [ -z "$PRODUCT_FILES" ]; then
+  skip "这次修复没有改 $MODE 的产品代码，这一侧不做反假绿"
 fi
 if [ -z "$TEST_FILES" ]; then
   fail "修复类 PR 没有改动任何测试文件。

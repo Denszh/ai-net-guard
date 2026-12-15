@@ -51,7 +51,7 @@
 ## 2. 测试与修复
 
 ### STD-10 反"假绿"验收
-1. 修复类 PR（标题 `fix*` / `revert*` 或 label `fix`）**必须改动测试文件**：macOS 为 `Sources/AINetGuard/SelfTest.swift`，Windows 为 `windows/**/*_test.go`。
+1. 修复类 PR（标题 `fix*` / `revert*` 或 label `fix`）**必须改动测试文件**：macOS 为 `Sources/AINetGuard/SelfTest.swift`，Windows 为 `windows/**/*_test.go`。只改了一端的产品代码时，另一端跳过反假绿；改了哪一端，哪一端就必须有能在旧代码上 FAIL 的测试。
 2. 测试必须能在**旧代码**上编译并明确 FAIL。CI 会把你的测试文件覆盖到 `main` 上跑一遍：
    - 旧代码也 PASS → 假绿，阻断；
    - 旧代码编译失败 → 证据不足，阻断（bug 在旧代码里，就能用旧 API 写出复现断言）。
