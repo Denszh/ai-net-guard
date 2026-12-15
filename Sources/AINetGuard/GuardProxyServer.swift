@@ -158,7 +158,11 @@ final class GuardProxyServer: @unchecked Sendable {
     private let probeHandler: ProbeHandler
     private var blockHandler: BlockHandler?
     private let acceptQueue = DispatchQueue(label: "ai.netguard.guardproxy.accept", qos: .userInitiated)
-    private let workerQueue = DispatchQueue(label: "ai.netguard.guardproxy.worker", qos: .userInitiated, attributes: .concurrent)
+    // Long-lived blocking sockets must not occupy the shared dispatch worker pool.
+    // Bound both accepted connections and their dedicated relay threads.
+    // 每次 start 换一把新的信号量：stop 后仍在收尾的旧连接只归还旧名额，不能占住下一次启动。
+    private let clientSlotsLock = NSLock()
+    private var clientSlots = DispatchSemaphore(value: 128)
 
     init(
         probeHandler: ProbeHandler? = nil,
@@ -224,6 +228,9 @@ final class GuardProxyServer: @unchecked Sendable {
             throw NSError(domain: "GuardProxy", code: 1, userInfo: [NSLocalizedDescriptionKey: "无效闸门端口: \(port)"])
         }
         stop()
+        clientSlotsLock.lock()
+        clientSlots = DispatchSemaphore(value: 128)
+        clientSlotsLock.unlock()
 
         let rawFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard rawFD >= 0 else {
@@ -491,8 +498,16 @@ final class GuardProxyServer: @unchecked Sendable {
                 return
             }
             let client = CloseableFD(cfd)
-            workerQueue.async { [weak self] in
-                self?.handleClient(client)
+            clientSlotsLock.lock()
+            let slots = clientSlots
+            clientSlotsLock.unlock()
+            guard slots.wait(timeout: .now()) == .success else {
+                client.closeIfOpen()
+                continue
+            }
+            Thread.detachNewThread { [weak self] in
+                defer { slots.signal() }
+                autoreleasepool { self?.handleClient(client) }
             }
         }
     }
@@ -938,17 +953,14 @@ final class GuardProxyServer: @unchecked Sendable {
             }
         }
 
+        // Use the handler for one direction; only the reverse path needs a second thread.
         let group = DispatchGroup()
         group.enter()
-        workerQueue.async {
-            Self.pump(from: client, to: upstream)
-            group.leave()
-        }
-        group.enter()
-        workerQueue.async {
+        Thread.detachNewThread {
+            defer { group.leave() }
             Self.pump(from: upstream, to: client)
-            group.leave()
         }
+        Self.pump(from: client, to: upstream)
         group.wait()
     }
 

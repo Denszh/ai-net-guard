@@ -174,6 +174,7 @@ def main() -> int:
     if not on_day_branch:
         git("checkout", "-q", "-b", br)
     git("add", "LESSONS.md")
+    # STD-13：这条提交说明保持中文，不要改成英文句子。
     git("commit", "-q", "-m", f"docs(lessons): 夜间 LLM 归纳 {today}（{MODEL}）\n\nLesson: new")
     git("push", "-q", "-u", "origin", br)
     existing = gh("pr", "list", "--head", br, "--state", "open", "--json", "number", "--jq", ".[].number").strip()

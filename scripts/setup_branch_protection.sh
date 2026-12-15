@@ -36,7 +36,7 @@ fi
 # 绕过"对话须解决"。这是所有者权限才能做的事；Agent 不得使用这种方式，发现即按 STD-09 违规处理。
 BODY=$(cat <<JSON
 {
-  "required_status_checks": { "strict": true, "contexts": ["macos", "windows", "repo-guards"] },
+  "required_status_checks": { "strict": true, "contexts": ["macos", "windows", "repo-guards", "commit-lang"] },
   "enforce_admins": true,
   "required_pull_request_reviews": null,
   "restrictions": null,
