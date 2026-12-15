@@ -128,3 +128,11 @@
 - 事故现场: 0e59607 旧实现每 15 秒把所有近期 .jsonl 整文件读入并逐行 split+JSON 解析，86 MB 的 Codex rollout 日志每轮消耗 5.4 秒 CPU 和 180 MB 峰值内存。
 - 验收用例: 运行 SelfTest.runSessionScannerTests：断言（1）文件未变化时 bytesRead==0 且 parsedLines==0；（2）仅追加写入时 bytesRead 约等于新增字节数；（3）截断重写后全量重扫结果与冷扫描一致；可用 SessionScanDebug 的 bytesRead/skipped 字段机器验证。
 - 类别: 架构
+
+## L-115 macOS 发布包漏做 Apple 公证
+- 规则: 发布 macOS 包必须走 notarytool 公证并 staple 后再上传，打包脚本默认公证（`--package` 时自动提交，无 Developer ID 身份才跳过；只有显式 `--no-notarize` 才不做）。发布前用 `spctl -a -vvv -t exec` 复验已上传的包，必须显示 `source=Notarized Developer ID`。
+- 状态: active
+- Seen 1× (2026-12-15)
+- 事故现场: v1.3.15 ~ v1.3.18 打包时都没带 `--notarize`，而脚本默认不公证，结果这四个版本下载后被 Gatekeeper 拒绝（`rejected / Unnotarized Developer ID`）；v1.3.11 ~ v1.3.14 的 `notarytool history` 里都有 Accepted 记录。
+- 验收用例: `build-app.sh` 默认 `DO_NOTARIZE=1`，新增 `--no-notarize` 显式关闭；从 Release 下载 zip 解压后 `spctl` 输出 `accepted` / `source=Notarized Developer ID`。
+- 类别: 发布
