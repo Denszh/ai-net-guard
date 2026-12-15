@@ -12,7 +12,8 @@ ARCH="$(uname -m)"
 DO_INSTALL=0
 DO_PACKAGE=0
 PACKAGE_ALL=0
-DO_NOTARIZE=0
+DO_NOTARIZE=1
+DO_NOTARIZE_EXPLICIT=0
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-AINetGuard-Notary}"
 
@@ -30,6 +31,11 @@ while [ $# -gt 0 ]; do
       ;;
     --notarize)
       DO_NOTARIZE=1
+      DO_NOTARIZE_EXPLICIT=1
+      ;;
+    --no-notarize)
+      DO_NOTARIZE=0
+      DO_NOTARIZE_EXPLICIT=1
       ;;
     --arch)
       shift
@@ -41,7 +47,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: ./build-app.sh [--arch arm64|x86_64] [--install] [--package] [--package-all] [--notarize]" >&2
+      echo "Usage: ./build-app.sh [--arch arm64|x86_64] [--install] [--package] [--package-all] [--notarize] [--no-notarize]" >&2
       exit 1
       ;;
   esac
@@ -271,16 +277,20 @@ PLIST
     ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
     if [ "$DO_NOTARIZE" -eq 1 ]; then
       if [ -z "$CODESIGN_IDENTITY" ]; then
-        echo "Error: --notarize requires a Developer ID Application signing identity." >&2
-        exit 1
+        if [ "$DO_NOTARIZE_EXPLICIT" -eq 1 ]; then
+          echo "Error: --notarize requires a Developer ID Application signing identity." >&2
+          exit 1
+        fi
+        echo "No Developer ID identity available, skipping notarization."
+      else
+        echo "Submitting $ZIP_PATH for Apple notarization (profile: $NOTARY_PROFILE)..."
+        xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+        echo "Stapling notarization ticket to $STAGE_APP..."
+        xcrun stapler staple "$STAGE_APP"
+        rm -f "$ZIP_PATH"
+        ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
+        spctl --assess --type execute --verbose=2 "$STAGE_APP" || true
       fi
-      echo "Submitting $ZIP_PATH for Apple notarization (profile: $NOTARY_PROFILE)..."
-      xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
-      echo "Stapling notarization ticket to $STAGE_APP..."
-      xcrun stapler staple "$STAGE_APP"
-      rm -f "$ZIP_PATH"
-      ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_PATH"
-      spctl --assess --type execute --verbose=2 "$STAGE_APP" || true
     fi
     echo "Packaged zip at: $ZIP_PATH"
   fi
