@@ -124,7 +124,7 @@
 
 ## L-114 追加型日志必须增量读取
 - 规则: 轮询扫描追加型（append-only）日志文件时，必须持久化每个文件的读取偏移与指纹（size+mtime），未变化的文件只做 stat 不读内容，增长的部分只读新增字节，严禁每轮全量读入解析。
-- 状态: active (草稿，待人工确认)
+- 状态: active
 - 事故现场: 0e59607 旧实现每 15 秒把所有近期 .jsonl 整文件读入并逐行 split+JSON 解析，86 MB 的 Codex rollout 日志每轮消耗 5.4 秒 CPU 和 180 MB 峰值内存。
 - 验收用例: 运行 SelfTest.runSessionScannerTests：断言（1）文件未变化时 bytesRead==0 且 parsedLines==0；（2）仅追加写入时 bytesRead 约等于新增字节数；（3）截断重写后全量重扫结果与冷扫描一致；可用 SessionScanDebug 的 bytesRead/skipped 字段机器验证。
 - 类别: 架构
