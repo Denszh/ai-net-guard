@@ -136,3 +136,24 @@
 - 事故现场: v1.3.15 ~ v1.3.18 打包时都没带 `--notarize`，而脚本默认不公证，结果这四个版本下载后被 Gatekeeper 拒绝（`rejected / Unnotarized Developer ID`）；v1.3.11 ~ v1.3.14 的 `notarytool history` 里都有 Accepted 记录。
 - 验收用例: `build-app.sh` 默认 `DO_NOTARIZE=1`，新增 `--no-notarize` 显式关闭；从 Release 下载 zip 解压后 `spctl` 输出 `accepted` / `source=Notarized Developer ID`。
 - 类别: 发布
+
+## L-116 长阻塞连接勿占共享GCD池
+- 规则: 任何会长时间阻塞的 socket 读写（代理 relay、隧道 pump）必须用 Thread.detachNewThread 并以信号量限流，禁止 async 到共享的 concurrent DispatchQueue 上。
+- 状态: active (草稿，待人工确认)
+- 事故现场: f44412c 长连接的 pump 任务占满共享 workerQueue，导致新接入的客户端请求排队超时，闸门在负载下假死。
+- 验收用例: 运行 guard-proxy 自测，输出中 concurrentRelay=true 且整体 PASS；静态检查 Sources/AINetGuard/GuardProxyServer.swift 中不存在对 handleClient/pump 的共享 concurrent 队列 async 调用。
+- 类别: 架构
+
+## L-117 重启需换新限流名额
+- 规则: 服务 stop/start 重启时必须重新创建限流信号量（或等效名额），确保上一轮残留连接归还名额时不会占用新一轮启动的配额。
+- 状态: active (草稿，待人工确认)
+- 事故现场: f44412c 若复用同一信号量，stop 后仍在收尾的旧连接会与新启动的连接争抢同一批名额，可能让重启后的服务立即拒绝接入。
+- 验收用例: 待写
+- 类别: 架构
+
+## L-118 测试桩也不得占GCD工作线程
+- 规则: 自测中的 mock 上游/回显服务器也必须用独立线程处理连接，避免测试桩自身耗尽 dispatch 工作线程，污染被测的并发行为。
+- 状态: active (草稿，待人工确认)
+- 事故现场: f44412c SelfTest.swift 中 mock 上游原本通过共享队列 q.async 处理连接，会与被测服务争抢同一 GCD 池，使并发中继测试结果失真。
+- 验收用例: 静态检查 SelfTest.swift 中处理阻塞 socket 的连接循环均使用 Thread.detachNewThread，不存在 q.async 包裹 recv/send 循环。
+- 类别: 测试
