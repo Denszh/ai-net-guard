@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.3.19"
+  !define VERSION "1.3.20"
 !endif
 
 Name "AI NetGuard"

@@ -12,7 +12,7 @@ func TestTranslateWith(t *testing.T) {
 	if got := TranslateWith("暂停:15m", true); got != "Paused: 15m" {
 		t.Fatalf("模板数字翻译失败: %q", got)
 	}
-	if got := TranslateWith("AI NetGuard v1.3.19 已启动\n", true); got != "AI NetGuard v1.3.19 started\n" {
+	if got := TranslateWith("AI NetGuard v1.3.20 已启动\n", true); got != "AI NetGuard v1.3.20 started\n" {
 		t.Fatalf("含换行模板翻译失败: %q", got)
 	}
 	if got := TranslateWith("不存在的字符串 XYZ", true); got != "不存在的字符串 XYZ" {

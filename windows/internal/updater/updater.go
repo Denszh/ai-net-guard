@@ -447,6 +447,9 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.20": {
+		{Category: "新功能", Text: "界面跟随系统语言切换英文。", Version: "1.3.20"},
+	},
 	"1.3.19": {
 		{Category: "改进", Text: "可以给现有规则补上 no-resolve，减少 DNS 泄露。", Version: "1.3.19"},
 	},
