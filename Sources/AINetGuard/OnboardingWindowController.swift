@@ -36,11 +36,15 @@ final class OnboardingWindowController {
         syncAppearance(engine.settings.themeMode, on: win)
 
         if !isNew {
+            let onClose: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.close()
+            }
             host?.rootView = AnyView(
-                OnboardingWizardView(onClose: { [weak self] in
-                    self?.close()
-                })
-                .environmentObject(engine)
+                LocalizedRoot {
+                    OnboardingWizardView(onClose: onClose)
+                        .environmentObject(engine)
+                }
             )
         }
 
@@ -56,12 +60,16 @@ final class OnboardingWindowController {
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
+        let onClose: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.close()
+        }
         let host = NSHostingController(
             rootView: AnyView(
-                OnboardingWizardView(onClose: { [weak self] in
-                    self?.close()
-                })
-                .environmentObject(engine)
+                LocalizedRoot {
+                    OnboardingWizardView(onClose: onClose)
+                        .environmentObject(engine)
+                }
             )
         )
         host.sizingOptions = []

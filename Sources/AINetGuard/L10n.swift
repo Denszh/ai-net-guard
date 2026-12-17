@@ -16,11 +16,28 @@ enum L10n {
         (UserDefaults.standard.string(forKey: overrideKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 把用户设置归一化为 `en` / `zh-Hans` / 空字符串（跟随系统）。
+    static func normalizedOverride(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value == "en" { return "en" }
+        if value == "zh" || value == "zh-hans" || value == "zh-cn" { return "zh-Hans" }
+        return ""
+    }
+
+    /// 计算最终界面语言；`override` 为空时跟随系统首选语言。
+    static func effectiveLanguage(override: String?, preferredLanguages: [String]) -> String {
+        let normalized = normalizedOverride(override ?? languageOverride)
+        if normalized == "en" { return "en" }
+        if normalized == "zh-Hans" { return "zh-Hans" }
+        return isEnglish(preferredLanguages: preferredLanguages) ? "en" : "zh-Hans"
+    }
+
+    static var currentLanguage: String {
+        effectiveLanguage(override: languageOverride, preferredLanguages: Locale.preferredLanguages)
+    }
+
     static var isEnglish: Bool {
-        let override = languageOverride.lowercased()
-        if override == "en" { return true }
-        if override == "zh" || override == "zh-hans" || override == "zh-cn" { return false }
-        return isEnglish(preferredLanguages: Locale.preferredLanguages)
+        currentLanguage == "en"
     }
 
     /// 把界面里的中文字符串翻译成当前界面语言；非英文界面或找不到译文时原样返回。

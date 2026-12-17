@@ -1949,7 +1949,12 @@ enum SelfTest {
         check(L10n.isEnglish(preferredLanguages: ["en"]), "en 识别为英文")
         check(!L10n.isEnglish(preferredLanguages: ["zh-Hans-CN", "en-US"]), "中文首选语言不切英文")
         check(!L10n.isEnglish(preferredLanguages: []), "空语言列表默认中文")
+        check(L10n.effectiveLanguage(override: "en", preferredLanguages: ["zh-Hans-CN"]) == "en", "手动切换英文优先于系统语言")
+        check(L10n.effectiveLanguage(override: "zh-Hans", preferredLanguages: ["en-US"]) == "zh-Hans", "手动切换中文优先于系统语言")
+        check(L10n.effectiveLanguage(override: "", preferredLanguages: ["en-US"]) == "en", "跟随系统英文")
+        check(L10n.effectiveLanguage(override: "", preferredLanguages: ["zh-Hans-CN"]) == "zh-Hans", "跟随系统中文")
         check(L10n.translate("安全闸门") == "Security Gate", "精确匹配")
+        check(L10n.translate("界面语言") == "Interface language", "语言设置文案翻译")
         check(L10n.translate("应用监控 (3)") == "App Monitoring (3)", "模板占位符回填")
         check(L10n.translate("不存在的字符串 XYZ") == "不存在的字符串 XYZ", "未知字符串原样返回")
         let cjk = try! NSRegularExpression(pattern: "[\\u4e00-\\u9fff]")
@@ -1969,6 +1974,7 @@ enum SelfTest {
            let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: String] {
             check(dict["安全闸门"] == "Security Gate", "英文 Localizable.strings 可读取")
             check(dict["应用监控 (%lld)"] == "App Monitoring (%lld)", "英文格式化文案存在")
+            check(dict["界面语言"] == "Interface language", "语言切换文案存在")
         } else if Bundle.main.bundleURL.pathExtension == "app" {
             check(false, "应用包内应包含 en.lproj/Localizable.strings")
         }

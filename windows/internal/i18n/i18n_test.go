@@ -49,3 +49,25 @@ func countPlaceholders(s string) int {
 	}
 	return n
 }
+
+func TestLanguageOverride(t *testing.T) {
+	t.Cleanup(func() { SetOverride("") })
+	if got := NormalizeChoice("zh-cn"); got != "zh-Hans" {
+		t.Fatalf("归一化中文失败: %q", got)
+	}
+	if got := NormalizeChoice("fr"); got != "" {
+		t.Fatalf("未知语言应回退跟随系统: %q", got)
+	}
+	SetOverride("en")
+	if !IsEnglish() || Translate("断网保护:开") != "Kill Switch: On" {
+		t.Fatalf("手动切英文失败")
+	}
+	SetOverride("zh-Hans")
+	if IsEnglish() || Translate("断网保护:开") != "断网保护:开" {
+		t.Fatalf("手动切中文失败")
+	}
+	SetOverride("")
+	if Override() != "" {
+		t.Fatalf("清空覆盖失败")
+	}
+}

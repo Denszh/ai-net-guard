@@ -1120,6 +1120,9 @@ extension L10n {
         "（共 {0} 个解析器：{1}）": "({0} resolvers in total: {1})",
         "🇸🇬 新加坡 SG": "🇸🇬 Singapore SG",
         "📡 WebRTC / UDP 泄漏告警": "📡 WebRTC / UDP leak alert",
+        "界面语言": "Interface language",
+        "跟随系统": "Follow System",
+        "简体中文": "Simplified Chinese",
     ]
     static let enTable: [String: String] = {
         var merged: [String: String] = [:]

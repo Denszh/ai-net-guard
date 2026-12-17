@@ -198,6 +198,25 @@ struct SettingsWindowView: View {
     }
 }
 
+private struct LanguageSettingsCard: View {
+    @AppStorage(L10n.overrideKey) private var uiLanguage = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(L10n.t("界面语言"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Picker("", selection: $uiLanguage) {
+                Text(L10n.t("跟随系统")).tag("")
+                Text(L10n.t("简体中文")).tag("zh-Hans")
+                Text("English").tag("en")
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
 struct SettingsSectionsContent: View {
     @EnvironmentObject var engine: MonitorEngine
     @Environment(\.appPalette) private var palette
@@ -368,6 +387,8 @@ struct SettingsSectionsContent: View {
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            LanguageSettingsCard()
+
             VStack(alignment: .leading, spacing: 5) {
                 Text("设置页布局")
                     .font(.system(size: 11, weight: .semibold))

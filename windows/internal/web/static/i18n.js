@@ -923,9 +923,21 @@
     "🧭 新手 3 步上手向导": "🧭 3-step beginner guide",
   };
 
-  const preferred = (navigator.languages && navigator.languages[0]) || navigator.language || 'zh-CN';
-  if (!String(preferred).toLowerCase().startsWith('en')) return;
-  document.documentElement.lang = 'en';
+  const STORAGE_KEY = 'ainetguard.uiLanguage';
+
+  function resolveEnglish(choice) {
+    if (choice === 'en') return true;
+    if (choice === 'zh-Hans' || choice === 'zh' || choice === 'zh-CN') return false;
+    const preferred = (navigator.languages && navigator.languages[0]) || navigator.language || 'zh-CN';
+    return String(preferred).toLowerCase().startsWith('en');
+  }
+
+  let storedChoice = '';
+  try {
+    storedChoice = localStorage.getItem(STORAGE_KEY) || '';
+  } catch (e) {}
+  const englishActive = resolveEnglish(storedChoice);
+  document.documentElement.lang = englishActive ? 'en' : 'zh-CN';
 
   const templates = [];
   for (const [zh, eng] of Object.entries(I18N_EN)) {
@@ -986,12 +998,14 @@
   function translateTextNode(node) {
     const parent = node.parentElement;
     if (parent && SKIP_TAGS.has(parent.tagName)) return;
+    if (parent && parent.closest && parent.closest('[data-i18n-skip]')) return;
     const val = node.nodeValue;
     const next = translateString(val);
     if (next !== null) node.nodeValue = next;
   }
   function translateAttr(el, name) {
     if (!el.getAttribute) return;
+    if (el.hasAttribute && (el.hasAttribute('data-i18n-skip') || (el.closest && el.closest('[data-i18n-skip]')))) return;
     const val = el.getAttribute(name);
     if (!val) return;
     const next = translateString(val);
@@ -1004,10 +1018,11 @@
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     if (SKIP_TAGS.has(node.tagName)) return;
+    if (node.hasAttribute && node.hasAttribute('data-i18n-skip')) return;
     for (const a of ATTRS) translateAttr(node, a);
     if (node.childNodes) for (const child of node.childNodes) walk(child);
   }
-  function start() {
+  function startTranslation() {
     walk(document.documentElement);
     const observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
@@ -1028,10 +1043,62 @@
       attributeFilter: ATTRS,
     });
   }
-  if (typeof window !== 'undefined') window.__i18nTranslate = translateString;
+
+  function syncLanguageSelect() {
+    const sel = document.getElementById('langSelect');
+    if (sel) sel.value = storedChoice;
+  }
+
+  function reconcileWithServer() {
+    fetch('/api/ui-language')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data || typeof data.language !== 'string') return;
+        const serverChoice = data.language || '';
+        if (serverChoice === storedChoice) return;
+        const wasEnglish = resolveEnglish(storedChoice);
+        storedChoice = serverChoice;
+        try {
+          localStorage.setItem(STORAGE_KEY, storedChoice);
+        } catch (e) {}
+        syncLanguageSelect();
+        if (resolveEnglish(serverChoice) !== wasEnglish) {
+          window.location.reload();
+        }
+      })
+      .catch(() => {});
+  }
+
+  window.setUILanguage = function (value) {
+    const choice = value || '';
+    storedChoice = choice;
+    try {
+      localStorage.setItem(STORAGE_KEY, choice);
+    } catch (e) {}
+    fetch('/api/ui-language', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language: choice }),
+    })
+      .catch(() => {})
+      .finally(() => {
+        window.location.reload();
+      });
+  };
+
+  if (typeof window !== 'undefined') {
+    window.__i18nTranslate = englishActive ? translateString : (s) => s;
+  }
+
+  function initI18n() {
+    syncLanguageSelect();
+    reconcileWithServer();
+    if (englishActive) startTranslation();
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', start);
+    document.addEventListener('DOMContentLoaded', initI18n);
   } else {
-    start();
+    initI18n();
   }
 })();

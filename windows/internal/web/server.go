@@ -15,6 +15,7 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/cli"
 	"github.com/Denszh/ai-net-guard/windows/internal/config"
 	"github.com/Denszh/ai-net-guard/windows/internal/engine"
+	"github.com/Denszh/ai-net-guard/windows/internal/i18n"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
 	"github.com/Denszh/ai-net-guard/windows/internal/platform"
 	"github.com/Denszh/ai-net-guard/windows/internal/proxyctl"
@@ -72,6 +73,7 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 	mux.HandleFunc("/api/rules", s.handleRules)
 	mux.HandleFunc("/api/patch-no-resolve", s.handlePatchNoResolve)
 	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/ui-language", s.handleUILanguage)
 	mux.HandleFunc("/api/startup", s.handleStartup)
 	mux.HandleFunc("/api/fix", s.handleFix)
 	mux.HandleFunc("/api/undo", s.handleUndo)
@@ -440,6 +442,30 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	_, _ = config.Snapshot("web settings update", []string{config.ConfigURL()}, "")
 	s.engine.UpdateSettings(updated)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUILanguage(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"language": i18n.Override()})
+	case http.MethodPost:
+		var body struct {
+			Language string `json:"language"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		choice := i18n.NormalizeChoice(body.Language)
+		if err := config.SaveUILanguage(choice); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		i18n.SetOverride(choice)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "language": choice})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleStartup(w http.ResponseWriter, r *http.Request) {

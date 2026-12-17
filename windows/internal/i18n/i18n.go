@@ -12,9 +12,39 @@ type template struct {
 }
 
 var (
-	once      sync.Once
-	templates []template
+	once          sync.Once
+	templates     []template
+	overrideMu    sync.RWMutex
+	overrideValue string
 )
+
+// NormalizeChoice 归一化界面语言选项：空（跟随系统）、zh-Hans、en。
+func NormalizeChoice(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "en":
+		return "en"
+	case "zh", "zh-hans", "zh-cn", "zh_cn", "zh-hans-cn":
+		return "zh-Hans"
+	default:
+		return ""
+	}
+}
+
+// SetOverride 设置界面语言覆盖值（空 = 跟随系统）。
+func SetOverride(choice string) {
+	overrideMu.Lock()
+	overrideValue = NormalizeChoice(choice)
+	overrideMu.Unlock()
+}
+
+// Override 返回当前界面语言覆盖值。
+func Override() string {
+	overrideMu.RLock()
+	value := overrideValue
+	overrideMu.RUnlock()
+	return value
+}
 
 func buildTemplates() {
 	once.Do(func() {
@@ -45,7 +75,19 @@ func buildTemplates() {
 	})
 }
 
-// Translate 把界面中文字符串翻成英文；非英文系统或查不到译文时原样返回。
+// IsEnglish 返回当前是否显示英文界面：优先用户选择，否则跟随系统语言。
+func IsEnglish() bool {
+	switch Override() {
+	case "en":
+		return true
+	case "zh-Hans":
+		return false
+	default:
+		return systemIsEnglish()
+	}
+}
+
+// Translate 把界面中文字符串翻成英文；非英文界面或查不到译文时原样返回。
 func Translate(zh string) string {
 	return TranslateWith(zh, IsEnglish())
 }
