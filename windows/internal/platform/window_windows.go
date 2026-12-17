@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/i18n"
 )
 
 var (
@@ -101,7 +103,7 @@ func RunDesktopWindow(url string, startMinimized bool, onReady func(*DesktopWind
 		},
 	})
 	if w == nil {
-		return fmt.Errorf("WebView2 初始化失败（系统可能未安装 Edge WebView2 Runtime）")
+		return fmt.Errorf("%s", i18n.Translate("WebView2 初始化失败（系统可能未安装 Edge WebView2 Runtime）"))
 	}
 	defer w.Destroy()
 

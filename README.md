@@ -22,8 +22,8 @@
 
 AI NetGuard is a native **macOS & Windows** network guard that watches the real egress of your AI apps and blocks accidental direct connections or IP drift before your accounts get flagged. Zero third-party dependencies, no kernel or system extensions, ready in seconds.
 
-- **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass UI, Developer ID signed and Apple notarized (direct open, auto panel pop-up, single-instance guard).
-- **Windows 10/11**: Native Go + WebView2 desktop app (`AI-NetGuard.exe`) with System Tray, NSIS Setup Installer, portable x64/ARM64 builds, and full process/tunnel protection.
+- **macOS**: Native SwiftUI + AppKit menu bar app with Liquid Glass UI, Developer ID signed and Apple notarized (direct open, auto panel pop-up, single-instance guard). Interface follows the system language automatically (English / 简体中文).
+- **Windows 10/11**: Native Go + WebView2 desktop app (`AI-NetGuard.exe`) with System Tray, NSIS Setup Installer, portable x64/ARM64 builds, and full process/tunnel protection. Interface follows the system language automatically (English / 简体中文).
 
 Ordinary proxy clients handle routing, not account protection. When a proxy client restarts, a node drops, an upstream IP rotates silently, an Electron helper ignores local ports, or your computer wakes from sleep a few seconds before your VPN reconnects, apps like Claude, Antigravity, Cursor, ChatGPT, and CLI tools silently fall back to your real ISP IP. AI NetGuard watches every process route live, verifies exit IP before forwarding through its local Guard Proxy, and freezes or blocks leaking apps the instant traffic steps out of line.
 

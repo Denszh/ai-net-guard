@@ -60,7 +60,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         win.setContentSize(NSSize(width: 920, height: 660))
         win.minSize = NSSize(width: 820, height: 600)
         win.contentMinSize = NSSize(width: 820, height: 600)
-        win.title = "AI NetGuard 控制台"
+        win.title = L10n.t("AI NetGuard 控制台")
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden

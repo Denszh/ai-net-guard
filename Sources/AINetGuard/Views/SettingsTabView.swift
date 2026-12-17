@@ -72,7 +72,7 @@ struct SettingsWindowView: View {
                                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                         .frame(width: 16)
                                         .foregroundStyle(isSelected ? palette.tunnel : palette.textSecondary)
-                                    Text(sec.rawValue)
+                                    Text(L10n.t(sec.rawValue))
                                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                         .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                                     Spacer()
@@ -140,7 +140,7 @@ struct SettingsWindowView: View {
             ZStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text(router.selectedSection.rawValue)
+                        Text(L10n.t(router.selectedSection.rawValue))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
 
@@ -316,7 +316,7 @@ struct SettingsSectionsContent: View {
                     ))
                     .renderingMode(.template)
                     if !engine.menuBarLabelText.isEmpty {
-                        Text(engine.menuBarLabelText)
+                        Text(L10n.t(engine.menuBarLabelText))
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                     }
                 }
@@ -338,7 +338,7 @@ struct SettingsSectionsContent: View {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 12))
                                 .foregroundStyle(isSelected ? palette.safe : palette.textMuted)
-                            Text(mode.displayName)
+                            Text(L10n.t(mode.displayName))
                                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(palette.textPrimary)
                             Spacer()
@@ -378,7 +378,7 @@ struct SettingsSectionsContent: View {
                     set: { var s = engine.settings; s.settingsLayout = $0; engine.updateSettings(s) }
                 )) {
                     ForEach(SettingsLayoutStyle.allCases) { style in
-                        Text(style.displayName).tag(style)
+                        Text(L10n.t(style.displayName)).tag(style)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -394,7 +394,7 @@ struct SettingsSectionsContent: View {
                     set: { var s = engine.settings; s.themeMode = $0; engine.updateSettings(s) }
                 )) {
                     ForEach(AppThemeMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                        Text(L10n.t(mode.displayName)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -480,7 +480,7 @@ struct SettingsSectionsContent: View {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(isSelected ? palette.safe : palette.textMuted)
-                            Text(act.displayName)
+                            Text(L10n.t(act.displayName))
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.textPrimary)
                             Spacer()
@@ -522,7 +522,7 @@ struct SettingsSectionsContent: View {
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
                 let isBound = engine.tunnelHealth.claudeSettingsBound
-                Button(isBound ? "解除锁定" : "立即锁定") {
+                Button(L10n.t(isBound ? "解除锁定" : "立即锁定")) {
                     let host = engine.tunnelHealth.detectedProxyHost
                     let port = engine.tunnelHealth.detectedProxyPort
                     let res = ConfigStore.toggleClaudeCLIProxyLock(enable: !isBound, host: host, port: port)
@@ -536,7 +536,7 @@ struct SettingsSectionsContent: View {
             }
 
             if let msg = cliLockFeedback {
-                Text(msg)
+                Text(L10n.t(msg))
                     .font(.system(size: 10))
                     .foregroundStyle(palette.safe)
             }
@@ -636,7 +636,7 @@ struct SettingsSectionsContent: View {
                     HStack(spacing: 7) {
                         AppIconView(bundlePath: app.bundlePath, fallbackSymbol: app.iconSymbol, size: 20)
 
-                        Text(app.name)
+                        Text(L10n.t(app.name))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
 
@@ -661,7 +661,7 @@ struct SettingsSectionsContent: View {
                                 .foregroundStyle(app.isPriority ? palette.warning : palette.textMuted)
                         }
                         .buttonStyle(.plain)
-                        .help(app.isPriority ? "取消置顶" : "置顶显示到看板路径")
+                        .help(L10n.t(app.isPriority ? "取消置顶" : "置顶显示到看板路径"))
 
                         Button {
                             toggleKillSwitch(appId: app.id)
@@ -805,7 +805,7 @@ struct SettingsSectionsContent: View {
                                 .controlSize(.mini)
 
                                 Spacer()
-                                Button(showAdvancedProbeForAppId == app.id ? "收起高级" : "高级") {
+                                Button(L10n.t(showAdvancedProbeForAppId == app.id ? "收起高级" : "高级")) {
                                     withAnimation(.easeInOut(duration: 0.15)) {
                                         showAdvancedProbeForAppId = (showAdvancedProbeForAppId == app.id) ? nil : app.id
                                     }
@@ -815,7 +815,7 @@ struct SettingsSectionsContent: View {
                                 .foregroundStyle(palette.tunnel)
                             }
                             if let appActionFeedback {
-                                Text(appActionFeedback)
+                                Text(L10n.t(appActionFeedback))
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(palette.safe)
                             }
@@ -834,9 +834,9 @@ struct SettingsSectionsContent: View {
                                     .controlSize(.mini)
                                 }
                             }
-                            Text(app.freezeOnExitIPChange
+                            Text(L10n.t(app.freezeOnExitIPChange
                                  ? "🔒 锁IP 已开启：同国家更换 IP 也会触发断网保护（推荐 Claude）"
-                                 : "🌐 锁IP 已关闭：动态换 IP 不冻结；单端口客户端按「规则节点名」分流时，跨区应用请留空允许国家或配独立端口")
+                                 : "🌐 锁IP 已关闭：动态换 IP 不冻结；单端口客户端按「规则节点名」分流时，跨区应用请留空允许国家或配独立端口"))
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(palette.textMuted)
                         }
@@ -972,7 +972,7 @@ struct SettingsSectionsContent: View {
                             ("🇬🇧 英国 UK", "UK")
                         ], id: \.1) { item in
                             let selected = quickRouteCountries == item.1
-                            Button(item.0) {
+                            Button(L10n.t(item.0)) {
                                 quickRouteCountries = item.1
                             }
                             .buttonStyle(.plain)
@@ -997,7 +997,7 @@ struct SettingsSectionsContent: View {
                 }
 
                 if let appActionFeedback {
-                    Text(appActionFeedback)
+                    Text(L10n.t(appActionFeedback))
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(palette.safe)
                 }
@@ -1086,11 +1086,11 @@ struct SettingsSectionsContent: View {
                                     AppIconView(bundlePath: item.bundlePath, fallbackSymbol: "app", size: 20)
 
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.name)
+                                        Text(L10n.t(item.name))
                                             .font(.system(size: 11.5, weight: .medium))
                                             .foregroundStyle(palette.textPrimary)
                                             .lineLimit(1)
-                                        Text(bundleDirectoryHint(for: item.bundlePath))
+                                        Text(L10n.t(bundleDirectoryHint(for: item.bundlePath)))
                                             .font(.system(size: 9, design: .monospaced))
                                             .foregroundStyle(palette.textMuted)
                                             .lineLimit(1)
@@ -1154,7 +1154,7 @@ struct SettingsSectionsContent: View {
                         ("Gemini CLI", "gemini"),
                         ("OpenCode", "opencode")
                     ], id: \.0) { preset in
-                        Button(preset.0) {
+                        Button(L10n.t(preset.0)) {
                             customName = preset.0
                             customPattern = preset.1
                         }
@@ -1193,7 +1193,7 @@ struct SettingsSectionsContent: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    Text(isCLIInstalled ? "已安装 ~/.local/bin/ai-netguard" : "未安装软链")
+                    Text(L10n.t(isCLIInstalled ? "已安装 ~/.local/bin/ai-netguard" : "未安装软链"))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(isCLIInstalled ? palette.safe : palette.warning)
                 }
@@ -1203,7 +1203,7 @@ struct SettingsSectionsContent: View {
                     .foregroundStyle(palette.textSecondary)
 
                 HStack(spacing: 8) {
-                    Button(isCLIInstalled ? "更新 CLI 软链" : "一键安装 CLI") {
+                    Button(L10n.t(isCLIInstalled ? "更新 CLI 软链" : "一键安装 CLI")) {
                         switch AgentPromptBuilder.installCLI() {
                         case .success(let msg):
                             isCLIInstalled = AgentPromptBuilder.isCLIInstalled()
@@ -1275,7 +1275,7 @@ struct SettingsSectionsContent: View {
             .liquidGlassCard(cornerRadius: 11)
 
             if let cliInstallFeedback {
-                Text(cliInstallFeedback)
+                Text(L10n.t(cliInstallFeedback))
                     .font(.system(size: 10))
                     .foregroundStyle(palette.safe)
             }
@@ -1389,11 +1389,11 @@ struct SettingsSectionsContent: View {
                     customIcon
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
+                    Text(L10n.t(title))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
+                        Text(L10n.t(subtitle))
                             .font(.system(size: 10))
                             .foregroundStyle(palette.textMuted)
                             .lineLimit(1)
@@ -1469,7 +1469,7 @@ struct SettingsSectionsContent: View {
                         .foregroundStyle(palette.safe)
                 }
             } else if case .error(let msg) = updater.state {
-                Text(msg)
+                Text(L10n.t(msg))
                     .font(.system(size: 10))
                     .foregroundStyle(palette.danger)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1528,7 +1528,7 @@ struct SettingsSectionsContent: View {
                             )
                         }
                     } label: {
-                        Text(isUpdaterBusy ? "检查中…" : "检查更新")
+                        Text(L10n.t(isUpdaterBusy ? "检查中…" : "检查更新"))
                     }
                     .controlSize(.small)
                     .disabled(isUpdaterBusy)
@@ -1674,7 +1674,7 @@ struct SettingsSectionsContent: View {
                     .font(.system(size: 11))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
-                Button(statsClearedFeedback ? "已清空" : "清空数据") {
+                Button(L10n.t(statsClearedFeedback ? "已清空" : "清空数据")) {
                     engine.resetStats()
                     statsClearedFeedback = true
                 }

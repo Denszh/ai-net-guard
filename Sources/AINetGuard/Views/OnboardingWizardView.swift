@@ -217,7 +217,7 @@ struct OnboardingWizardView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(isScanning ? "正在扫描你的代理与网络…" : "已识别本机网络环境")
+                        Text(L10n.t(isScanning ? "正在扫描你的代理与网络…" : "已识别本机网络环境"))
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                         Text("先确认代理客户端，再勾选你需要保护的 AI 工具。")
@@ -249,13 +249,13 @@ struct OnboardingWizardView: View {
                             )
                         }
 
-                        Text(proxyOnline ? (h.detectedProxyAppName ?? h.detectedProxySource) : (detectedApp?.name ?? "未检测到代理"))
+                        Text(L10n.t(proxyOnline ? (h.detectedProxyAppName ?? h.detectedProxySource) : (detectedApp?.name ?? "未检测到代理")))
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
 
                         HStack(spacing: 6) {
-                            Text(proxyOnline ? (isPureTun ? "虚拟网卡已接管" : "端口 \(h.detectedProxyPort) · \(h.shadowrocketTunnelUp ? "TUN 已开" : "未开 TUN")") : "请先启动代理客户端")
+                            Text(L10n.t(proxyOnline ? (isPureTun ? "虚拟网卡已接管" : "端口 \(h.detectedProxyPort) · \(h.shadowrocketTunnelUp ? "TUN 已开" : "未开 TUN")") : "请先启动代理客户端"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.textSecondary)
                             Spacer()
@@ -275,7 +275,7 @@ struct OnboardingWizardView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
-                            Text(CountryFlag.emoji(for: probe?.country ?? quality?.country))
+                            Text(L10n.t(CountryFlag.emoji(for: probe?.country ?? quality?.country)))
                                 .font(.system(size: 16))
                             Text("当前出口 IP")
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -290,13 +290,13 @@ struct OnboardingWizardView: View {
                             }
                         }
 
-                        Text(probe?.ip ?? quality?.ip ?? (proxyOnline ? "探测中…" : "等待代理"))
+                        Text(L10n.t(probe?.ip ?? quality?.ip ?? (proxyOnline ? "探测中…" : "等待代理")))
                             .font(.system(size: 15, weight: .bold, design: .monospaced))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
 
                         HStack {
-                            Text(quality.map { "\($0.country) · \($0.isp)" } ?? (probe?.country.map { "地区 \($0)" } ?? "点击刷新检测当前出口"))
+                            Text(L10n.t(quality.map { "\($0.country) · \($0.isp)" } ?? (probe?.country.map { "地区 \($0)" } ?? "点击刷新检测当前出口")))
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
@@ -347,7 +347,7 @@ struct OnboardingWizardView: View {
         } label: {
             HStack(spacing: 8) {
                 AppIconView(bundlePath: app.bundlePath, fallbackSymbol: app.iconSymbol, size: 20, appNameHint: app.name)
-                Text(app.name)
+                Text(L10n.t(app.name))
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -384,7 +384,7 @@ struct OnboardingWizardView: View {
                     Text("配置稳定的出口 IP")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(palette.textPrimary)
-                    Text(usesClaude ? "Claude 建议固定住宅 / ISP 出口；其他应用可按需跳过。" : "已选工具不强制独立家宽，可锁定当前节点或直接跳过。")
+                    Text(L10n.t(usesClaude ? "Claude 建议固定住宅 / ISP 出口；其他应用可按需跳过。" : "已选工具不强制独立家宽，可锁定当前节点或直接跳过。"))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -466,7 +466,7 @@ struct OnboardingWizardView: View {
                             .controlSize(.small)
 
                             if let exitFeedback {
-                                Text(exitFeedback)
+                                Text(L10n.t(exitFeedback))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(palette.safe)
                             }
@@ -550,13 +550,13 @@ struct OnboardingWizardView: View {
                     Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                         .font(.system(size: 12.5))
                         .foregroundStyle(selected ? palette.warning : palette.textMuted)
-                    Text(title)
+                    Text(L10n.t(title))
                         .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
                 }
                 if selected {
-                    Text(note)
+                    Text(L10n.t(note))
                         .font(.system(size: 10.5))
                         .foregroundStyle(choice == .skippedClaudeNotRegistered ? palette.warning : palette.textSecondary)
                         .padding(.leading, 20)
@@ -583,10 +583,10 @@ struct OnboardingWizardView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(pendingItems.isEmpty ? "核心防护已全部达标" : "还差 \(pendingItems.count) 项未达标")
+                        Text(L10n.t(pendingItems.isEmpty ? "核心防护已全部达标" : "还差 \(pendingItems.count) 项未达标"))
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
-                        Text(pendingItems.isEmpty ? "可以直接进入下一步生成分流规则。" : "已达标的已自动收起，点下面按钮逐项补齐即可（改完自动刷新）。")
+                        Text(L10n.t(pendingItems.isEmpty ? "可以直接进入下一步生成分流规则。" : "已达标的已自动收起，点下面按钮逐项补齐即可（改完自动刷新）。"))
                             .font(.system(size: 12))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -661,11 +661,11 @@ struct OnboardingWizardView: View {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.system(size: 11))
                                             .foregroundStyle(palette.safe)
-                                        Text(item.title)
+                                        Text(L10n.t(item.title))
                                             .font(.system(size: 11.5, weight: .medium))
                                             .foregroundStyle(palette.textPrimary)
                                         Spacer()
-                                        Text(item.detail)
+                                        Text(L10n.t(item.detail))
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(palette.textSecondary)
                                             .lineLimit(1)
@@ -695,10 +695,10 @@ struct OnboardingWizardView: View {
                 .foregroundStyle(color)
 
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(item.title)
+                Text(L10n.t(item.title))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text(item.detail)
+                Text(L10n.t(item.detail))
                     .font(.system(size: 11))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
@@ -707,7 +707,7 @@ struct OnboardingWizardView: View {
             Spacer(minLength: 8)
 
             if let fixTitle = item.fixTitle, let fixAction = item.fixAction {
-                Button(fixTitle) {
+                Button(L10n.t(fixTitle)) {
                     performFix(fixAction)
                 }
                 .buttonStyle(.borderedProminent)
@@ -757,7 +757,7 @@ struct OnboardingWizardView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     ProxyClientIconView(format: fmt, size: 15)
-                                    Text(fmt.rawValue)
+                                    Text(L10n.t(fmt.rawValue))
                                 }
                             }
                             .buttonStyle(.plain)
@@ -778,7 +778,7 @@ struct OnboardingWizardView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                         Spacer()
-                        Button(showRuleSource ? "收起代码" : "查看规则代码") {
+                        Button(L10n.t(showRuleSource ? "收起代码" : "查看规则代码")) {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                                 showRuleSource.toggle()
                             }
@@ -788,14 +788,14 @@ struct OnboardingWizardView: View {
                         .foregroundStyle(palette.tunnel)
                     }
 
-                    Text(guide.steps.first ?? "导入到当前代理客户端规则/模块")
+                    Text(L10n.t(guide.steps.first ?? "导入到当前代理客户端规则/模块"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if showRuleSource {
                         ScrollView {
-                            Text(generated)
+                            Text(L10n.t(generated))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textPrimary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -882,14 +882,14 @@ struct OnboardingWizardView: View {
                             copiedAgentPrompt = true
                             ruleFeedback = "已复制 Agent 一键代配指令"
                         } label: {
-                            Label(copiedAgentPrompt ? "已复制，去粘贴给 Agent" : "复制 Agent 配置指令", systemImage: copiedAgentPrompt ? "checkmark" : "sparkles")
+                            Label(L10n.t(copiedAgentPrompt ? "已复制，去粘贴给 Agent" : "复制 Agent 配置指令"), systemImage: copiedAgentPrompt ? "checkmark" : "sparkles")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(copiedAgentPrompt ? palette.safe : palette.tunnel)
                         .controlSize(.small)
 
                         if let ruleFeedback {
-                            Text(ruleFeedback)
+                            Text(L10n.t(ruleFeedback))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.safe)
                                 .lineLimit(1)
@@ -1002,15 +1002,15 @@ struct OnboardingWizardView: View {
                     .transition(.scale.combined(with: .opacity))
                 }
 
-                Text(isVerifying ? "正在复检网络环境…" : (isReady ? "你的环境已符合要求" : "还差 \(corePending.count) 项待处理"))
+                Text(L10n.t(isVerifying ? "正在复检网络环境…" : (isReady ? "你的环境已符合要求" : "还差 \(corePending.count) 项待处理")))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(palette.textPrimary)
 
-                Text(
+                Text(L10n.t(
                     isVerifying
                         ? "核对代理通道、出口稳定性和防泄漏开关"
                         : (isReady ? "AI NetGuard 会在后台默默守护，防止直连或出口漂移。" : "可以点击下方按钮原地补齐，或先进入控制台。")
-                )
+                ))
                 .font(.system(size: 12.5))
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(.center)
@@ -1043,12 +1043,12 @@ struct OnboardingWizardView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(palette.warning)
-                                Text(item.title)
+                                Text(L10n.t(item.title))
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(palette.textPrimary)
                                 Spacer()
                                 if let fixTitle = item.fixTitle, let fixAction = item.fixAction {
-                                    Button(fixTitle) {
+                                    Button(L10n.t(fixTitle)) {
                                         performFix(fixAction)
                                     }
                                     .buttonStyle(.bordered)
@@ -1179,10 +1179,10 @@ struct OnboardingWizardView: View {
                         .background(iconColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
+                        Text(L10n.t(title))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text(subtitle)
+                        Text(L10n.t(subtitle))
                             .font(.system(size: 11))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
@@ -1496,14 +1496,14 @@ struct OnboardingStatusStrip: View {
                     .font(.system(size: fromPopover ? 11.5 : 13, weight: .semibold))
                     .foregroundStyle(info.tint)
 
-                Text(info.text)
+                Text(L10n.t(info.text))
                     .font(.system(size: fromPopover ? 11 : 12, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                Button(info.buttonTitle) {
+                Button(L10n.t(info.buttonTitle)) {
                     if fromPopover {
                         OnboardingWindowController.shared.showFromPopover(engine: engine, initialStep: info.targetStep)
                     } else {

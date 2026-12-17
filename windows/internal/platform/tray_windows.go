@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/i18n"
 )
 
 var (
@@ -64,9 +66,9 @@ const (
 	mfSeparator = 0x00000800
 	mfChecked   = 0x00000008
 
-	tpmRightAlign = 0x0008
+	tpmRightAlign  = 0x0008
 	tpmBottomAlign = 0x0020
-	tpmReturnCmd  = 0x0100
+	tpmReturnCmd   = 0x0100
 
 	menuOpenDashboard = 1001
 	menuToggleKS      = 1002
@@ -239,7 +241,7 @@ func (t *TrayController) runLoop(ready chan struct{}) {
 			UCallbackMessage: wmAppTray,
 			HIcon:            hIcon,
 		}
-		copyUTF16(nid.SzTip[:], "AI NetGuard · AI 客户端出站护盾")
+		copyUTF16(nid.SzTip[:], i18n.Translate("AI NetGuard · AI 客户端出站护盾"))
 		_, _, _ = procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	}
 
@@ -281,29 +283,29 @@ func (t *TrayController) showMenu(hwnd uintptr) {
 	paused := t.cb.IsPaused != nil && t.cb.IsPaused()
 	autostart := IsLaunchAtLoginEnabled()
 
-	appendItem(mfString, menuOpenDashboard, "打开 AI NetGuard 主窗口")
-	appendItem(mfString, menuOpenBrowser, "在浏览器中打开 (127.0.0.1)")
+	appendItem(mfString, menuOpenDashboard, i18n.Translate("打开 AI NetGuard 主窗口"))
+	appendItem(mfString, menuOpenBrowser, i18n.Translate("在浏览器中打开 (127.0.0.1)"))
 	appendItem(mfSeparator, 0, "")
 	ksFlag := uintptr(mfString)
 	if ksOn {
 		ksFlag |= mfChecked
 	}
-	appendItem(ksFlag, menuToggleKS, "断网防漏保护 (Kill Switch)")
+	appendItem(ksFlag, menuToggleKS, i18n.Translate("断网防漏保护 (Kill Switch)"))
 	if paused {
-		appendItem(mfString, menuPauseResume, "立即恢复断网保护")
+		appendItem(mfString, menuPauseResume, i18n.Translate("立即恢复断网保护"))
 	} else {
-		appendItem(mfString, menuPauseResume, "临时暂停保护 (15 分钟)")
+		appendItem(mfString, menuPauseResume, i18n.Translate("临时暂停保护 (15 分钟)"))
 	}
-	appendItem(mfString, menuRunAudit, "立即运行 7 项安全体检")
-	appendItem(mfString, menuCheckUpdate, "检查软件更新")
+	appendItem(mfString, menuRunAudit, i18n.Translate("立即运行 7 项安全体检"))
+	appendItem(mfString, menuCheckUpdate, i18n.Translate("检查软件更新"))
 	appendItem(mfSeparator, 0, "")
 	startFlag := uintptr(mfString)
 	if autostart {
 		startFlag |= mfChecked
 	}
-	appendItem(startFlag, menuToggleStartup, "开机自动启动")
+	appendItem(startFlag, menuToggleStartup, i18n.Translate("开机自动启动"))
 	appendItem(mfSeparator, 0, "")
-	appendItem(mfString, menuExit, "退出 AI NetGuard")
+	appendItem(mfString, menuExit, i18n.Translate("退出 AI NetGuard"))
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -386,8 +388,8 @@ func (t *TrayController) ShowBalloon(title, body string, warning bool) {
 		UFlags:      nifInfo,
 		DwInfoFlags: flags,
 	}
-	copyUTF16(nid.SzInfoTitle[:], title)
-	copyUTF16(nid.SzInfo[:], body)
+	copyUTF16(nid.SzInfoTitle[:], i18n.Translate(title))
+	copyUTF16(nid.SzInfo[:], i18n.Translate(body))
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 

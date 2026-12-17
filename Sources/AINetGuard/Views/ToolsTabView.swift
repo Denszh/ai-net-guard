@@ -92,7 +92,7 @@ struct ToolsTabView: View {
         VStack(spacing: 8) {
             Picker("", selection: $subTab) {
                 ForEach(ToolsSubTab.allCases) { t in
-                    Text(t.rawValue).tag(t)
+                    Text(L10n.t(t.rawValue)).tag(t)
                 }
             }
             .pickerStyle(.segmented)
@@ -149,10 +149,10 @@ struct ToolsTabView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(score >= 85 ? "防护优秀" : (score >= 60 ? "建议加固" : "存在风险"))
+                        Text(L10n.t(score >= 85 ? "防护优秀" : (score >= 60 ? "建议加固" : "存在风险")))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text(auditFeedback ?? "\(coreCount) 项核心体检 · 点按钮即可快速修复")
+                        Text(L10n.t(auditFeedback ?? "\(coreCount) 项核心体检 · 点按钮即可快速修复"))
                             .font(.system(size: 10))
                             .foregroundStyle(auditFeedback != nil ? palette.tunnel : palette.textSecondary)
                             .lineLimit(2)
@@ -211,14 +211,14 @@ struct ToolsTabView: View {
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 5) {
-                                        Text(item.title)
+                                        Text(L10n.t(item.title))
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(palette.textPrimary)
-                                        Text(item.isAdvisory ? (item.passed ? "环境建议 · 正常" : "环境建议") : "\(item.points)/\(item.maxPoints)")
+                                        Text(L10n.t(item.isAdvisory ? (item.passed ? "环境建议 · 正常" : "环境建议") : "\(item.points)/\(item.maxPoints)"))
                                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(itemColor)
                                     }
-                                    Text(item.detail)
+                                    Text(L10n.t(item.detail))
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textSecondary)
                                         .lineLimit(needsAttention ? 4 : 2)
@@ -246,7 +246,7 @@ struct ToolsTabView: View {
                                                     Image(systemName: "lightbulb.fill")
                                                         .font(.system(size: 9))
                                                         .foregroundStyle(palette.warning)
-                                                    Text(guidanceOpen ? "收起配置说明" : "查看配置说明")
+                                                    Text(L10n.t(guidanceOpen ? "收起配置说明" : "查看配置说明"))
                                                         .font(.system(size: 9.5, weight: .medium))
                                                         .foregroundStyle(palette.tunnel)
                                                     Image(systemName: guidanceOpen ? "chevron.up" : "chevron.down")
@@ -265,7 +265,7 @@ struct ToolsTabView: View {
                                                         .foregroundStyle(palette.warning)
                                                         .padding(.top, 1.5)
                                                 }
-                                                Text(guidance)
+                                                Text(L10n.t(guidance))
                                                     .font(.system(size: 9.5))
                                                     .foregroundStyle(palette.textPrimary.opacity(0.88))
                                                     .fixedSize(horizontal: false, vertical: true)
@@ -299,14 +299,14 @@ struct ToolsTabView: View {
 
                                         Spacer()
                                         if let secTitle = item.secondaryTitle, let secAction = item.secondaryAction {
-                                            Button(secTitle) {
+                                            Button(L10n.t(secTitle)) {
                                                 performAuditAction(secAction)
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.mini)
                                         }
                                         if let fixTitle = item.fixTitle, let fixAction = item.fixAction {
-                                            Button(fixTitle) {
+                                            Button(L10n.t(fixTitle)) {
                                                 performAuditAction(fixAction)
                                             }
                                             .buttonStyle(.borderedProminent)
@@ -417,7 +417,7 @@ struct ToolsTabView: View {
                         } label: {
                             HStack(spacing: 4.5) {
                                 ProxyClientIconView(format: fmt, size: 14)
-                                Text(fmt.rawValue)
+                                Text(L10n.t(fmt.rawValue))
                                     .lineLimit(1)
                             }
                             .font(.system(size: 10.5, weight: active ? .semibold : .regular))
@@ -531,7 +531,7 @@ struct ToolsTabView: View {
                             let isManualEditing = customPolicyEditingApps.contains(svc) || !trimmedCustom.isEmpty
 
                             HStack(spacing: 6) {
-                                Text(svc.rawValue)
+                                Text(L10n.t(svc.rawValue))
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(palette.textPrimary)
                                     .frame(width: 118, alignment: .leading)
@@ -603,7 +603,7 @@ struct ToolsTabView: View {
                 .liquidGlassCard(cornerRadius: 10)
 
                 ScrollView {
-                    Text(generated)
+                    Text(L10n.t(generated))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(palette.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -699,7 +699,7 @@ struct ToolsTabView: View {
 
                                 if sipUseRelay {
                                     HStack(spacing: 6) {
-                                        Text(ruleFormat == .clash ? "前置策略组" : "前置节点")
+                                        Text(L10n.t(ruleFormat == .clash ? "前置策略组" : "前置节点"))
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(palette.textSecondary)
                                             .frame(width: 66, alignment: .leading)
@@ -725,7 +725,7 @@ struct ToolsTabView: View {
                                 .foregroundStyle(palette.warning)
                         }
 
-                        Text(staticIpSnippet)
+                        Text(L10n.t(staticIpSnippet))
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .textSelection(.enabled)
@@ -801,7 +801,7 @@ struct ToolsTabView: View {
                     Spacer()
 
                     if let ruleFeedback {
-                        Text(ruleFeedback)
+                        Text(L10n.t(ruleFeedback))
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(palette.safe)
                             .lineLimit(1)
@@ -825,14 +825,14 @@ struct ToolsTabView: View {
                                 Text("\(idx + 1).")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                                     .foregroundStyle(palette.tunnel)
-                                Text(step)
+                                Text(L10n.t(step))
                                     .font(.system(size: 10))
                                     .foregroundStyle(palette.textPrimary.opacity(0.92))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
 
-                        Text(guide.tip)
+                        Text(L10n.t(guide.tip))
                             .font(.system(size: 9.5))
                             .foregroundStyle(palette.textSecondary)
 
@@ -930,7 +930,7 @@ struct ToolsTabView: View {
                                 color: report.overallPassed ? palette.safe : palette.warning,
                                 filled: true
                             )
-                            Text(engine.settings.killSwitchAction.shortLabel)
+                            Text(L10n.t(engine.settings.killSwitchAction.shortLabel))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                             Spacer()
@@ -951,10 +951,10 @@ struct ToolsTabView: View {
                                     .font(.system(size: 13))
                                     .foregroundStyle(step.passed ? palette.safe : palette.danger)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(step.title)
+                                    Text(L10n.t(step.title))
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
-                                    Text(step.detail)
+                                    Text(L10n.t(step.detail))
                                         .font(.system(size: 10))
                                         .foregroundStyle(palette.textSecondary)
                                 }
@@ -1082,7 +1082,7 @@ struct ToolsTabView: View {
 
         Menu {
             if includeFollowDefault, let defaultLabel, let onSelectFollowDefault {
-                Button(defaultLabel) {
+                Button(L10n.t(defaultLabel)) {
                     onSelectFollowDefault()
                 }
                 Divider()
@@ -1099,7 +1099,7 @@ struct ToolsTabView: View {
                     if let sub = opt.subtitle {
                         Text("\(opt.name)  (\(sub))")
                     } else {
-                        Text(opt.name)
+                        Text(L10n.t(opt.name))
                     }
                 }
             }
@@ -1112,7 +1112,7 @@ struct ToolsTabView: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(currentTitle)
+                Text(L10n.t(currentTitle))
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
@@ -1217,7 +1217,7 @@ struct PatchNoResolveSheet: View {
 
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(sourceName.isEmpty ? "当前配置（粘贴）" : sourceName).font(.system(size: 10, weight: .semibold))
+                    Text(L10n.t(sourceName.isEmpty ? "当前配置（粘贴）" : sourceName)).font(.system(size: 10, weight: .semibold))
                     TextEditor(text: $input)
                         .font(.system(size: 10, design: .monospaced))
                         .frame(minWidth: 260, minHeight: 220)
@@ -1225,7 +1225,7 @@ struct PatchNoResolveSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("修补结果").font(.system(size: 10, weight: .semibold))
-                    Text(output.isEmpty ? "— 点击「修补当前配置」后显示 —" : output)
+                    Text(L10n.t(output.isEmpty ? "— 点击「修补当前配置」后显示 —" : output))
                         .font(.system(size: 10, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(minWidth: 260, maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
@@ -1235,13 +1235,13 @@ struct PatchNoResolveSheet: View {
             }
 
             if !output.isEmpty {
-                Text(changed == 0
+                Text(L10n.t(changed == 0
                      ? "未发现需要修改的规则（已全部带 no-resolve）。"
-                     : "已为 \(changed) 条规则追加 no-resolve。")
+                     : "已为 \(changed) 条规则追加 no-resolve。"))
                     .font(.system(size: 11, weight: .semibold))
             }
             if let saveError {
-                Text(saveError).font(.system(size: 10)).foregroundStyle(.red)
+                Text(L10n.t(saveError)).font(.system(size: 10)).foregroundStyle(.red)
             }
 
             Text("注意：直接修改订阅配置会在下次订阅更新时被覆盖。请把结果另存为本地配置并切换使用，或关闭该订阅的自动更新。")

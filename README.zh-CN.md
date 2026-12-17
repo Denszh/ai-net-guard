@@ -22,8 +22,8 @@
 
 AI NetGuard 是一款原生 **macOS & Windows** AI 出站防漏守护工具，实时盯紧电脑上每个 AI 应用的实际网络出口，在代理掉落、节点后台换 IP 或直连偷跑发生的那一秒自动拦截，保护账号安全。零第三方依赖、无需安装系统扩展，下载即可使用。
 
-- **macOS**：原生 SwiftUI + AppKit 菜单栏应用，支持 Liquid Glass 液态玻璃界面，已接入 Apple Developer ID 签名与公证（下载后可直接双击打开，启动即弹控制面板并防止重复多开）。
-- **Windows 10/11**：纯 Go + WebView2 原生桌面应用（`AI-NetGuard.exe` 独立窗口 + 系统托盘），提供标准 `Setup.exe` 安装向导、便携版（x64 / ARM64）以及完整进程与虚拟网卡防护。
+- **macOS**：原生 SwiftUI + AppKit 菜单栏应用，支持 Liquid Glass 液态玻璃界面，已接入 Apple Developer ID 签名与公证（下载后可直接双击打开，启动即弹控制面板并防止重复多开）。界面跟随系统语言自动切换中文 / English。
+- **Windows 10/11**：纯 Go + WebView2 原生桌面应用（`AI-NetGuard.exe` 独立窗口 + 系统托盘），提供标准 `Setup.exe` 安装向导、便携版（x64 / ARM64）以及完整进程与虚拟网卡防护。界面跟随系统语言自动切换中文 / English。
 
 普通代理软件只负责转发流量，并不替你的账号兜底。当代理重启、节点切换闪断、上游在后台悄悄换 IP、某些桌面子进程忽略本地代理端口，或者电脑休眠唤醒时 Wi-Fi 比代理早连上几秒，Claude、Antigravity、Cursor、ChatGPT 等桌面端和 CLI 就会静默回退到本机真实公网直连。AI NetGuard 会实时监测每个进程的实际出口，在安全闸门转发前实时核验出口 IP，一旦发现异常立刻冻结或阻断。
 

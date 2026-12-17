@@ -44,7 +44,7 @@ struct ConnectionsTabView: View {
         VStack(spacing: 8) {
             Picker("", selection: $subTab) {
                 ForEach(ConnectionsSubTab.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(L10n.t(item.rawValue)).tag(item)
                 }
             }
             .pickerStyle(.segmented)
@@ -100,7 +100,7 @@ struct ConnectionsTabView: View {
                         .foregroundStyle(palette.textPrimary)
                 }
                 Spacer()
-                Text(subTab == .live ? "\(filteredConnections.count) 条" : "\(filteredSessions.count) 会话")
+                Text(L10n.t(subTab == .live ? "\(filteredConnections.count) 条" : "\(filteredSessions.count) 会话"))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
             }
@@ -222,10 +222,10 @@ struct ConnectionsTabView: View {
 
     private func kpiBox(title: String, value: String, color: Color) -> some View {
         VStack(spacing: 1) {
-            Text(value)
+            Text(L10n.t(value))
                 .font(.system(size: 13.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(color)
-            Text(title)
+            Text(L10n.t(title))
                 .font(.system(size: 9.5))
                 .foregroundStyle(palette.textSecondary)
         }
@@ -242,10 +242,10 @@ struct ConnectionsTabView: View {
                 Circle()
                     .fill(sess.isActive ? palette.safe : palette.textMuted.opacity(0.5))
                     .frame(width: 6, height: 6)
-                Text(sess.appName)
+                Text(L10n.t(sess.appName))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text(sess.processName)
+                Text(L10n.t(sess.processName))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
@@ -277,7 +277,7 @@ struct ConnectionsTabView: View {
             Image(systemName: icon)
                 .font(.system(size: 24))
                 .foregroundStyle(palette.textSecondary)
-            Text(title)
+            Text(L10n.t(title))
                 .font(.system(size: 12))
                 .foregroundStyle(palette.textSecondary)
             Spacer()
@@ -286,7 +286,7 @@ struct ConnectionsTabView: View {
 
     private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
+            Text(L10n.t(title))
                 .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
@@ -301,7 +301,7 @@ struct ConnectionsTabView: View {
         let rColor = palette.color(for: record.routeKind)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text(appName)
+                Text(L10n.t(appName))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Text("\(record.processName)(\(record.pid))")
@@ -311,7 +311,7 @@ struct ConnectionsTabView: View {
                 StatusBadge(text: record.routeKind.shortLabel, color: rColor)
             }
             HStack(spacing: 4) {
-                Text(record.proto)
+                Text(L10n.t(record.proto))
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
                 Text("\(record.localEndpoint) → \(record.remoteEndpoint)")
@@ -319,7 +319,7 @@ struct ConnectionsTabView: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 Spacer()
-                Text(record.state)
+                Text(L10n.t(record.state))
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
             }

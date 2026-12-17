@@ -21,6 +21,8 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/tui"
 	"github.com/Denszh/ai-net-guard/windows/internal/updater"
 	"github.com/Denszh/ai-net-guard/windows/internal/web"
+
+	"github.com/Denszh/ai-net-guard/windows/internal/i18n"
 )
 
 func main() {
@@ -202,13 +204,13 @@ func runDaemon(subArgs []string, headless bool) int {
 					return
 				case <-t.C:
 					st := eng.State()
-					ks := "断网保护:关"
+					ks := i18n.Translate("断网保护:关")
 					if st.KillSwitchPauseRemainSec > 0 {
-						ks = fmt.Sprintf("暂停:%dm", (st.KillSwitchPauseRemainSec+59)/60)
+						ks = i18n.Translate(fmt.Sprintf("暂停:%dm", (st.KillSwitchPauseRemainSec+59)/60))
 					} else if st.KillSwitchEffectivelyOn {
-						ks = "断网保护:开"
+						ks = i18n.Translate("断网保护:开")
 					}
-					exit := "未探测"
+					exit := i18n.Translate("未探测")
 					if st.ClaudeProbe != nil && st.ClaudeProbe.IP != "" {
 						exit = fmt.Sprintf("%s %s", st.ClaudeProbe.Country, st.ClaudeProbe.IP)
 					}
@@ -221,8 +223,8 @@ func runDaemon(subArgs []string, headless bool) int {
 	eng.Start()
 	defer eng.Stop()
 
-	fmt.Printf("AI NetGuard v%s 已启动\n", models.AppVersion)
-	fmt.Printf("本地控制台地址: %s\n", srv.URL())
+	fmt.Printf("%s", i18n.Translate(fmt.Sprintf("AI NetGuard v%s 已启动\n", models.AppVersion)))
+	fmt.Printf("%s", i18n.Translate(fmt.Sprintf("本地控制台地址: %s\n", srv.URL())))
 
 	if !noBrowser && !browserMode {
 		go func() {

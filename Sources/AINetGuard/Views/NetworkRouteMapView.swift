@@ -161,7 +161,7 @@ struct NetworkRouteMapView: View {
                                         size: 13,
                                         appNameHint: item.config.name
                                     )
-                                    Text(item.config.name)
+                                    Text(L10n.t(item.config.name))
                                         .font(.system(size: 10.5, weight: (isHighlighted || inTopology) ? .semibold : .medium))
                                         .lineLimit(1)
                                     if item.config.isPriority {
@@ -193,7 +193,7 @@ struct NetworkRouteMapView: View {
 
             topologySection
         }
-        .help(compact ? "点击左侧应用或右侧出口可高亮跟踪单条完整链路，再次点击恢复全部" : "")
+        .help(L10n.t(compact ? "点击左侧应用或右侧出口可高亮跟踪单条完整链路，再次点击恢复全部" : ""))
     }
 
     private var headerRow: some View {
@@ -282,7 +282,7 @@ struct NetworkRouteMapView: View {
                         Circle()
                             .fill(latency.color)
                             .frame(width: 5.5, height: 5.5)
-                        Text(latency.text)
+                        Text(L10n.t(latency.text))
                             .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(latency.color)
                             .lineLimit(1)
@@ -544,7 +544,7 @@ struct NetworkRouteMapView: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 3) {
-                    Text(snap.config.name)
+                    Text(L10n.t(snap.config.name))
                         .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
@@ -555,7 +555,7 @@ struct NetworkRouteMapView: View {
                             .foregroundStyle(palette.warning)
                     }
                 }
-                Text(subText)
+                Text(L10n.t(subText))
                     .font(.system(size: compact ? 8.5 : 9.5, design: .monospaced))
                     .foregroundStyle(hasLeak ? palette.danger : palette.textSecondary)
                     .lineLimit(1)
@@ -630,7 +630,7 @@ struct NetworkRouteMapView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 1.5) {
-                    Text(tunnelHealth.detectedProxyAppName ?? "本地代理")
+                    Text(L10n.t(tunnelHealth.detectedProxyAppName ?? "本地代理"))
                         .font(.system(size: compact ? 9.5 : 11, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
@@ -643,7 +643,7 @@ struct NetworkRouteMapView: View {
                                 .frame(width: 4.5, height: 4.5)
                                 .opacity(dotPulseOpacity)
                         }
-                        Text(subLabel)
+                        Text(L10n.t(subLabel))
                             .font(.system(size: compact ? 8 : 9, design: .monospaced))
                             .foregroundStyle(allBypassed ? palette.danger : (isProxyOnline ? palette.safe : palette.warning))
                             .lineLimit(1)
@@ -712,19 +712,19 @@ struct NetworkRouteMapView: View {
         return HStack(spacing: compact ? 4.5 : 6.5) {
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 1.5) {
-                Text(title)
+                Text(L10n.t(title))
                     .font(.system(size: compact ? 10 : 11.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(isBad ? palette.danger : palette.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
-                Text(subtitle)
+                Text(L10n.t(subtitle))
                     .font(.system(size: compact ? 8 : 9.5, design: .monospaced))
                     .foregroundStyle(isBad ? palette.danger : (isHighlighted ? accent : palette.textSecondary))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
 
-            Text(CountryFlag.emoji(for: probe?.country))
+            Text(L10n.t(CountryFlag.emoji(for: probe?.country)))
                 .font(.system(size: compact ? 14.5 : 19))
                 .frame(width: compact ? 17 : 23)
 

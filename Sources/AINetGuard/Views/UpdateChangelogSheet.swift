@@ -179,7 +179,7 @@ struct UpdateChangelogSheet: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 8) {
-                Text(headerTitle)
+                Text(L10n.t(headerTitle))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
 
@@ -188,7 +188,7 @@ struct UpdateChangelogSheet: View {
                         .controlSize(.mini)
                 }
 
-                Text(headerSubtitle)
+                Text(L10n.t(headerSubtitle))
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)
@@ -204,18 +204,18 @@ struct UpdateChangelogSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
-                        Text(
+                        Text(L10n.t(
                             hasUpdate
                                 ? (summary.versionCount > 1 ? "\(summary.versionCount) 个版本 · \(summary.versionRangeText)" : "版本 v\(summary.toVersion)")
                                 : (showHistoryVersions ? "近期 \(summary.versionCount) 个版本 · \(summary.versionRangeText)" : "版本 v\(UpdateManager.currentVersion)")
-                        )
+                        ))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textMuted)
 
                         Spacer()
 
                         if !hasUpdate {
-                            Button(showHistoryVersions ? "仅看当前版本" : "查看更早版本") {
+                            Button(L10n.t(showHistoryVersions ? "仅看当前版本" : "查看更早版本")) {
                                 withAnimation(.easeInOut(duration: 0.15)) {
                                     showHistoryVersions.toggle()
                                 }
@@ -233,7 +233,7 @@ struct UpdateChangelogSheet: View {
                         if !catItems.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 7) {
-                                    Text(category.rawValue)
+                                    Text(L10n.t(category.rawValue))
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                     Text("\(catItems.count)")
@@ -296,18 +296,18 @@ struct UpdateChangelogSheet: View {
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(palette.warning)
                         }
-                        Text(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "感谢 Star" : "点个 Star"))
+                        Text(L10n.t(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "感谢 Star" : "点个 Star")))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
                     }
                 }
                 .buttonStyle(.plain)
                 .disabled(starStore.isStarring || starStore.isStarred)
-                .help(starStore.isStarred ? "已点亮 Star，感谢支持" : "通过本机 GitHub CLI 自动点亮或打开 GitHub 仓库")
+                .help(L10n.t(starStore.isStarred ? "已点亮 Star，感谢支持" : "通过本机 GitHub CLI 自动点亮或打开 GitHub 仓库"))
 
                 Spacer()
 
-                Button(hasUpdate ? "稍后" : "关闭") {
+                Button(L10n.t(hasUpdate ? "稍后" : "关闭")) {
                     onDismiss()
                 }
                 .controlSize(.regular)
@@ -412,7 +412,7 @@ struct UpdateChangelogSheet: View {
                 .disabled(true)
 
         case .error:
-            Button(hasUpdate ? "重试升级" : "重试检查") {
+            Button(L10n.t(hasUpdate ? "重试升级" : "重试检查")) {
                 Task {
                     if hasUpdate {
                         await updater.downloadAndInstallUpdate(
@@ -449,7 +449,7 @@ struct UpdateChangelogSheet: View {
 
     private func formattedItemText(_ text: String, version: String, showVersionTag: Bool) -> AttributedString {
         var result = AttributedString()
-        let parts = text.split(separator: "`", omittingEmptySubsequences: false)
+        let parts = L10n.t(text).split(separator: "`", omittingEmptySubsequences: false)
         for (idx, part) in parts.enumerated() {
             let isMatchedCode = (idx % 2 == 1) && (idx < parts.count - 1) && part.count <= 36
             var seg = AttributedString(isMatchedCode ? String(part) : (idx % 2 == 1 ? "`" + String(part) : String(part)))
@@ -512,7 +512,7 @@ struct IssueFeedbackSheet: View {
                             .foregroundStyle(palette.textSecondary)
                         Picker("", selection: $kind) {
                             ForEach(FeedbackKind.allCases) { item in
-                                Text(item.rawValue).tag(item)
+                                Text(L10n.t(item.rawValue)).tag(item)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -562,7 +562,7 @@ struct IssueFeedbackSheet: View {
                         .foregroundStyle(palette.textPrimary)
 
                     if includeDiagnostics {
-                        Text(sanitizedDiag)
+                        Text(L10n.t(sanitizedDiag))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -591,7 +591,7 @@ struct IssueFeedbackSheet: View {
                         copiedFeedback = false
                     }
                 } label: {
-                    Text(copiedFeedback ? "✓ 已复制" : "复制信息")
+                    Text(L10n.t(copiedFeedback ? "✓ 已复制" : "复制信息"))
                         .font(.system(size: 11))
                 }
                 .controlSize(.small)
