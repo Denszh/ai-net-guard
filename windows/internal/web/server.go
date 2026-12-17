@@ -3,8 +3,8 @@ package web
 import (
 	"embed"
 	"encoding/json"
-	"io"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -21,7 +21,7 @@ import (
 	"github.com/Denszh/ai-net-guard/windows/internal/rules"
 )
 
-//go:embed static/index.html
+//go:embed static/index.html static/i18n.js
 var staticFS embed.FS
 
 type Server struct {
@@ -58,6 +58,7 @@ func Start(eng *engine.MonitorEngine, preferredPort int) (*Server, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/i18n.js", s.handleI18nJS)
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/probe", s.handleProbe)
@@ -108,6 +109,16 @@ func (s *Server) Close() {
 	if s.listener != nil {
 		_ = s.listener.Close()
 	}
+}
+
+func (s *Server) handleI18nJS(w http.ResponseWriter, r *http.Request) {
+	data, err := staticFS.ReadFile("static/i18n.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

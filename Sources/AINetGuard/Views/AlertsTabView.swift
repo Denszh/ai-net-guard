@@ -79,15 +79,15 @@ struct AlertsTabView: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 StatusBadge(text: badgeTitle, color: color, filled: true)
-                Text(alert.appName)
+                Text(L10n.t(alert.appName))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Text(Self.dateFormatter.string(from: alert.timestamp))
+                Text(L10n.t(Self.dateFormatter.string(from: alert.timestamp)))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(palette.textSecondary)
             }
-            Text(alert.message)
+            Text(L10n.t(alert.message))
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textPrimary)
             Text("PID \(alert.pid) · \(alert.localEndpoint) → \(alert.remoteEndpoint)")

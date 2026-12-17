@@ -50,7 +50,7 @@ final class SettingsWindowController {
         let initialSize = size(for: engine.settings.settingsLayout)
         let win = NSWindow(contentViewController: host)
         win.setContentSize(initialSize)
-        win.title = "AI NetGuard 设置"
+        win.title = L10n.t("AI NetGuard 设置")
         win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden

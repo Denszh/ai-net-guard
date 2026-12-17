@@ -156,7 +156,7 @@ struct OverviewTabView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(palette.tunnel)
             }
-            Text(notice)
+            Text(L10n.t(notice))
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
@@ -259,7 +259,7 @@ struct OverviewTabView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
 
-                Text(effectivelyActive ? engine.settings.killSwitchAction.shortLabel : (engine.isKillSwitchPaused ? "已暂停" : "仅监控"))
+                Text(L10n.t(effectivelyActive ? engine.settings.killSwitchAction.shortLabel : (engine.isKillSwitchPaused ? "已暂停" : "仅监控")))
                     .font(.system(size: 10, weight: .medium))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -387,7 +387,7 @@ struct OverviewTabView: View {
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .help(gp.running ? "本地安全闸门 127.0.0.1:\(port) → \(up)" : gp.lastError)
+                        .help(L10n.t(gp.running ? "本地安全闸门 127.0.0.1:\(port) → \(up)" : gp.lastError))
 
                         if s.hasClaudeEnabled && h.claudeBoundToGuardProxy {
                             StatusBadge(text: "Claude 已接入", color: palette.safe)
@@ -400,7 +400,7 @@ struct OverviewTabView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isCollapsed ? "展开详情" : "收起详情")
+                .help(L10n.t(isCollapsed ? "展开详情" : "收起详情"))
 
                 Toggle("", isOn: Binding(
                     get: { engine.settings.guardProxyEnabled },
@@ -426,7 +426,7 @@ struct OverviewTabView: View {
 
                 HStack(spacing: 6) {
                     if s.hasClaudeEnabled {
-                        Button(h.claudeBoundToGuardProxy ? "取消接入" : "接入 Claude") {
+                        Button(L10n.t(h.claudeBoundToGuardProxy ? "取消接入" : "接入 Claude")) {
                             _ = engine.bindClaudeToGuardProxy(!h.claudeBoundToGuardProxy)
                         }
                         .buttonStyle(.borderedProminent)
@@ -503,7 +503,7 @@ struct OverviewTabView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(drill.passed ? palette.safe : palette.danger)
                 } else if let bindMsg = engine.claudeGateBindFeedback {
-                    Text(bindMsg)
+                    Text(L10n.t(bindMsg))
                         .font(.system(size: 10))
                         .foregroundStyle(palette.tunnel)
                 }
@@ -527,7 +527,7 @@ struct KillSwitchPauseControl: View {
         if engine.settings.killSwitchEnabled {
             if engine.isKillSwitchPaused {
                 HStack(spacing: 4) {
-                    Text(engine.killSwitchPauseRemainingText ?? "00:00")
+                    Text(L10n.t(engine.killSwitchPauseRemainingText ?? "00:00"))
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.warning)
                     Button("恢复") {
@@ -587,7 +587,7 @@ struct GlobalTrafficChartView: View {
     var body: some View {
         VStack(spacing: 5) {
             HStack(spacing: 6) {
-                Text(compact ? "总流量" : "最近流量趋势")
+                Text(L10n.t(compact ? "总流量" : "最近流量趋势"))
                     .font(.system(size: compact ? 10 : 11.5, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
 
@@ -599,7 +599,7 @@ struct GlobalTrafficChartView: View {
                                 mode = item
                             }
                         } label: {
-                            Text(item.rawValue)
+                            Text(L10n.t(item.rawValue))
                                 .font(.system(size: compact ? 8.5 : 9.5, weight: selected ? .semibold : .medium))
                                 .padding(.horizontal, 5.5)
                                 .padding(.vertical, 1.5)
@@ -705,7 +705,7 @@ struct GlobalTrafficChartView: View {
                     AxisMarks(position: .leading, values: .automatic(desiredCount: compact ? 2 : 3)) { value in
                         AxisValueLabel {
                             if let bps = value.as(Double.self) {
-                                Text(ByteFormatter.compactSpeed(bps))
+                                Text(L10n.t(ByteFormatter.compactSpeed(bps)))
                                     .font(.system(size: compact ? 8 : 9, design: .monospaced))
                                     .foregroundStyle(palette.textSecondary)
                             }
@@ -760,7 +760,7 @@ struct SecurityHealthStrip: View {
                 label: compact ? "WebRTC" : "WebRTC 防漏",
                 state: webRTCBadgeState.state
             )
-            .help(webRTCBadgeState.help)
+            .help(L10n.t(webRTCBadgeState.help))
             checkPill(
                 label: compact ? "切网护航" : "休眠切网护航",
                 state: engine.isGuardEscorting ? .active : .ok
@@ -790,7 +790,7 @@ struct SecurityHealthStrip: View {
                 HStack(spacing: 3.5) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
-                    Text(compact ? "复检" : "网络卡顿？立即复检")
+                    Text(L10n.t(compact ? "复检" : "网络卡顿？立即复检"))
                         .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -826,7 +826,7 @@ struct SecurityHealthStrip: View {
             Image(systemName: info.icon)
                 .font(.system(size: compact ? 9.5 : 11))
                 .foregroundStyle(info.color)
-            Text(label)
+            Text(L10n.t(label))
                 .font(.system(size: compact ? 9.5 : 10.5, weight: .medium))
                 .foregroundStyle(state == .off ? palette.textMuted : palette.textSecondary)
                 .lineLimit(1)
@@ -980,7 +980,7 @@ struct AppMonitorRow: View {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 5) {
-                            Text(snapshot.config.name)
+                            Text(L10n.t(snapshot.config.name))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
@@ -1001,11 +1001,11 @@ struct AppMonitorRow: View {
                             Spacer(minLength: 4)
 
                             StatusBadge(text: statusBadge.text, color: statusBadge.color)
-                                .help(statusBadgeTooltip)
+                                .help(L10n.t(statusBadgeTooltip))
                         }
 
                         HStack(spacing: 6) {
-                            Text(subtitleText)
+                            Text(L10n.t(subtitleText))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(hasMetaAlert ? palette.danger : palette.textSecondary)
                                 .lineLimit(1)
@@ -1108,7 +1108,7 @@ struct AppMonitorRow: View {
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     Spacer()
-                    Text(conn.routeKind.shortLabel)
+                    Text(L10n.t(conn.routeKind.shortLabel))
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(rColor)
                 }
@@ -1256,7 +1256,7 @@ struct AppMonitorRow: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
                     .frame(width: 68, alignment: .leading)
-                Text(configuredText)
+                Text(L10n.t(configuredText))
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1267,9 +1267,9 @@ struct AppMonitorRow: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(explicitConns.isEmpty ? palette.textMuted : palette.safe)
                     .frame(width: 68, alignment: .leading)
-                Text(explicitConns.isEmpty
+                Text(L10n.t(explicitConns.isEmpty
                      ? (cfg.requireExplicitProxy ? "0 条（暂无显式连入本地代理端口）" : "未要求显式端口")
-                     : "\(explicitConns.count) 条显式代理 · \(explicitProcs)")
+                     : "\(explicitConns.count) 条显式代理 · \(explicitProcs)"))
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(explicitConns.isEmpty ? palette.textMuted : palette.safe)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1532,10 +1532,10 @@ struct HelpGlossaryPopoverView: View {
 
             ForEach(items, id: \.title) { item in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
+                    Text(L10n.t(item.title))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.tunnel)
-                    Text(item.detail)
+                    Text(L10n.t(item.detail))
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -1446,12 +1446,12 @@ final class MonitorEngine: ObservableObject {
             for alert in newAlerts {
                 let content = UNMutableNotificationContent()
                 switch alert.severity {
-                case "leak": content.title = "🚨 AI 直连泄漏告警"
-                case "webrtc_leak": content.title = "📡 WebRTC / UDP 泄漏告警"
-                case "killswitch": content.title = "🛡️ 断网保护已触发"
-                default: content.title = "⚠️ AI 出口异常"
+                case "leak": content.title = L10n.t("🚨 AI 直连泄漏告警")
+                case "webrtc_leak": content.title = L10n.t("📡 WebRTC / UDP 泄漏告警")
+                case "killswitch": content.title = L10n.t("🛡️ 断网保护已触发")
+                default: content.title = L10n.t("⚠️ AI 出口异常")
                 }
-                content.body = alert.message
+                content.body = L10n.t(alert.message)
                 content.sound = .default
                 let req = UNNotificationRequest(identifier: alert.id.uuidString, content: content, trigger: nil)
                 UNUserNotificationCenter.current().add(req)

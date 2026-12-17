@@ -16,6 +16,7 @@ enum SelfTest {
         allPassed = runProxyControllerTests() && allPassed
         allPassed = runGuardProxyTests() && allPassed
         allPassed = runSessionScannerTests() && allPassed
+        allPassed = runLocalizationTests() && allPassed
         return allPassed
     }
 
@@ -1936,5 +1937,48 @@ enum SelfTest {
                 print("  - \(c.processName)(\(c.pid)) \(c.proto) \(c.localEndpoint) -> \(c.remoteEndpoint) [\(c.routeKind.rawValue)]")
             }
         }
+    }
+
+    static func runLocalizationTests() -> Bool {
+        var passed = 0
+        var failed = 0
+        func check(_ cond: Bool, _ name: String) {
+            if cond { passed += 1 } else { failed += 1; print("FAIL [l10n] \(name)") }
+        }
+        check(L10n.isEnglish(preferredLanguages: ["en-US", "zh-Hans-CN"]), "英文首选语言识别为英文")
+        check(L10n.isEnglish(preferredLanguages: ["en"]), "en 识别为英文")
+        check(!L10n.isEnglish(preferredLanguages: ["zh-Hans-CN", "en-US"]), "中文首选语言不切英文")
+        check(!L10n.isEnglish(preferredLanguages: []), "空语言列表默认中文")
+        check(L10n.translate("安全闸门") == "Security Gate", "精确匹配")
+        check(L10n.translate("应用监控 (3)") == "App Monitoring (3)", "模板占位符回填")
+        check(L10n.translate("不存在的字符串 XYZ") == "不存在的字符串 XYZ", "未知字符串原样返回")
+        let cjk = try! NSRegularExpression(pattern: "[\\u4e00-\\u9fff]")
+        let ph = try! NSRegularExpression(pattern: "\\{[0-9]+\\}")
+        var tableOK = true
+        for (zh, en) in L10n.enTable {
+            if en.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { tableOK = false; break }
+            let enRange = NSRange(location: 0, length: (en as NSString).length)
+            if cjk.firstMatch(in: en, range: enRange) != nil { tableOK = false; break }
+            let zhPh = Set(matches(ph, zh))
+            let enPh = Set(matches(ph, en))
+            if zhPh != enPh { tableOK = false; break }
+        }
+        check(tableOK, "英文翻译表非空、无中文、占位符一致")
+        check(L10n.enTable.count > 500, "翻译表覆盖主要界面文案")
+        if let stringsPath = Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil, forLocalization: "en"),
+           let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: String] {
+            check(dict["安全闸门"] == "Security Gate", "英文 Localizable.strings 可读取")
+            check(dict["应用监控 (%lld)"] == "App Monitoring (%lld)", "英文格式化文案存在")
+        } else if Bundle.main.bundleURL.pathExtension == "app" {
+            check(false, "应用包内应包含 en.lproj/Localizable.strings")
+        }
+        print("Localization tests: \(passed) passed, \(failed) failed")
+        return failed == 0
+    }
+
+    private static func matches(_ regex: NSRegularExpression, _ text: String) -> [String] {
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        return regex.matches(in: text, range: range).map { ns.substring(with: $0.range) }
     }
 }

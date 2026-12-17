@@ -133,7 +133,7 @@ struct PopoverRootView: View {
                                 appNameHint: engine.tunnelHealth.detectedProxyAppName
                             )
                         }
-                        Text(engine.tunnelHealth.detectedProxySource)
+                        Text(L10n.t(engine.tunnelHealth.detectedProxySource))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
@@ -224,7 +224,7 @@ struct PopoverRootView: View {
                     selectedTab = tab
                 } label: {
                     HStack(spacing: 4) {
-                        Text(tab.rawValue)
+                        Text(L10n.t(tab.rawValue))
                             .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                         if tab == .alerts && !engine.alerts.isEmpty {
                             Text("\(engine.alerts.count)")
@@ -308,7 +308,7 @@ struct PopoverRootView: View {
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(palette.warning)
                             }
-                            Text(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "已 Star" : "Star"))
+                            Text(L10n.t(starStore.isStarring ? "点亮中…" : (starStore.isStarred ? "已 Star" : "Star")))
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
                                 .foregroundStyle(palette.textPrimary)
@@ -321,7 +321,7 @@ struct PopoverRootView: View {
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
                     .disabled(starStore.isStarring || starStore.isStarred)
-                    .help(starStore.isStarred ? "已点亮 Star，感谢支持" : "为 AI NetGuard 点亮 GitHub Star")
+                    .help(L10n.t(starStore.isStarred ? "已点亮 Star，感谢支持" : "为 AI NetGuard 点亮 GitHub Star"))
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
@@ -656,7 +656,7 @@ struct StatusBadge: View {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)
-            Text(text)
+            Text(L10n.t(text))
                 .font(.system(size: 10, weight: .semibold))
         }
         .padding(.horizontal, 7.5)
@@ -693,7 +693,7 @@ struct TunnelPill: View {
             Circle()
                 .fill(active ? palette.safe : palette.textMuted.opacity(0.5))
                 .frame(width: 5, height: 5)
-            Text(label)
+            Text(L10n.t(label))
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(palette.textPrimary)
         }

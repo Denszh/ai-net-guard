@@ -158,7 +158,7 @@ struct StatsTabView: View {
             VStack(spacing: 10) {
                 Picker("", selection: $range) {
                     ForEach(StatsRange.allCases) { r in
-                        Text(r.rawValue).tag(r)
+                        Text(L10n.t(r.rawValue)).tag(r)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -239,7 +239,7 @@ struct StatsTabView: View {
                     Button {
                         applyPreset(preset)
                     } label: {
-                        Text(preset.rawValue)
+                        Text(L10n.t(preset.rawValue))
                             .font(.system(size: 10, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? palette.tunnel : palette.textSecondary)
                             .padding(.horizontal, 7)
@@ -330,13 +330,13 @@ struct StatsTabView: View {
 
     private func kpiCard(title: String, value: String, subtitle: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
+            Text(L10n.t(title))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(palette.textSecondary)
-            Text(value)
+            Text(L10n.t(value))
                 .font(.system(size: 16, weight: .bold, design: .monospaced))
                 .foregroundStyle(color)
-            Text(subtitle)
+            Text(L10n.t(subtitle))
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
@@ -432,7 +432,7 @@ struct StatsTabView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(chartHeaderTitle)
+                Text(L10n.t(chartHeaderTitle))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
@@ -471,7 +471,7 @@ struct StatsTabView: View {
                         .foregroundStyle(palette.textMuted.opacity(0.35))
                     AxisValueLabel {
                         if let bytes = value.as(Double.self) {
-                            Text(ByteFormatter.total(UInt64(max(0, bytes))))
+                            Text(L10n.t(ByteFormatter.total(UInt64(max(0, bytes)))))
                                 .font(.system(size: 8.5, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                         }
@@ -494,7 +494,7 @@ struct StatsTabView: View {
                 .foregroundStyle(palette.textSecondary)
 
             if items.isEmpty {
-                Text(includesToday ? "等待采样累计..." : "所选时间范围内暂无采样数据")
+                Text(L10n.t(includesToday ? "等待采样累计..." : "所选时间范围内暂无采样数据"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary)
             } else {
@@ -504,7 +504,7 @@ struct StatsTabView: View {
                         AppIconView(bundlePath: item.bundlePath, fallbackSymbol: item.iconSymbol, size: 18)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(item.name)
+                                Text(L10n.t(item.name))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.textPrimary)
                                 Spacer()

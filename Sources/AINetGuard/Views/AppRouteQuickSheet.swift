@@ -73,7 +73,7 @@ struct AppRouteQuickSheet: View {
                     universalActionsCard
 
                     if let feedbackMessage {
-                        Text(feedbackMessage)
+                        Text(L10n.t(feedbackMessage))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(feedbackIsError ? palette.danger : palette.safe)
                             .padding(.horizontal, 10)
@@ -88,13 +88,13 @@ struct AppRouteQuickSheet: View {
 
                     if let generatedRulesPreview {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(detectedClientFormat == .shadowrocket
+                            Text(L10n.t(detectedClientFormat == .shadowrocket
                                  ? "已复制单应用独立模块（粘贴到 Shadowrocket「配置 → 模块」，切勿覆盖当前主 .conf）："
-                                 : "已复制替换规则（可直接粘贴覆盖代理客户端旧规则）：")
+                                 : "已复制替换规则（可直接粘贴覆盖代理客户端旧规则）："))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(palette.textSecondary)
                             ScrollView {
-                                Text(generatedRulesPreview)
+                                Text(L10n.t(generatedRulesPreview))
                                     .font(.system(size: 9.5, design: .monospaced))
                                     .foregroundStyle(palette.textPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,7 +181,7 @@ struct AppRouteQuickSheet: View {
                                     Task { await performHotSwitch(group: g.name, node: node) }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(isActive ? "✓ \(node)" : node)
+                                        Text(L10n.t(isActive ? "✓ \(node)" : node))
                                             .lineLimit(1)
                                         Spacer(minLength: 2)
                                         if let delay {

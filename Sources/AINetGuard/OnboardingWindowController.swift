@@ -70,7 +70,7 @@ final class OnboardingWindowController {
         let win = NSWindow(contentViewController: host)
         win.setContentSize(NSSize(width: 660, height: 560))
         win.minSize = NSSize(width: 620, height: 520)
-        win.title = "AI NetGuard 配置向导"
+        win.title = L10n.t("AI NetGuard 配置向导")
         win.styleMask = [.titled, .closable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden

@@ -117,6 +117,13 @@ build_for_arch() {
   cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
   chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
 
+  for lproj in en zh-Hans; do
+    if [ -d "$PROJECT_DIR/Sources/AINetGuard/Resources/${lproj}.lproj" ]; then
+      mkdir -p "$STAGE_APP/Contents/Resources/${lproj}.lproj"
+      cp "$PROJECT_DIR/Sources/AINetGuard/Resources/${lproj}.lproj/Localizable.strings" "$STAGE_APP/Contents/Resources/${lproj}.lproj/Localizable.strings"
+    fi
+  done
+
   if [ -d "$PROJECT_DIR/docs/icons" ]; then
     mkdir -p "$STAGE_APP/Contents/Resources/ClientIcons"
     for icon_file in shadowrocket.png clash-verge.png clash.png surge.png quantumultx.png loon.png surfboard.png singbox.png; do
@@ -239,6 +246,11 @@ SWIFT
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>AINetGuard</string>
     <key>CFBundleIconFile</key>

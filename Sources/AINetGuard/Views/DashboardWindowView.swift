@@ -145,7 +145,7 @@ struct DashboardWindowView: View {
                                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                                     .frame(width: 16)
                                     .foregroundStyle(isSelected ? palette.tunnel : palette.textSecondary)
-                                Text(tab.rawValue)
+                                Text(L10n.t(tab.rawValue))
                                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                                 Spacer()
@@ -259,7 +259,7 @@ struct DashboardWindowView: View {
                         Image(systemName: isReady ? "arrow.triangle.2.circlepath.circle.fill" : (updater.availableUpdate != nil ? "arrow.down.circle.fill" : "arrow.down.circle"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(isReady ? palette.safe : (updater.availableUpdate != nil ? palette.tunnel : palette.textSecondary))
-                        Text(isReady ? "重启更新 \(updater.availableUpdate?.version ?? "")" : (updater.availableUpdate.map { "更新 \($0.version)" } ?? "更新日志"))
+                        Text(L10n.t(isReady ? "重启更新 \(updater.availableUpdate?.version ?? "")" : (updater.availableUpdate.map { "更新 \($0.version)" } ?? "更新日志")))
                             .font(.system(size: 11.5, weight: .medium))
                         Spacer()
                     }
@@ -325,7 +325,7 @@ struct DashboardWindowView: View {
                         Circle()
                             .fill(palette.color(for: engine.overallStatus))
                             .frame(width: 6, height: 6)
-                        Text(engine.isKillSwitchPaused ? "保护已暂停" : engine.overallStatus.title)
+                        Text(L10n.t(engine.isKillSwitchPaused ? "保护已暂停" : engine.overallStatus.title))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                     }
@@ -401,7 +401,7 @@ struct DashboardWindowView: View {
                             Image(systemName: "checkmark.shield.fill")
                                 .foregroundStyle(palette.tunnel)
                         }
-                        Text(notice)
+                        Text(L10n.t(notice))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
                         Spacer()
@@ -599,10 +599,10 @@ struct DashboardWindowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(title)
+                    Text(L10n.t(title))
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(palette.textPrimary)
-                    Text(ksEnabled ? engine.settings.killSwitchAction.shortLabel : "仅监控")
+                    Text(L10n.t(ksEnabled ? engine.settings.killSwitchAction.shortLabel : "仅监控"))
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
@@ -610,7 +610,7 @@ struct DashboardWindowView: View {
                         .foregroundStyle(bannerColor)
                         .clipShape(Capsule())
                 }
-                Text(detail)
+                Text(L10n.t(detail))
                     .font(.system(size: 11))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
@@ -622,7 +622,7 @@ struct DashboardWindowView: View {
                 Button {
                     Task { await engine.runExitProbes() }
                 } label: {
-                    Label(engine.isProbing ? "测速中..." : "测一下网速", systemImage: "speedometer")
+                    Label(L10n.t(engine.isProbing ? "测速中..." : "测一下网速"), systemImage: "speedometer")
                         .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5.5)
@@ -681,7 +681,7 @@ struct DashboardWindowView: View {
                         .foregroundStyle(palette.textMuted)
                 }
 
-                Text(ByteFormatter.speed(engine.totalSpeedInBps))
+                Text(L10n.t(ByteFormatter.speed(engine.totalSpeedInBps)))
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.tunnel)
                     .lineLimit(1)
@@ -714,7 +714,7 @@ struct DashboardWindowView: View {
                     Spacer()
                 }
 
-                Text(probe?.ip ?? (probe?.country.map { "\($0) · \(probe?.colo ?? "域名分流")" } ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线")))
+                Text(L10n.t(probe?.ip ?? (probe?.country.map { "\($0) · \(probe?.colo ?? "域名分流")" } ?? (engine.tunnelHealth.proxyPortOpen ? "探测中..." : "代理离线"))))
                     .font(.system(size: 16, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
