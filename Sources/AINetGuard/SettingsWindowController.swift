@@ -33,7 +33,9 @@ final class SettingsWindowController {
         syncSize(for: engine.settings.settingsLayout, on: win, animate: false)
 
         if !isNew {
-            host?.rootView = AnyView(SettingsWindowView().environmentObject(engine))
+            host?.rootView = AnyView(
+                LocalizedRoot { SettingsWindowView().environmentObject(engine) }
+            )
         }
 
         if !win.isVisible {
@@ -43,7 +45,9 @@ final class SettingsWindowController {
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
-        let host = NSHostingController(rootView: AnyView(SettingsWindowView().environmentObject(engine)))
+        let host = NSHostingController(rootView: AnyView(
+            LocalizedRoot { SettingsWindowView().environmentObject(engine) }
+        ))
         host.sizingOptions = []
         self.host = host
 

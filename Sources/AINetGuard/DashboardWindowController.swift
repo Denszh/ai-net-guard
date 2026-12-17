@@ -28,7 +28,9 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         syncAppearance(engine.settings.themeMode, on: win)
 
         if !isNew {
-            host?.rootView = AnyView(DashboardWindowView().environmentObject(engine))
+            host?.rootView = AnyView(
+                LocalizedRoot { DashboardWindowView().environmentObject(engine) }
+            )
         }
 
         if !win.isVisible {
@@ -51,7 +53,9 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow(engine: MonitorEngine) -> NSWindow {
-        let host = NSHostingController(rootView: AnyView(DashboardWindowView().environmentObject(engine)))
+        let host = NSHostingController(rootView: AnyView(
+            LocalizedRoot { DashboardWindowView().environmentObject(engine) }
+        ))
         host.sizingOptions = []
         self.host = host
 

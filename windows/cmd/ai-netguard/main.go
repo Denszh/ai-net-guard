@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Denszh/ai-net-guard/windows/internal/cli"
+	"github.com/Denszh/ai-net-guard/windows/internal/config"
 	"github.com/Denszh/ai-net-guard/windows/internal/engine"
 	"github.com/Denszh/ai-net-guard/windows/internal/mcp"
 	"github.com/Denszh/ai-net-guard/windows/internal/models"
@@ -80,6 +81,7 @@ func run(args []string) int {
 
 func runDaemon(subArgs []string, headless bool) int {
 	platform.EnableVirtualTerminal()
+	i18n.SetOverride(config.LoadUILanguage())
 	port := 17899
 	if pStr := cli.ValueAfter("--port", subArgs); pStr != "" {
 		if p, err := strconv.Atoi(pStr); err == nil && p > 0 {

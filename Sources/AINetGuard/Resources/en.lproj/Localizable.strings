@@ -1,4 +1,7 @@
 /* AI NetGuard English localization (auto-generated) */
+"界面语言" = "Interface language";
+"跟随系统" = "Follow System";
+"简体中文" = "Simplified Chinese";
 
 "\n注：本检测使用随机域名，「生成防漏规则」只保护 AI 域名，随机域名仍会撞上你配置里原有的 IP 规则；需先给整份配置补 no-resolve 本项才会变绿。" = "Note: This check uses random domains. \"Generate leak protection rules\" only protects AI domains; random domains will still hit the existing IP rules in your config. You must add no-resolve to the entire config before this item turns green.";
 "  # 1. 拦截 QUIC (UDP 443)" = "# 1. Block QUIC (UDP 443)";

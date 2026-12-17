@@ -11,10 +11,12 @@ private struct GlassPanelRootWrapper: View {
     }
 
     var body: some View {
-        PopoverRootView()
-            .environmentObject(engine)
-            .modifier(GlassPanelSurface(glassTint: engine.settings.glassTint, isDark: palette.isDark))
-            .preferredColorScheme(engine.settings.themeMode.preferredScheme)
+        LocalizedRoot {
+            PopoverRootView()
+                .environmentObject(engine)
+        }
+        .modifier(GlassPanelSurface(glassTint: engine.settings.glassTint, isDark: palette.isDark))
+        .preferredColorScheme(engine.settings.themeMode.preferredScheme)
     }
 }
 
@@ -110,7 +112,12 @@ final class StatusItemController: NSObject {
     }
 
     private func setupLegacyPopover() {
-        let root = AnyView(PopoverRootView().environmentObject(engine))
+        let engine = self.engine
+        let root = AnyView(
+            LocalizedRoot {
+                PopoverRootView().environmentObject(engine)
+            }
+        )
         let host = NSHostingController(rootView: root)
         host.sizingOptions = []
         self.host = host

@@ -11,8 +11,8 @@ var (
 	englishValue             = false
 )
 
-// IsEnglish 根据 Windows 当前显示语言判断是否使用英文界面。
-func IsEnglish() bool {
+// systemIsEnglish 根据 Windows 当前显示语言判断是否使用英文界面。
+func systemIsEnglish() bool {
 	if !englishOnce {
 		lcid, _, _ := procGetUserDefaultUILang.Call()
 		primary := lcid & 0x3ff
