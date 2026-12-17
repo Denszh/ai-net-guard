@@ -669,6 +669,9 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.21": [
+            (.feature, "可以在应用内切换界面语言。")
+        ],
         "1.3.20": [
             (.feature, "界面跟随系统语言切换英文。")
         ],
