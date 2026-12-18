@@ -37,7 +37,7 @@ scripts/pr_safety_scan.sh <编号>        # 命中高风险 → 停下上报，�
 
 ## 2. 规范与错题（按需，不要全文加载）
 
-- `docs/code-standards.md`：12 条永久规范（STD-01…12）。提交前只看「0. 一张表看全」。
+- `docs/code-standards.md`：13 条永久规范（STD-01…13）。提交前只看「0. 一张表看全」。
 - `LESSONS.md`：错题本。**修 bug 前先 grep 标题**，看是否已有同类教训；修完在 commit 加 trailer `Lesson: L-xxx` / `Lesson: new` / `Lesson: none`。
 - `docs/ARCHITECTURE.md`：产品与系统架构（改 UI 结构或新增采集器时读）。
 
@@ -53,7 +53,7 @@ scripts/pr_safety_scan.sh <编号>        # 命中高风险 → 停下上报，�
 
 ## 4. 提交与 PR
 
-- 标题 Conventional Commits，**说明文字只用中文**（STD-13）。类型前缀和 `Lesson:` trailer 保留；不要英文句子，也不要中英混写。`scripts/commit_language.py` 会拦。
+- 标题 Conventional Commits，**提交标题、正文和 PR 标题只用英文**（STD-13）：`<type>(<scope>)?: <lowercase imperative summary>`，标题 ≤72 字符、不加句号；正文用英文分条，`Lesson:` trailer 保留。不要出现中文或全角标点。`scripts/commit_language.py` 会拦。
 - **修复类 PR 必须附带能在旧代码上 FAIL 的测试**（CI 会把你的测试文件放回 `main` 上跑：PASS = 假绿，编译失败 = 证据不足，都会被拦，见 STD-10）。
 - 按 `.github/pull_request_template.md` 逐项确认。
 - 门禁红了不要改门禁，改代码；确实认为门禁错了，单独开一个 `ci:` PR 说明理由，由人决定。
@@ -61,4 +61,4 @@ scripts/pr_safety_scan.sh <编号>        # 命中高风险 → 停下上报，�
 ## 5. 这套体系本身
 
 设计文档：`docs/agent-environment.md`（双环：交付快环 = 门禁；进化慢环 = 夜间复盘 → 错题本 → 三振晋升）。
-脚本索引：`scripts/` —— `repo_guards.py`（静态守卫）、`commit_language.py`（提交说明只用中文）、`verify_fix_first_fail.sh`（反假绿）、`pr_safety_scan.sh`（外部内容安全扫描）、`external_pr_guard.py`（外部 PR 守卫）、`nightly_review.py`（夜间复盘）、`setup_branch_protection.sh`（分支保护）。
+脚本索引：`scripts/` —— `repo_guards.py`（静态守卫）、`commit_language.py`（提交说明与 PR 标题只用英文）、`verify_fix_first_fail.sh`（反假绿）、`pr_safety_scan.sh`（外部内容安全扫描）、`external_pr_guard.py`（外部 PR 守卫）、`nightly_review.py`（夜间复盘）、`setup_branch_protection.sh`（分支保护）。

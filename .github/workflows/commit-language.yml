@@ -1,8 +1,8 @@
 name: Commit language
 
-# STD-13。单独成 workflow，避免挂进 ci.yml 的 edited 触发：
-# 改 PR 正文会取消正在跑的 macos / windows / repo-guards（它们共用 ci-${{ github.ref }}）。
-# 本 workflow 自己的并发组，只在标题或提交变化时重跑这一项。
+# STD-13. Standalone workflow so editing a PR body does not cancel ci.yml:
+# PR edited events would cancel macos / windows / repo-guards (shared ci-${{ github.ref }}).
+# Own concurrency group: only this job reruns when the title or commits change.
 on:
   push:
     branches: [main]
@@ -27,7 +27,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 提交说明只用中文 (STD-13)
+      - name: English Conventional Commits (STD-13)
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |

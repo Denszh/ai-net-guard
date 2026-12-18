@@ -48,7 +48,7 @@ Agent（以及人）在自主开发时会稳定地犯同一类错：
 | `AGENTS.md` | 入口 | 路由表：任务 → 契约 → 测试位置；硬约束 |
 | `docs/agent-setup-guide.md` | 入口 | 面向"帮用户配置环境"的 Agent（与本仓库开发无关） |
 | `docs/contracts/*.md` | 快环 | 子系统不变量 + 守护测试 + 已知失败模式 |
-| `docs/code-standards.md` | 慢环产出 | 永久规范 STD-01…12，标注由谁强制 |
+| `docs/code-standards.md` | 慢环产出 | 永久规范 STD-01…13，标注由谁强制 |
 | `LESSONS.md` | 慢环 | 错题本：规则 + 事故现场 + Seen 计数 |
 | `scripts/repo_guards.py` | 快环 | 静态守卫 |
 | `scripts/verify_fix_first_fail.sh` | 快环 | 反假绿 |

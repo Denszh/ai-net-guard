@@ -201,10 +201,10 @@ def apply(text: str, report: str, ready: list[str], today: str) -> None:
         LESSONS.write_text(text, encoding="utf-8")
         git("add", "LESSONS.md")
         git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-q", "-m", f"chore(lessons): 夜间复盘 {today} 更新 Seen 计数\n\nLesson: none")
+            "commit", "-q", "-m", f"chore(lessons): update Seen counts for {today}\n\nLesson: none")
         git("push", "-q", "-f", "origin", br)
         body = report + "\n\n> 由 `.github/workflows/nightly-review.yml` 自动生成。合并前请核对 Seen 计数是否合理。"
-        gh("pr", "create", "--base", "main", "--head", br, "--title", f"chore(lessons): 夜间复盘 {today}",
+        gh("pr", "create", "--base", "main", "--head", br, "--title", f"chore(lessons): nightly review {today}",
            "--body", body, "--label", TRACK_LABEL)
     else:
         print("LESSONS.md 无变化, 不开 PR。")

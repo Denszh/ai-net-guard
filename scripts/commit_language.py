@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""STD-13：提交说明只用中文。
+"""STD-13: commit messages and PR titles use English Conventional Commits.
 
-Conventional Commits 类型前缀、git trailer、路径、反引号代码和标识符
-（含连字符、下划线、数字、全大写缩写）不算第二种语言。
-除此之外，标题和正文必须有中文，且不能出现连续的英文句子。
+Enforced rules:
+- Header must use a Conventional Commits prefix, optional scope, optional `!`,
+  then `: ` and a non-empty English description.
+- Header is at most 72 characters and does not end with a period.
+- The whole message must be English: no CJK characters or full-width punctuation.
+- `Lesson:` and other git trailers remain allowed.
 
-用法:
-  python3 scripts/commit_language.py <base> <head>     # 检查 base..head 里新增的非 merge 提交
+Usage:
+  python3 scripts/commit_language.py <base> <head>     # check non-merge commits in base..head
   python3 scripts/commit_language.py --self-test
-  PR_TITLE=... python3 scripts/commit_language.py ...  # squash 用的 PR 标题一并检查
+  PR_TITLE=... python3 scripts/commit_language.py ...  # also check the squash PR title
 """
 from __future__ import annotations
 
@@ -20,78 +23,32 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-PREFIX_RE = re.compile(
-    r"^(?:feat|fix|perf|refactor|test|docs|chore|ci|build|revert|hotfix|bugfix)"
-    r"(?:\([^)\n]+\))?!?:\s*"
+HEADER_RE = re.compile(
+    r"^(?P<type>feat|fix|perf|refactor|test|docs|chore|ci|build|revert)"
+    r"(?:\([^()\r\n]+\))?!?:[ \t]+(?P<desc>\S.*)$"
 )
-TRAILER_RE = re.compile(
-    r"^(?:Lesson|Co-authored-by|Signed-off-by|Change-Id|Fixes|Refs|Reviewed-by|Acked-by):"
-)
-CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-TOKEN_RE = re.compile(
-    r"`[^`]*`"
-    r"|https?://\S+"
-    r"|(?<![A-Za-z])[A-Z][A-Z0-9]{1,}\b"
-    r"|(?<![A-Za-z0-9])[A-Za-z0-9_./:+#\\-]*[0-9_\-./][A-Za-z0-9_./:+#\\-]*"
-)
-# 同一行里连续三个英文词算句子。换行隔开的单个标识符不算。
-EN_RUN_RE = re.compile(r"(?:[A-Za-z]{2,})(?:[ \t]+[A-Za-z]{2,}){2,}")
-WORD_RE = re.compile(r"[A-Za-z]{2,}")
-# 单独成行时仍算进英文句子的虚词；普通标识符（Shadowrocket、direct）不算。
-FUNCTION_WORDS = {
-    "the", "and", "for", "with", "from", "into", "that", "this", "see", "also",
-    "are", "was", "were", "not", "but", "when", "then", "than", "via", "per",
-    "to", "of", "in", "on", "is", "at", "by", "as", "if", "or", "be", "it", "an",
-    "we", "you",
-}
-
-
-def prose(message: str) -> str:
-    lines: list[str] = []
-    for i, raw in enumerate(message.splitlines()):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if TRAILER_RE.match(line):
-            continue
-        if i == 0:
-            line = PREFIX_RE.sub("", line, count=1)
-        lines.append(line)
-    text = "\n".join(lines)
-    return TOKEN_RE.sub(" ", text)
-
-
-def has_english_sentence(text: str) -> bool:
-    """同一行三个英文词，或一段连续的非中文行里既有虚词又凑满三个词。
-
-    一行一个标识符（Shadowrocket / direct）以及并列的命令（git status / git diff）
-    没有虚词，不当成英文句子。折行的英文说明几乎总会带 the/and/see 这类虚词。
-    """
-    if EN_RUN_RE.search(text):
-        return True
-    buf: list[str] = []
-
-    def sentence(words: list[str]) -> bool:
-        return len(words) >= 3 and any(w.lower() in FUNCTION_WORDS for w in words)
-
-    for line in text.splitlines():
-        if CJK_RE.search(line):
-            if sentence(buf):
-                return True
-            buf.clear()
-            continue
-        buf.extend(WORD_RE.findall(line))
-    return sentence(buf)
+CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
+LETTER_RE = re.compile(r"[A-Za-z]")
+MAX_HEADER = 72
 
 
 def violation(message: str) -> str | None:
-    text = prose(message)
-    if has_english_sentence(text):
-        return "出现连续英文句子"
-    if text.strip() and not CJK_RE.search(text):
-        return "去掉前缀和标识符后没有中文"
-    if not CJK_RE.search(message):
-        return "整条提交说明没有中文"
+    if not message.strip():
+        return "empty commit message"
+    if CJK_RE.search(message):
+        return "contains CJK text; use English only"
+    lines = message.splitlines()
+    subject = lines[0].strip() if lines else ""
+    if len(subject) > MAX_HEADER:
+        return f"header is {len(subject)} chars (max {MAX_HEADER})"
+    match = HEADER_RE.match(subject)
+    if not match:
+        return "missing Conventional Commits prefix or description"
+    desc = match.group("desc")
+    if desc.endswith("."):
+        return "header description must not end with a period"
+    if not LETTER_RE.search(desc):
+        return "header description must contain English words"
     return None
 
 
@@ -122,18 +79,29 @@ def self_test() -> int:
             print(f"FAIL [commit-lang:{label}] got={got!r}")
             ok = False
 
-    expect("chinese-subject", "ci: G003 同时匹配文档与源码两种写法的 Windows 用户路径\n\nLesson: none", False)
-    expect("identifiers", "fix(dns-leak): CRLF 配置按行补 no-resolve，采样合并保留仅 EDNS 泄露\n\n- 补丁先去掉 CR\n\nLesson: L-113", False)
-    expect("english-subject", "fix: keep resolver geo paired with resolver ip", True)
-    expect("mixed-sentence", "fix: 修复 leak and keep the geo fields stable", True)
-    expect("identifiers-across-lines", "ci: 调整调用\n\nShadowrocket\ndirect\nsystem\n", False)
-    expect("english-on-own-line", "docs: 补充说明\n\nsee also the readme\n", True)
-    expect("wrapped-english", "docs: 补充说明\n\nsee also\nthe readme\n", True)
-    expect("one-word-wrap", "docs: 补充说明\n\nsee\nalso\nthe\nreadme\n", True)
-    expect("command-lines", "ci: 补充命令\n\ngit status\ngit diff\n", False)
-    expect("function-wrap", "docs: 补充说明\n\nto\nof\nthe\n", True)
-    expect("ident-only", "ci: 调整标记\n\ndirect\nonly\nsystem\n", False)
-    expect("empty-prefix", "chore: release", True)
+    expect(
+        "english-subject",
+        "ci: match Windows user paths in docs and source\n\nLesson: none",
+        False,
+    )
+    expect(
+        "english-scope",
+        "fix(dns-leak): patch no-resolve per line and keep EDNS samples paired\n\n"
+        "- Strip CR before appending\n\nLesson: L-113",
+        False,
+    )
+    expect("release-subject", "chore(release): v1.3.22", False)
+    expect("breaking-change", "feat(api)!: drop legacy endpoint", False)
+    expect("chinese-subject", "fix: 修复 DNS 泄露", True)
+    expect("mixed-sentence", "fix: 修复 DNS leak and keep fields stable", True)
+    expect("chinese-body", "docs: update commit rules\n\n补充说明", True)
+    expect("fullwidth-punctuation", "fix: update rules（beta）", True)
+    expect("missing-prefix", "update commit rules", True)
+    expect("uppercase-prefix", "Fix: update commit rules", True)
+    expect("trailing-period", "fix: keep resolver geo paired.", True)
+    expect("too-long", "fix: " + "keep resolver geolocation paired " * 3, True)
+    expect("no-description", "fix:", True)
+    expect("empty", "", True)
     return 0 if ok else 1
 
 
@@ -155,15 +123,16 @@ def main(argv: list[str]) -> int:
         why = violation(title)
         if why:
             failed += 1
-            print(f"FAIL PR 标题 {why}: {title}")
+            print(f"FAIL PR title {why}: {title}")
     if failed:
         print(
-            f"\n{failed} 条不符合 STD-13：提交说明只用中文。"
-            "类型前缀 (fix:/docs:)、Lesson trailer、路径和标识符可以保留，"
-            "标题和正文不要写英文句子，也不要中英混写。"
+            f"\n{failed} message(s) violate STD-13: commit messages and PR titles must use "
+            "English Conventional Commits.\n"
+            "Use `<type>(<scope>)?: <lowercase imperative summary>` (max 72 chars, no trailing period), "
+            "English body text, and keep `Lesson:` trailers."
         )
         return 1
-    print("PASS [commit-lang] 范围内的提交说明都是中文")
+    print("PASS [commit-lang] commit messages and PR title are English Conventional Commits")
     return 0
 
 
