@@ -1875,7 +1875,7 @@ enum SelfTest {
             requireExplicitProxy: false,
             protectWithKillSwitch: false,
             iconSymbol: "terminal",
-            probeURL: nil
+            probeURL: ""
         )
         let (selfPidMap, _) = SystemCollectors.collectProcessMap(apps: [selfApp])
         expect("process-map-finds-self-pid",
