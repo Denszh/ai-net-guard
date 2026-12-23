@@ -1864,6 +1864,24 @@ enum SelfTest {
                afterRewrite.todayTurns == 1 && afterRewrite.weekTurns == 1 && afterRewrite.todayTotalTokens == 4,
                "\(afterRewrite)")
 
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let selfApp = MonitoredAppConfig(
+            id: "self-test",
+            name: "SelfTest",
+            bundlePath: nil,
+            processPatterns: [ProcessInfo.processInfo.processName],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            protectWithKillSwitch: false,
+            iconSymbol: "terminal",
+            probeURL: nil
+        )
+        let (selfPidMap, _) = SystemCollectors.collectProcessMap(apps: [selfApp])
+        expect("process-map-finds-self-pid",
+               selfPidMap[selfPID] == "self-test",
+               "selfPID=\(selfPID) found=\(selfPidMap.keys.sorted())")
+
         return allPassed
     }
 
