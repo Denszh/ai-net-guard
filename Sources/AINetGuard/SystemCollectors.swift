@@ -716,9 +716,9 @@ enum SystemCollectors {
         let estimated = proc_listallpids(nil, 0)
         let cap = max(512, Int(estimated) + 128)
         var pids = [Int32](repeating: 0, count: cap)
-        let byteCount = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
-        guard byteCount > 0 else { return [:] }
-        let count = Int(byteCount) / MemoryLayout<Int32>.size
+        let pidCount = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        guard pidCount > 0 else { return [:] }
+        let count = min(Int(pidCount), pids.count)
 
         cacheLock.lock()
         let prevCache = processEntryCache
