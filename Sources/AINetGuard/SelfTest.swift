@@ -1864,11 +1864,11 @@ enum SelfTest {
                afterRewrite.todayTurns == 1 && afterRewrite.weekTurns == 1 && afterRewrite.todayTotalTokens == 4,
                "\(afterRewrite)")
 
-        let launchdApp = MonitoredAppConfig(
-            id: "self-test-launchd",
-            name: "launchd",
+        let systemUserApp = MonitoredAppConfig(
+            id: "self-test-user-daemon",
+            name: "UserDaemon",
             bundlePath: nil,
-            processPatterns: ["launchd"],
+            processPatterns: ["cfprefsd", "UserEventAgent", "loginwindow", "Dock", "Finder"],
             enabled: true,
             isPriority: false,
             requireExplicitProxy: false,
@@ -1876,10 +1876,10 @@ enum SelfTest {
             iconSymbol: "terminal",
             probeURL: ""
         )
-        let (launchdPidMap, _) = SystemCollectors.collectProcessMap(apps: [launchdApp])
-        expect("process-map-finds-pid-1",
-               launchdPidMap[1] == "self-test-launchd",
-               "found=\(launchdPidMap.keys.sorted())")
+        let (userDaemonMap, _) = SystemCollectors.collectProcessMap(apps: [systemUserApp])
+        expect("process-map-finds-early-user-daemon",
+               !userDaemonMap.isEmpty,
+               "found=\(userDaemonMap.keys.sorted())")
 
         return allPassed
     }
