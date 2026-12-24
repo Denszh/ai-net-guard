@@ -1864,12 +1864,11 @@ enum SelfTest {
                afterRewrite.todayTurns == 1 && afterRewrite.weekTurns == 1 && afterRewrite.todayTotalTokens == 4,
                "\(afterRewrite)")
 
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-        let selfApp = MonitoredAppConfig(
-            id: "self-test",
-            name: "SelfTest",
+        let launchdApp = MonitoredAppConfig(
+            id: "self-test-launchd",
+            name: "launchd",
             bundlePath: nil,
-            processPatterns: [ProcessInfo.processInfo.processName],
+            processPatterns: ["launchd"],
             enabled: true,
             isPriority: false,
             requireExplicitProxy: false,
@@ -1877,10 +1876,10 @@ enum SelfTest {
             iconSymbol: "terminal",
             probeURL: ""
         )
-        let (selfPidMap, _) = SystemCollectors.collectProcessMap(apps: [selfApp])
-        expect("process-map-finds-self-pid",
-               selfPidMap[selfPID] == "self-test",
-               "selfPID=\(selfPID) found=\(selfPidMap.keys.sorted())")
+        let (launchdPidMap, _) = SystemCollectors.collectProcessMap(apps: [launchdApp])
+        expect("process-map-finds-pid-1",
+               launchdPidMap[1] == "self-test-launchd",
+               "found=\(launchdPidMap.keys.sorted())")
 
         return allPassed
     }
