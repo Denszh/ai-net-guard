@@ -1864,6 +1864,23 @@ enum SelfTest {
                afterRewrite.todayTurns == 1 && afterRewrite.weekTurns == 1 && afterRewrite.todayTotalTokens == 4,
                "\(afterRewrite)")
 
+        let systemUserApp = MonitoredAppConfig(
+            id: "self-test-user-daemon",
+            name: "UserDaemon",
+            bundlePath: nil,
+            processPatterns: ["cfprefsd", "UserEventAgent", "loginwindow", "Dock", "Finder"],
+            enabled: true,
+            isPriority: false,
+            requireExplicitProxy: false,
+            protectWithKillSwitch: false,
+            iconSymbol: "terminal",
+            probeURL: ""
+        )
+        let (userDaemonMap, _) = SystemCollectors.collectProcessMap(apps: [systemUserApp])
+        expect("process-map-finds-early-user-daemon",
+               !userDaemonMap.isEmpty,
+               "found=\(userDaemonMap.keys.sorted())")
+
         return allPassed
     }
 
