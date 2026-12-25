@@ -157,3 +157,17 @@
 - 事故现场: f44412c SelfTest.swift 中 mock 上游原本通过共享队列 q.async 处理连接，会与被测服务争抢同一 GCD 池，使并发中继测试结果失真。
 - 验收用例: 静态检查 SelfTest.swift 中处理阻塞 socket 的连接循环均使用 Thread.detachNewThread，不存在 q.async 包裹 recv/send 循环。
 - 类别: 测试
+
+## L-119 系统API返回值语义要先核实
+- 规则: 调用不熟悉的系统 C API 时，必须查阅头文件/文档确认返回值语义（个数 vs 字节数），并写一个对照真实环境的自测用例验证语义理解正确。
+- 状态: active (草稿，待人工确认)
+- 事故现场: 1413917: proc_listallpids 返回的是 pid 个数，代码却当成字节数除以 4，导致进程映射漏掉约 3/4 的 pid，早期用户守护进程匹配全部失效。
+- 验收用例: 运行 SelfTest 中 process-map-finds-early-user-daemon 用例，验证含 cfprefsd/loginwindow 等必存进程的 pattern 能在进程映射中命中；若语义再次理解错误该用例应失败。
+- 类别: 环境假设
+
+## L-120 映射类解析要防越界
+- 规则: 用 C API 返回的数量切分/索引 Swift 数组时，必须用 min(count, buffer.count) 夹紧，不得默认 API 返回值不超过缓冲区容量。
+- 状态: active (草稿，待人工确认)
+- 事故现场: 1413917: proc_listallpids 的返回值若超过预分配缓冲区容量，直接用作 count 会越界，修复时加了 min(pidCount, pids.count)。
+- 验收用例: 待写
+- 类别: 安全
