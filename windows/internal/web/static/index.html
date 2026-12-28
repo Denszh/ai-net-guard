@@ -731,10 +731,6 @@
       <input id="fbTitle" placeholder="简单描述遇到的问题" style="width:100%">
     </div>
     <div style="margin-bottom:8px">
-      <div class="sub" style="margin-bottom:4px">联系邮箱（选填）</div>
-      <input id="fbEmail" type="email" placeholder="留下邮箱，问题修复后可发邮件通知你" style="width:100%">
-    </div>
-    <div style="margin-bottom:8px">
       <div class="sub" style="margin-bottom:4px">详细说明</div>
       <textarea id="fbDetail" class="fb-textarea" placeholder="问题现象、复现步骤或使用的代理软件…"></textarea>
     </div>
@@ -2253,16 +2249,12 @@ async function submitGithubIssue() {
 
   const rawTitle = (document.getElementById('fbTitle').value || '').trim();
   const fullTitle = rawTitle ? (rawTitle.startsWith('[') ? rawTitle : meta.prefix + rawTitle) : `${meta.prefix}Windows 问题反馈`;
-  const email = (document.getElementById('fbEmail').value || '').replace(/[\r\n]+/g, ' ').trim();
   const detail = redactIPText((document.getElementById('fbDetail').value || '').trim());
   const inc = document.getElementById('fbIncludeDiag').checked;
   const parts = [
     `## 问题描述\n${detail || '（请补充具体现象与复现步骤）'}`,
     '## 复现步骤 / 期望行为\n1. \n2. '
   ];
-  if (email) {
-    parts.push(`## 联系邮箱\n${email}`);
-  }
   if (inc) {
     parts.push(`## 环境信息（已脱敏）\n${buildWindowsSanitizedDiag()}`);
   }
