@@ -246,6 +246,10 @@ func TestCheckNowFallbackOnRateLimit403(t *testing.T) {
 	if st.AssetURL != wantAsset || st.ChecksumURL != wantSums {
 		t.Fatalf("unexpected URLs: asset=%q sums=%q", st.AssetURL, st.ChecksumURL)
 	}
+	stStable := mgr.CheckNow(false)
+	if stStable.State != StateAvailable || stStable.LatestVersion != "1.3.9" {
+		t.Fatalf("expected stable channel 403 fallback, got %+v", stStable)
+	}
 }
 
 func TestDoHTTPProxy403FallbackToDirect(t *testing.T) {

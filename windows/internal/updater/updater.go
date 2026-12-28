@@ -440,6 +440,10 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 		}
 	}
 
+	if webRel, webErr := m.fetchLatestReleaseViaWebRedirect(); webErr == nil {
+		return webRel, []ghRelease{*webRel}, nil
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
