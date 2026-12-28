@@ -1458,7 +1458,8 @@ enum IssueFeedbackBuilder {
         kind: FeedbackKind,
         title: String,
         detail: String,
-        diagnostics: String?
+        diagnostics: String?,
+        contactEmail: String? = nil
     ) -> URL {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let fullTitle = trimmedTitle.isEmpty
@@ -1470,6 +1471,13 @@ enum IssueFeedbackBuilder {
             "## 问题描述\n\(detailText.isEmpty ? "（请补充具体现象与复现步骤）" : detailText)",
             "## 复现步骤 / 期望行为\n1. \n2. "
         ]
+        let cleanEmail = (contactEmail ?? "")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEmail.isEmpty {
+            sections.append("## 联系邮箱\n\(cleanEmail)")
+        }
         if let diag = diagnostics?.trimmingCharacters(in: .whitespacesAndNewlines), !diag.isEmpty {
             sections.append("## 环境信息（已脱敏）\n\(redactIPs(diag))")
         }
