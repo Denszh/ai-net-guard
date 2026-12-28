@@ -480,6 +480,7 @@ struct IssueFeedbackSheet: View {
 
     @State private var kind: FeedbackKind = .bug
     @State private var titleText: String = ""
+    @State private var emailText: String = ""
     @State private var detailText: String = ""
     @State private var includeDiagnostics: Bool = true
     @State private var copiedFeedback: Bool = false
@@ -524,6 +525,15 @@ struct IssueFeedbackSheet: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.textSecondary)
                         TextField("简单描述遇到的问题", text: $titleText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("联系邮箱（选填）")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        TextField("留下邮箱，问题修复后可发邮件通知你", text: $emailText)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
                     }
@@ -584,7 +594,12 @@ struct IssueFeedbackSheet: View {
                 Button {
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    let fullCopy = "## \(kind.titlePrefix)\(titleText.isEmpty ? "问题反馈" : titleText)\n\n\(IssueFeedbackBuilder.redactIPs(detailText))\n\n\(sanitizedDiag)"
+                    let cleanEmail = emailText
+                        .replacingOccurrences(of: "\r", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let emailSection = cleanEmail.isEmpty ? "" : "\n\n## 联系邮箱\n\(cleanEmail)"
+                    let fullCopy = "## \(kind.titlePrefix)\(titleText.isEmpty ? "问题反馈" : titleText)\n\n\(IssueFeedbackBuilder.redactIPs(detailText))\(emailSection)\n\n\(sanitizedDiag)"
                     pb.setString(fullCopy, forType: .string)
                     copiedFeedback = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -608,7 +623,8 @@ struct IssueFeedbackSheet: View {
                         kind: kind,
                         title: titleText,
                         detail: detailText,
-                        diagnostics: includeDiagnostics ? sanitizedDiag : nil
+                        diagnostics: includeDiagnostics ? sanitizedDiag : nil,
+                        contactEmail: emailText
                     )
                     NSWorkspace.shared.open(url)
                     onDismiss()
@@ -624,7 +640,7 @@ struct IssueFeedbackSheet: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(width: 440, height: 455)
+        .frame(width: 440, height: 505)
         .background(PopoverBackdrop().ignoresSafeArea())
     }
 }

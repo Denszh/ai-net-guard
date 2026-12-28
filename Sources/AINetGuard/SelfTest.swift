@@ -771,6 +771,27 @@ enum SelfTest {
         )
         let urlStr = issueURL.absoluteString
         let redactedOK = !urlStr.contains("198.51.100.42") && !urlStr.contains("2001%3Adb8") && !urlStr.contains("203.0.113.9")
+        let emailIssueURL = IssueFeedbackBuilder.buildIssueURL(
+            kind: .bug,
+            title: "测试反馈",
+            detail: "问题",
+            diagnostics: nil,
+            contactEmail: "user@example.com"
+        )
+        let emailDecoded = URLComponents(url: emailIssueURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "body" })?.value ?? ""
+        let blankEmailURL = IssueFeedbackBuilder.buildIssueURL(
+            kind: .bug,
+            title: "测试反馈",
+            detail: "问题",
+            diagnostics: nil,
+            contactEmail: "   "
+        )
+        let blankEmailDecoded = URLComponents(url: blankEmailURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "body" })?.value ?? ""
+        let emailOK = emailDecoded.contains("## 联系邮箱\nuser@example.com")
+            && !blankEmailDecoded.contains("联系邮箱")
+            && L10n.enTable["联系邮箱（选填）"] == "Contact Email (Optional)"
         if clSummary.versionCount == 3,
            clSummary.versionRangeText == "v1.3.10 – v1.3.12",
            hasDynamicFeature,
@@ -779,10 +800,11 @@ enum SelfTest {
            mixedBodyUsesCurated,
            urlStr.hasPrefix("https://github.com/Denszh/ai-net-guard/issues/new?"),
            urlStr.contains("bug"),
-           redactedOK {
-            print("PASS [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
+           redactedOK,
+           emailOK {
+            print("PASS [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK) email=\(emailOK)")
         } else {
-            print("FAIL [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK)")
+            print("FAIL [updater-changelog+issue]: count=\(clSummary.versionCount) range=\(clSummary.versionRangeText) curatedFallback=\(mixedBodyUsesCurated) redacted=\(redactedOK) email=\(emailOK)")
             ok = false
         }
 
