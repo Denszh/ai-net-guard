@@ -534,8 +534,6 @@ extension L10n {
         "解除冻结": "Unfreeze",
         "设为上方默认出口节点": "Set as default exit node above",
         "详细说明": "Details",
-        "联系邮箱（选填）": "Contact Email (Optional)",
-        "留下邮箱，问题修复后可发邮件通知你": "Optional email to be notified when fixed",
         "请作为我的 macOS 网络配置助手，帮我全自动把【{0}】接入 AI NetGuard 并分流到{1}节点，尽量不要让我手动改配置：": "Act as my macOS network configuration assistant and fully automatically connect [{0}] to AI NetGuard with split routing to the {1} node, avoiding manual config edits where possible:",
         "请帮我修复 AI NetGuard 安全体检未达标项：【{0}】（当前得分 {1}/{2}）": "Help me fix the failing items in the AI NetGuard Security Check: [{0}] (current score {1}/{2})",
         "调整围栏": "Adjust Fence",

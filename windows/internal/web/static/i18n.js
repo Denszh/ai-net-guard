@@ -334,8 +334,6 @@
     "原生支持纯 TUN 代理模式（如 Surflare、WireGuard），无需再手动开启本地代理端口。": "Natively supports pure TUN proxy mode (e.g. Surflare, WireGuard), with no need to manually enable a local proxy port.",
     "原生组件若不使用代理参数/环境变量会继续走 TUN，未发现公网直连，无需关闭 TUN。": "Native components that don't use proxy args/environment variables will keep using TUN. No public direct connections found — no need to disable TUN.",
     "去 GitHub 提交": "Submit on GitHub",
-    "联系邮箱（选填）": "Contact Email (Optional)",
-    "留下邮箱，问题修复后可发邮件通知你": "Optional email to be notified when fixed",
     "反馈问题与功能建议": "Report issues & feature requests",
     "反馈问题与建议": "Report issues & suggestions",
     "发现新版本 v{0}，可点击「立即自动更新」": "New version v{0} available — click “Auto-Update Now”",
