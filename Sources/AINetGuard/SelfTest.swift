@@ -786,6 +786,90 @@ enum SelfTest {
             ok = false
         }
 
+        // Updater 403 rate-limit fallback via GitHub web redirect (L-111)
+        let parsedRedir = UpdateManager.parseReleaseFromRedirectLocation("https://github.com/Denszh/ai-net-guard/releases/tag/v1.9.9?foo=1")
+        let redirParseOK = parsedRedir?.version == "1.9.9"
+            && parsedRedir?.tagName == "v1.9.9"
+            && (parsedRedir?.asset?.downloadURL.absoluteString.contains("AINetGuard-v1.9.9-macos-") ?? false)
+
+        var fallbackStableOK = false
+        var fallbackBetaOK = false
+        let mockSock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        if mockSock >= 0 {
+            var yes: Int32 = 1
+            setsockopt(mockSock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            addr.sin_port = 0
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(mockSock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if bound == 0 && Darwin.listen(mockSock, 8) == 0 {
+                var boundAddr = sockaddr_in()
+                var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                _ = withUnsafeMutablePointer(to: &boundAddr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.getsockname(mockSock, $0, &addrLen)
+                    }
+                }
+                let mockPort = Int(UInt16(bigEndian: boundAddr.sin_port))
+                let serverReady = DispatchSemaphore(value: 0)
+                let serverThread = Thread {
+                    serverReady.signal()
+                    for _ in 0..<6 {
+                        let client = Darwin.accept(mockSock, nil, nil)
+                        if client < 0 { break }
+                        var buf = [UInt8](repeating: 0, count: 2048)
+                        let n = Darwin.recv(client, &buf, buf.count, 0)
+                        let req = n > 0 ? String(decoding: buf.prefix(n), as: UTF8.self) : ""
+                        let resp: String
+                        if req.hasPrefix("GET /Denszh/ai-net-guard/releases/latest") {
+                            resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(mockPort)/Denszh/ai-net-guard/releases/tag/v1.9.9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else {
+                            resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        }
+                        let bytes = Array(resp.utf8)
+                        _ = bytes.withUnsafeBytes { Darwin.send(client, $0.baseAddress!, bytes.count, 0) }
+                        Darwin.close(client)
+                    }
+                }
+                serverThread.start()
+                serverReady.wait()
+                let baseURL = "http://127.0.0.1:\(mockPort)"
+                if case .success(let list) = UpdateManager.fetchReleasesSync(
+                    includePrerelease: false,
+                    proxyHost: nil,
+                    proxyPort: nil,
+                    apiBase: baseURL,
+                    webBase: baseURL
+                ), let rel = list.first, rel.version == "1.9.9",
+                   (rel.asset?.downloadURL.absoluteString.contains("AINetGuard-v1.9.9-macos-") ?? false) {
+                    fallbackStableOK = true
+                }
+                if case .success(let list) = UpdateManager.fetchReleasesSync(
+                    includePrerelease: true,
+                    proxyHost: nil,
+                    proxyPort: nil,
+                    apiBase: baseURL,
+                    webBase: baseURL
+                ), let rel = list.first, rel.version == "1.9.9",
+                   (rel.asset?.downloadURL.absoluteString.contains("AINetGuard-v1.9.9-macos-") ?? false) {
+                    fallbackBetaOK = true
+                }
+            }
+            Darwin.close(mockSock)
+        }
+        if redirParseOK && fallbackStableOK && fallbackBetaOK {
+            print("PASS [updater-403-web-fallback]: redirParse=true stable=true beta=true")
+        } else {
+            print("FAIL [updater-403-web-fallback]: redirParse=\(redirParseOK) stable=\(fallbackStableOK) beta=\(fallbackBetaOK)")
+            ok = false
+        }
+
         // AppSettings backward compatibility: autoDownloadUpdates & onboarding fields
         let legacySettingsJSON = Data(#"{"autoDetectProxy":true,"proxyHost":"127.0.0.1","proxyPort":7897}"#.utf8)
         let decodedSettings = try? JSONDecoder().decode(AppSettings.self, from: legacySettingsJSON)

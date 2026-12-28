@@ -923,31 +923,157 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    private nonisolated static func fetchReleasesSync(
+    nonisolated static func parseReleaseFromRedirectLocation(
+        _ location: String,
+        webBase: String = "https://github.com"
+    ) -> UpdateReleaseInfo? {
+        var cleanLoc = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let qIdx = cleanLoc.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            cleanLoc = String(cleanLoc[..<qIdx])
+        }
+        let marker = "/releases/tag/"
+        guard let markerRange = cleanLoc.range(of: marker) else {
+            return nil
+        }
+        let tag = String(cleanLoc[markerRange.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let ver = normalizeVersionString(tag)
+        guard !tag.isEmpty, !ver.isEmpty else {
+            return nil
+        }
+        #if arch(arm64)
+        let archSlug = "arm64"
+        #else
+        let archSlug = "x64"
+        #endif
+        let assetName = "AINetGuard-v\(ver)-macos-\(archSlug).zip"
+        let base = webBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let dlURL = URL(string: "\(base)/\(repoOwner)/\(repoName)/releases/download/\(tag)/\(assetName)")
+        let htmlURL = URL(string: "\(base)/\(repoOwner)/\(repoName)/releases/tag/\(tag)") ?? releasesURL
+        return UpdateReleaseInfo(
+            tagName: tag,
+            version: ver,
+            title: tag,
+            body: "",
+            htmlURL: htmlURL,
+            isPrerelease: ver.contains("-"),
+            publishedAt: nil,
+            asset: dlURL.map {
+                GitHubReleaseAsset(name: assetName, downloadURL: $0, size: 0, sha256Digest: nil)
+            }
+        )
+    }
+
+    nonisolated static func fetchReleasesSync(
         includePrerelease: Bool,
         proxyHost: String?,
-        proxyPort: Int?
+        proxyPort: Int?,
+        apiBase: String = "https://api.github.com",
+        webBase: String = "https://github.com"
     ) -> Result<[UpdateReleaseInfo], Error> {
-        let listEndpoint = "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases?per_page=15"
-        if let listURL = URL(string: listEndpoint),
-           let listData = try? fetchDataSyncWithProxyFallback(url: listURL, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12) {
-            let parsed = parseReleaseListJSON(listData, includePrerelease: includePrerelease)
-            if !parsed.isEmpty {
-                return .success(parsed)
+        let cleanAPIBase = apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var lastError: Error?
+
+        let listEndpoint = "\(cleanAPIBase)/repos/\(repoOwner)/\(repoName)/releases?per_page=15"
+        if let listURL = URL(string: listEndpoint) {
+            do {
+                let listData = try fetchDataSyncWithProxyFallback(url: listURL, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12)
+                let parsed = parseReleaseListJSON(listData, includePrerelease: includePrerelease)
+                if !parsed.isEmpty {
+                    return .success(parsed)
+                }
+            } catch {
+                lastError = error
             }
         }
 
         if !includePrerelease,
-           let latestURL = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest") {
+           let latestURL = URL(string: "\(cleanAPIBase)/repos/\(repoOwner)/\(repoName)/releases/latest") {
             do {
                 let data = try fetchDataSyncWithProxyFallback(url: latestURL, proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12)
-                return .success(parseReleaseListJSON(data, includePrerelease: false))
+                let parsed = parseReleaseListJSON(data, includePrerelease: false)
+                if !parsed.isEmpty {
+                    return .success(parsed)
+                }
             } catch {
-                return .failure(error)
+                lastError = error
             }
         }
 
-        return .failure(updateError("无法获取 GitHub Releases 列表"))
+        if let webRel = fetchLatestReleaseViaWebRedirectSync(proxyHost: proxyHost, proxyPort: proxyPort, webBase: webBase) {
+            return .success([webRel])
+        }
+
+        return .failure(lastError ?? updateError("无法获取 GitHub Releases 列表"))
+    }
+
+    private nonisolated static func fetchLatestReleaseViaWebRedirectSync(
+        proxyHost: String?,
+        proxyPort: Int?,
+        webBase: String = "https://github.com"
+    ) -> UpdateReleaseInfo? {
+        let cleanWebBase = webBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(cleanWebBase)/\(repoOwner)/\(repoName)/releases/latest") else {
+            return nil
+        }
+        if let proxyHost, !proxyHost.isEmpty, let proxyPort, proxyPort > 0 {
+            if let loc = try? performSyncRedirectLocation(url: url, session: makeRedirectSession(proxyHost: proxyHost, proxyPort: proxyPort, timeout: 12)),
+               let rel = parseReleaseFromRedirectLocation(loc, webBase: cleanWebBase) {
+                return rel
+            }
+        }
+        if let loc = try? performSyncRedirectLocation(url: url, session: makeRedirectSession(proxyHost: nil, proxyPort: nil, timeout: 12)),
+           let rel = parseReleaseFromRedirectLocation(loc, webBase: cleanWebBase) {
+            return rel
+        }
+        return nil
+    }
+
+    private nonisolated static func makeRedirectSession(proxyHost: String?, proxyPort: Int?, timeout: TimeInterval) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = max(timeout, 30)
+        if let host = proxyHost, !host.isEmpty, let port = proxyPort, port > 0 {
+            config.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: host,
+                kCFNetworkProxiesHTTPPort as String: port,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: host,
+                kCFNetworkProxiesHTTPSPort as String: port
+            ]
+        }
+        return URLSession(configuration: config, delegate: RedirectBlockerDelegate(), delegateQueue: nil)
+    }
+
+    private nonisolated static func performSyncRedirectLocation(url: URL, session: URLSession) throws -> String {
+        defer { session.finishTasksAndInvalidate() }
+        let sem = DispatchSemaphore(value: 0)
+        let box = SyncDataBox()
+        var req = URLRequest(url: url)
+        req.setValue("AINetGuard/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let task = session.dataTask(with: req) { _, response, error in
+            if let error {
+                box.error = error
+            } else if let http = response as? HTTPURLResponse {
+                if (300...399).contains(http.statusCode),
+                   let loc = http.value(forHTTPHeaderField: "Location"),
+                   !loc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    box.data = Data(loc.utf8)
+                } else {
+                    box.error = updateError("GitHub 页面跳转状态异常: HTTP \(http.statusCode)")
+                }
+            } else {
+                box.error = updateError("空响应")
+            }
+            sem.signal()
+        }
+        task.resume()
+        if sem.wait(timeout: .now() + 20) == .timedOut {
+            task.cancel()
+            throw updateError("网络请求超时")
+        }
+        if let err = box.error { throw err }
+        return String(data: box.data ?? Data(), encoding: .utf8) ?? ""
     }
 
     private nonisolated static func makeSession(proxyHost: String?, proxyPort: Int?, timeout: TimeInterval) -> URLSession {
@@ -1234,6 +1360,18 @@ final class UpdateManager: ObservableObject {
 
     private nonisolated static func updateError(_ message: String) -> NSError {
         NSError(domain: "AINetGuard.Update", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+private final class RedirectBlockerDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
 
