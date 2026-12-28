@@ -669,6 +669,10 @@ final class UpdateManager: ObservableObject {
     }
 
     private nonisolated static let curatedChineseNotes: [String: [(UpdateChangelogCategory, String)]] = [
+        "1.3.23": [
+            (.fix, "修复部分应用在运行中仍显示「空闲」或「未运行」的问题。"),
+            (.fix, "修复开启 BetterDisplay 滤镜时点击弹窗外部无法自动收起的问题。")
+        ],
         "1.3.21": [
             (.feature, "可以在应用内切换界面语言。")
         ],

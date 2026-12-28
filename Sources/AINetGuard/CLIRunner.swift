@@ -15,7 +15,7 @@ struct CLIAuditPayload {
 }
 
 enum CLIRunner {
-    static let version = "1.3.21"
+    static let version = "1.3.23"
 
     private static let handledCommands: Set<String> = [
         "help", "-h", "--help",

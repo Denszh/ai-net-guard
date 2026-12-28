@@ -447,6 +447,10 @@ func (m *Manager) fetchRecentReleases(receiveBeta bool) (*ghRelease, []ghRelease
 }
 
 var curatedChineseNotes = map[string][]ChangelogItem{
+	"1.3.23": {
+		{Category: "修复", Text: "修复部分应用在运行中仍显示「空闲」或「未运行」的问题。", Version: "1.3.23"},
+		{Category: "修复", Text: "修复开启 BetterDisplay 滤镜时点击弹窗外部无法自动收起的问题。", Version: "1.3.23"},
+	},
 	"1.3.21": {
 		{Category: "新功能", Text: "可以在应用内切换界面语言。", Version: "1.3.21"},
 	},
