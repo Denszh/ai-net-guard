@@ -639,7 +639,8 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
     static func isScreenCaptureActive() -> Bool {
         let captureNames = [
             "screencaptureui", "screenshot", "snipaste", "pixpin",
-            "cleanshot", "shottr", "ishot", "xsnip", "grab"
+            "cleanshot", "shottr", "ishot", "xsnip", "grab",
+            "snagit", "monosnap", "lightshot", "skitch"
         ]
         if let front = NSWorkspace.shared.frontmostApplication {
             let bundleId = (front.bundleIdentifier ?? "").lowercased()
@@ -649,11 +650,6 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
             }
         }
 
-        let selfPid = ProcessInfo.processInfo.processIdentifier
-        let ignoredOwners: Set<String> = [
-            "dock", "controlcenter", "control center", "notificationcenter",
-            "notification center", "window server", "windowserver", "wallpaper"
-        ]
         guard let infoList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -661,7 +657,38 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
             return false
         }
 
+        let selfPid = ProcessInfo.processInfo.processIdentifier
         let screenBounds = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        return isScreenCaptureWindowList(infoList, selfPid: selfPid, screenBounds: screenBounds)
+    }
+
+    static func isScreenCaptureWindowList(
+        _ infoList: [[String: Any]],
+        selfPid: Int32,
+        screenBounds: CGRect
+    ) -> Bool {
+        let ignoredOwners: Set<String> = [
+            "dock", "controlcenter", "control center", "notificationcenter",
+            "notification center", "window server", "windowserver", "wallpaper",
+            "loginwindow", "systemuiserver", "spotlight"
+        ]
+        let ignoredOwnerKeywords = [
+            "betterdisplay", "betterdummy", "f.lux", "flux",
+            "monitorcontrol", "lunar", "vivid", "hazeover",
+            "shady", "nighttone", "brightness slider", "displaylink",
+            "bartender", "jordanbaird-ice"
+        ]
+        let ignoredWindowNameKeywords = [
+            "compositor filter overlay", "display overlay",
+            "color filter", "screen dimmer", "gamma overlay"
+        ]
+        let knownCaptureOwners = [
+            "screencaptureui", "screenshot", "snipaste", "pixpin",
+            "cleanshot", "shottr", "ishot", "xsnip", "grab",
+            "snagit", "monosnap", "lightshot", "skitch",
+            "wechat", "weixin", "wxwork", "feishu", "lark", "dingtalk", "qq"
+        ]
+
         let minOverlayW = screenBounds.width * 0.70
         let minOverlayH = screenBounds.height * 0.70
 
@@ -669,14 +696,29 @@ final class GlassPanelPresenter: NSObject, NSWindowDelegate {
             let pid = (win[kCGWindowOwnerPID as String] as? Int32) ?? 0
             if pid == selfPid { continue }
 
+            if let alpha = win[kCGWindowAlpha as String] as? Double, alpha <= 0.001 {
+                continue
+            }
+
             let owner = ((win[kCGWindowOwnerName as String] as? String) ?? "").lowercased()
             if ignoredOwners.contains(owner) { continue }
+            if ignoredOwnerKeywords.contains(where: { owner.contains($0) }) { continue }
+
+            let winName = ((win[kCGWindowName as String] as? String) ?? "").lowercased()
+            if !winName.isEmpty && ignoredWindowNameKeywords.contains(where: { winName.contains($0) }) {
+                continue
+            }
 
             let layer = (win[kCGWindowLayer as String] as? Int) ?? 0
-            if layer >= 24,
-               let boundsDict = win[kCGWindowBounds as String] as? NSDictionary,
-               let rect = CGRect(dictionaryRepresentation: boundsDict),
-               rect.width >= minOverlayW && rect.height >= minOverlayH {
+            guard layer >= 24,
+                  let boundsDict = win[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.width >= minOverlayW && rect.height >= minOverlayH else {
+                continue
+            }
+
+            let isKnownCaptureOwner = knownCaptureOwners.contains(where: { owner.contains($0) })
+            if isKnownCaptureOwner || layer < 1_000_000 {
                 return true
             }
         }

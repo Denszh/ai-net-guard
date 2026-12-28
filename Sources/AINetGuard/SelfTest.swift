@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -1119,6 +1120,68 @@ enum SelfTest {
             print("PASS [glass-panel-resize]: edges=ok anchors=maxX/maxY clamp=\(Int(clampedCompact.width))x\(Int(clampedCompact.height))")
         } else {
             print("FAIL [glass-panel-resize]")
+            ok = false
+        }
+
+        let overlayScript = """
+        ObjC.import("AppKit");
+        const app = $.NSApplication.sharedApplication;
+        app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+        app.finishLaunching;
+        const scr = $.NSScreen.mainScreen || ($.NSScreen.screens.count > 0 ? $.NSScreen.screens.objectAtIndex(0) : null);
+        const scrFrame = scr ? scr.frame : $.NSMakeRect(0, 0, 1440, 900);
+        const w = Math.max(scrFrame.size.width, 1440);
+        const h = Math.max(scrFrame.size.height, 900);
+        const frame = $.NSMakeRect(scrFrame.origin.x, scrFrame.origin.y, w, h);
+        const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(frame, $.NSWindowStyleMaskBorderless, $.NSBackingStoreBuffered, false);
+        win.setLevel(2147483629);
+        win.setTitle($("BetterDisplay Compositor Filter Overlay for Display 1"));
+        win.setBackgroundColor($.NSColor.blackColor.colorWithAlphaComponent(0.01));
+        win.setOpaque(false);
+        win.setIgnoresMouseEvents(true);
+        win.orderFrontRegardless;
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(3.0));
+        """
+        let overlayProc = Process()
+        overlayProc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        overlayProc.arguments = ["-l", "JavaScript", "-e", overlayScript]
+        overlayProc.standardOutput = FileHandle.nullDevice
+        overlayProc.standardError = FileHandle.nullDevice
+        var overlayAppeared = false
+        var overlayDetectedAsCapture = false
+        do {
+            try overlayProc.run()
+            defer {
+                if overlayProc.isRunning {
+                    overlayProc.terminate()
+                }
+            }
+            let childPid = overlayProc.processIdentifier
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if let wins = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+                   wins.contains(where: { (($0[kCGWindowOwnerPID as String] as? Int32) ?? 0) == childPid }) {
+                    overlayAppeared = true
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            if overlayAppeared {
+                if Thread.isMainThread {
+                    overlayDetectedAsCapture = MainActor.assumeIsolated { GlassPanelPresenter.isScreenCaptureActive() }
+                } else {
+                    overlayDetectedAsCapture = DispatchQueue.main.sync {
+                        MainActor.assumeIsolated { GlassPanelPresenter.isScreenCaptureActive() }
+                    }
+                }
+            }
+        } catch {
+            overlayAppeared = false
+        }
+        if overlayAppeared && !overlayDetectedAsCapture {
+            print("PASS [glass-panel-overlay-not-capture]: compositorOverlayIgnored=true")
+        } else {
+            print("FAIL [glass-panel-overlay-not-capture]: appeared=\(overlayAppeared) detectedAsCapture=\(overlayDetectedAsCapture)")
             ok = false
         }
 
